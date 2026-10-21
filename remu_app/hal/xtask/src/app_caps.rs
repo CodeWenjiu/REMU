@@ -1,11 +1,13 @@
-//! Per-app target filtering, declared via `[package.metadata.remu] isas = [...]`
-//! in the app's `Cargo.toml`.
+//! Per-app metadata declared under `[package.metadata.remu]`: target
+//! filtering (`isas`), run-time environment (`env`), and extra device files
+//! (`dev-addons`).
 //!
-//! The feature is **opt-in**: an app without the `isas` entry supports every
-//! target (fail-open). An app that declares a list is only built for those
-//! targets — `xtask print run-app` / `build-app` refuse to emit a cargo command
-//! otherwise, and `print check-app` reports the same verdict for scripts that
-//! do not go through xtask (e.g. the `just run-app --platform host` branch).
+//! The target feature is **opt-in**: an app without the `isas` entry supports
+//! every target (fail-open). An app that declares a list is only built for
+//! those targets — `xtask print run-app` / `build-app` refuse to emit a cargo
+//! command otherwise, and `print check-app` reports the same verdict for
+//! scripts that do not go through xtask (e.g. the `just run-app --platform
+//! host` branch).
 //!
 //! Declared entries use the xtask target vocabulary (`riscv32im`, `riscv32i`,
 //! `riscv32imac`, `riscv64*`, with `_zve32x_zvl128b` suffixes when needed) plus
@@ -117,13 +119,59 @@ fn declared_caps(manifest: &Path, app: &str) -> Result<Option<Vec<Cap>>, String>
     Ok(Some(caps))
 }
 
-/// Parse `[package.metadata.remu] arm-model`: an MJCF path relative to
-/// `$MUJOCO_MENAGERIE_DIR` that the app's run needs exported as
-/// `REMU_ARM_MODEL` (e.g. the Menagerie Panda scene). `None` when the app
-/// declares none — the backend defaults (built-in toy arm) apply.
-pub(crate) fn app_arm_model(workspace_root: &Path, app: &str) -> Option<String> {
-    app_remu_str(workspace_root, app, "arm-model")
+/// Parse `[package.metadata.remu] env = { NAME = "value", ... }`: environment
+/// variables exported for the app's runs. Values are emitted verbatim inside
+/// double quotes, so shell references such as `${PROJECT_ROOT}` are expanded
+/// when the printed command runs.
+pub(crate) fn app_env(workspace_root: &Path, app: &str) -> Result<Vec<(String, String)>, String> {
+    let Some(manifest) = app_manifest(workspace_root, app) else {
+        return Ok(Vec::new());
+    };
+    let text = std::fs::read_to_string(&manifest)
+        .map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
+    let doc: toml::Table = text
+        .parse()
+        .map_err(|e| format!("cannot parse {}: {e}", manifest.display()))?;
+    let Some(value) = doc
+        .get("package")
+        .and_then(|p| p.get("metadata"))
+        .and_then(|m| m.get("remu"))
+        .and_then(|r| r.get("env"))
+    else {
+        return Ok(Vec::new());
+    };
+    let table = value.as_table().ok_or_else(|| {
+        format!("app `{app}`: [package.metadata.remu] `env` must be a table of strings")
+    })?;
+    let mut vars = Vec::with_capacity(table.len());
+    for (name, value) in table {
+        if !valid_env_name(name) {
+            return Err(format!(
+                "app `{app}`: invalid environment variable name `{name}`"
+            ));
+        }
+        let value = value.as_str().ok_or_else(|| {
+            format!("app `{app}`: environment variable `{name}` must be a string")
+        })?;
+        if value.contains('"') || value.contains('\n') {
+            return Err(format!(
+                "app `{app}`: environment variable `{name}` contains an unsupported character"
+            ));
+        }
+        vars.push((name.clone(), value.to_owned()));
+    }
+    Ok(vars)
 }
+
+fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+// ── dev-addons ──
 
 /// Parse `[package.metadata.remu] dev-addons = [...]`: device spec files
 /// (relative to the workspace root) appended to remu's `--dev-addon` list.
@@ -165,18 +213,6 @@ pub(crate) fn app_dev_addons(workspace_root: &Path, app: &str) -> Result<Vec<Pat
             Ok(path)
         })
         .collect()
-}
-
-fn app_remu_str(workspace_root: &Path, app: &str, key: &str) -> Option<String> {
-    let manifest = app_manifest(workspace_root, app)?;
-    let text = std::fs::read_to_string(&manifest).ok()?;
-    let doc: toml::Table = text.parse().ok()?;
-    doc.get("package")?
-        .get("metadata")?
-        .get("remu")?
-        .get(key)?
-        .as_str()
-        .map(str::to_owned)
 }
 
 /// Canonical display form of a capability, e.g. `riscv32im_zve32x_zvl128b`.
@@ -385,7 +421,7 @@ mod tests {
         std::fs::create_dir_all(ws.join("configs").join("devices")).unwrap();
         std::fs::write(
             ws.join("configs").join("devices").join("world.conf"),
-            "arm@0x8a00_0000\n",
+            "probe@0x8a00_0000\n",
         )
         .unwrap();
         std::fs::write(
@@ -429,6 +465,55 @@ mod tests {
             err.contains("dev-addon `configs/devices/missing.conf` not found"),
             "{err}"
         );
+        cleanup(ws);
+    }
+
+    #[test]
+    fn env_parses_a_table_of_strings() {
+        let ws = tempdir("env");
+        let app_dir = ws.join("remu_app").join("bins").join("x");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::write(
+            app_dir.join("Cargo.toml"),
+            "[package]\nname = \"remu_app_x\"\n[package.metadata.remu]\nenv = { APP_DATA = \"${PROJECT_ROOT}/a.xml\", FOO = \"bar\" }\n",
+        )
+        .unwrap();
+        let vars = app_env(&ws, "x").unwrap();
+        assert_eq!(vars.len(), 2);
+        assert!(vars.contains(&(
+            "APP_DATA".to_string(),
+            "${PROJECT_ROOT}/a.xml".to_string()
+        )));
+        assert!(vars.contains(&("FOO".to_string(), "bar".to_string())));
+        cleanup(ws);
+    }
+
+    #[test]
+    fn env_absent_is_empty() {
+        let ws = tempdir("env_none");
+        let app_dir = ws.join("remu_app").join("bins").join("x");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::write(
+            app_dir.join("Cargo.toml"),
+            "[package]\nname = \"remu_app_x\"\n",
+        )
+        .unwrap();
+        assert!(app_env(&ws, "x").unwrap().is_empty());
+        cleanup(ws);
+    }
+
+    #[test]
+    fn env_rejects_invalid_names() {
+        let ws = tempdir("env_bad");
+        let app_dir = ws.join("remu_app").join("bins").join("x");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::write(
+            app_dir.join("Cargo.toml"),
+            "[package]\nname = \"remu_app_x\"\n[package.metadata.remu]\nenv = { \"1BAD\" = \"x\" }\n",
+        )
+        .unwrap();
+        let err = app_env(&ws, "x").unwrap_err();
+        assert!(err.contains("invalid environment variable name"), "{err}");
         cleanup(ws);
     }
 }

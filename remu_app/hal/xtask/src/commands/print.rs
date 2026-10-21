@@ -23,71 +23,6 @@ pub(crate) fn run(cmd: PrintCmd) -> ExitCode {
     }
 }
 
-/// Environment variable carrying the path of the run model the arm device's
-/// MuJoCo backend loads (`[package.metadata.remu] arm-model` apps feed it).
-const MODEL_ENV: &str = "REMU_ARM_MODEL";
-
-/// Run-model template, owned by the arm view crate: apps only declare their
-/// base scene, and the template adds the arm view's interactive obstacles.
-const ARM_MODEL_TEMPLATE: &str = "remu_state/mujoco/assets/model_template.xml";
-
-/// Interactive obstacle bodies injected at `@OBSTACLES@`.
-const ARM_MODEL_OBSTACLES: &str = "remu_state/mujoco/assets/obstacles.xml";
-
-/// Export fragment for [`MODEL_ENV`]: the composed run model (base scene plus
-/// the arm view's obstacles) is written under `target/app_model/` and exported
-/// instead of the raw scene.
-fn model_env_export(ws: &Path, app: &str, model: &str) -> String {
-    match compose_arm_model(ws, app, model) {
-        Some(path) => {
-            let p = shell_escape(path.to_str().expect("utf-8 path"));
-            format!("{MODEL_ENV}=\"${{{MODEL_ENV}:-{p}}}\"")
-        }
-        None => {
-            format!("{MODEL_ENV}=\"${{{MODEL_ENV}:-$MUJOCO_MENAGERIE_DIR/{model}}}\"")
-        }
-    }
-}
-
-/// The arm-model binding of [`compose_model`]: compose the arm view's default
-/// template with the app's `arm-model` under `$MUJOCO_MENAGERIE_DIR`.
-fn compose_arm_model(ws: &Path, app: &str, model: &str) -> Option<PathBuf> {
-    let menagerie = std::env::var("MUJOCO_MENAGERIE_DIR").ok()?;
-    let scene = Path::new(&menagerie).join(model);
-    let mesh = scene.parent()?.join("assets");
-    compose_model(ws, app, &ws.join(ARM_MODEL_TEMPLATE), &scene, &mesh)
-}
-
-/// Compose `template` (with `@SCENE@`/`@MESH@` substituted and `@OBSTACLES@`
-/// replaced by the arm view's obstacle fragment) into
-/// `target/app_model/<app>.xml`.
-fn compose_model(
-    ws: &Path,
-    app: &str,
-    template: &Path,
-    scene: &Path,
-    mesh: &Path,
-) -> Option<PathBuf> {
-    let mut text = std::fs::read_to_string(template).ok()?;
-    if text.contains("@OBSTACLES@") {
-        let obstacles = match std::fs::read_to_string(ws.join(ARM_MODEL_OBSTACLES)) {
-            Ok(obstacles) => obstacles,
-            Err(e) => {
-                eprintln!("xtask: reading {ARM_MODEL_OBSTACLES}: {e}");
-                return None;
-            }
-        };
-        text = text.replace("@OBSTACLES@", &obstacles);
-    }
-    let text = text
-        .replace("@SCENE@", scene.to_str()?)
-        .replace("@MESH@", mesh.to_str()?);
-    let out = ws.join("target/app_model").join(format!("{app}.xml"));
-    std::fs::create_dir_all(out.parent()?).ok()?;
-    std::fs::write(&out, text).ok()?;
-    Some(out)
-}
-
 // ── rcore platform (`just run-app … --platform rcore`) ───────────────────
 //
 // rcore is a *platform*, not an app: the M-mode firmware and S-mode kernel
@@ -198,8 +133,20 @@ fn print_run_rcore(args: &RunAppArgs) -> ExitCode {
     );
 
     let rel = remu_cli_cargo_release_suffix();
+    let env = match env_exports(&ws, &args.app) {
+        Ok(vars) => vars,
+        Err(e) => {
+            eprintln!("xtask: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let env_prefix = if env.is_empty() {
+        String::new()
+    } else {
+        format!("export {}; ", env.join("; export "))
+    };
     print!(
-        "cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- --firmware {firmware_s} --elf {kernel_s} --app {app_s} --isa riscv64im --platform remu"
+        "{env_prefix}cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- --firmware {firmware_s} --elf {kernel_s} --app {app_s} --isa riscv64im --platform remu"
     );
     // `just` forwards the user's `--` separator verbatim into `remu_cli_args`;
     // it is meaningless to remu_cli (each arg is already shell-delimited), so
@@ -232,15 +179,23 @@ fn print_check_app(args: CheckAppArgs) -> ExitCode {
 }
 
 /// `just run-app --platform host` eval hook: print the shell exports the
-/// app's manifest asks for (currently `REMU_ARM_MODEL` from `arm-model`);
-/// nothing when the app declares none. A value the caller already set wins.
+/// app's manifest asks for; nothing when the app declares none. A value the
+/// caller already set wins.
 fn print_app_env(args: AppEnvArgs) -> ExitCode {
     let paths = Paths::from_env();
     let ws = paths.workspace_canonical();
-    if let Some(model) = crate::app_caps::app_arm_model(&ws, &args.app) {
-        println!("export {}", model_env_export(&ws, &args.app, &model));
+    match env_exports(&ws, &args.app) {
+        Ok(vars) => {
+            for var in vars {
+                println!("export {var}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("xtask: {e}");
+            ExitCode::from(1)
+        }
     }
-    ExitCode::SUCCESS
 }
 
 /// rcore runs the app in U mode under a `riscv64im` kernel+firmware; the
@@ -269,6 +224,16 @@ fn append_dev_addons(ws: &Path, app: &str, args: &mut Vec<String>) -> Result<(),
         args.push(path.to_string());
     }
     Ok(())
+}
+
+/// Export fragments for the app's `[package.metadata.remu] env`: a value the
+/// caller already set wins, so an explicit `FOO=... just run-app` still
+/// overrides the manifest.
+fn env_exports(ws: &Path, app: &str) -> Result<Vec<String>, String> {
+    Ok(crate::app_caps::app_env(ws, app)?
+        .into_iter()
+        .map(|(name, value)| format!("{name}=\"${{{name}:-{value}}}\""))
+        .collect())
 }
 
 fn print_run_app(args: RunAppArgs) -> ExitCode {
@@ -336,8 +301,12 @@ fn print_run_app(args: RunAppArgs) -> ExitCode {
     if let Some(isa) = &resolved.remu_isa {
         exports.push(format!("{}={}", REMU_ISA_ENV, shell_escape(isa)));
     }
-    if let Some(model) = crate::app_caps::app_arm_model(&ws, &args.app) {
-        exports.push(model_env_export(&ws, &args.app, &model));
+    match env_exports(&ws, &args.app) {
+        Ok(vars) => exports.extend(vars),
+        Err(e) => {
+            eprintln!("xtask: {e}");
+            return ExitCode::from(1);
+        }
     }
     let export_prefix = if exports.is_empty() {
         String::new()

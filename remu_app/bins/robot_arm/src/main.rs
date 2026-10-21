@@ -1,7 +1,6 @@
 // Panda demo controller: drives a Franka Emika Panda (7 joint servos + 1
 // gripper channel) through the arm device registers. The host loads the
-// Menagerie model with
-// `REMU_ARM_MODEL=$MUJOCO_MENAGERIE_DIR/franka_emika_panda/scene.xml`;
+// Menagerie scene declared by `[package.metadata.remu] env.REMU_ARM_MODEL`;
 // this app exits early when the model is not a Panda.
 //
 // Motion: the grasp point is servoed through a slow arc swing around the base

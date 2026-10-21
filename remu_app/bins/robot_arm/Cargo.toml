@@ -22,9 +22,8 @@ name = "remu_app_robot_arm"
 path = "../../hal/remu_hal_embedded/templates/app_entry.rs"
 
 [package.metadata.remu]
-# MJCF path relative to $MUJOCO_MENAGERIE_DIR; xtask exports REMU_ARM_MODEL
-# for `just run-app` (remu and host) — a caller-set value wins. The run model
-# is the arm view's default wrapper (this scene + its interactive obstacles).
-# `mjcf` also generates the app's kinematics constants from this same model.
-arm-model = "franka_emika_panda/scene.xml"
+# MJCF scene loaded by the arm view; the MuJoCo crate wraps it with its
+# compiler/meshdir template. `mjcf` generates the app's kinematics from this
+# same declaration.
+env = { REMU_ARM_MODEL = "${MUJOCO_MENAGERIE_DIR}/franka_emika_panda/scene.xml" }
 dev-addons = ["configs/devices/world.conf"]
