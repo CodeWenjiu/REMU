@@ -3,7 +3,10 @@
 use std::time::{Duration, Instant};
 
 use super::ArmUi;
-use crate::ArmSnapshot;
+use crate::{
+    ArmSnapshot, MOTION_BLOCKED, MOTION_PENDING, MOTION_REACHED, MOTION_RUNNING,
+    MOTION_UNREACHABLE,
+};
 
 /// First spawn pose of a new obstacle; successive adds spread out along a
 /// small grid so the capsules do not overlap.
@@ -73,6 +76,10 @@ impl ArmUi {
         }
         drop(drag);
         self.refresh_panel();
+        self.ui
+            .set_waypoints(self.motion.command().points.len() as i32);
+        self.ui
+            .set_status_text(status_text(self.motion.status()).into());
     }
 
     /// Adopt positions moved by a 3D drag: select the obstacle that changed
@@ -119,4 +126,20 @@ fn spawn_pos(index: usize) -> [f64; 3] {
         SPAWN[1] + SPAWN_STEP * row,
         SPAWN[2],
     ]
+}
+
+fn status_text(status: u32) -> &'static str {
+    if status & MOTION_UNREACHABLE != 0 {
+        "unreachable"
+    } else if status & MOTION_BLOCKED != 0 {
+        "blocked"
+    } else if status & MOTION_REACHED != 0 {
+        "reached"
+    } else if status & MOTION_RUNNING != 0 {
+        "running"
+    } else if status & MOTION_PENDING != 0 {
+        "queued"
+    } else {
+        "idle"
+    }
 }

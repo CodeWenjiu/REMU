@@ -12,6 +12,9 @@ pub(crate) const ARM_BASE: usize = 0x8A00_0000;
 /// Scan device base address (default: scan@0x8B00_0000).
 pub(crate) const SCAN_BASE: usize = 0x8B00_0000;
 
+/// Motion task device base address (default: motion@0x8C00_0000).
+pub(crate) const MOTION_BASE: usize = 0x8C00_0000;
+
 /// Mouse device base address (default: mouse@0x8800_1000).
 pub(crate) const MOUSE_BASE: usize = 0x8800_1000;
 

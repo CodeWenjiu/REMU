@@ -181,6 +181,19 @@ pub use remu_hal_host::{
     read_origin_z, read_range, read_range_max, read_scan_seq,
 };
 
+// ── Motion task device (remu bus or native host; same surface) ──
+#[cfg(target_os = "none")]
+pub use remu_hal_embedded::{
+    MOTION_BLOCKED, MOTION_MAX_POINTS, MOTION_PENDING, MOTION_REACHED, MOTION_RUNNING,
+    MOTION_UNREACHABLE, MotionPath, read_motion, write_motion_ack, write_motion_status,
+};
+
+#[cfg(any(unix, windows))]
+pub use remu_hal_host::{
+    MOTION_BLOCKED, MOTION_MAX_POINTS, MOTION_PENDING, MOTION_REACHED, MOTION_RUNNING,
+    MOTION_UNREACHABLE, MotionPath, read_motion, write_motion_ack, write_motion_status,
+};
+
 // ── Safe init (single implementation; bare-metal bring-up, host no-op) ──
 /// Performs platform bring-up. On bare-metal targets this wraps the unsafe
 /// heap/UART init from `remu_hal_embedded`; on hosted targets std has already

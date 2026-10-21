@@ -75,6 +75,8 @@ pub(crate) trait AuxWindow {
     fn cursor_moved(&mut self, x: f64, y: f64);
     fn pointer_exited(&mut self);
     fn set_left(&mut self, down: bool);
+    fn set_right(&mut self, _down: bool) {}
+    fn modifiers(&mut self, _shift: bool, _ctrl: bool, _alt: bool) {}
     fn wheel(&mut self, delta: MouseScrollDelta);
 }
 
@@ -646,6 +648,12 @@ fn render_loop(host: &Arc<WindowHost>) -> Result<(), Box<dyn std::error::Error>>
                         aux.pointer_exited();
                     }
                 }
+                WindowEvent::ModifiersChanged(modifiers) => {
+                    if let Some(aux) = self.aux.as_mut() {
+                        let state = modifiers.state();
+                        aux.modifiers(state.shift_key(), state.control_key(), state.alt_key());
+                    }
+                }
                 WindowEvent::MouseInput {
                     state,
                     button: MouseButton::Left,
@@ -653,6 +661,15 @@ fn render_loop(host: &Arc<WindowHost>) -> Result<(), Box<dyn std::error::Error>>
                 } => {
                     if let Some(aux) = self.aux.as_mut() {
                         aux.set_left(matches!(state, ElementState::Pressed));
+                    }
+                }
+                WindowEvent::MouseInput {
+                    state,
+                    button: MouseButton::Right,
+                    ..
+                } => {
+                    if let Some(aux) = self.aux.as_mut() {
+                        aux.set_right(matches!(state, ElementState::Pressed));
                     }
                 }
                 WindowEvent::MouseWheel { delta, .. } => {

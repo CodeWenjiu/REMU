@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use remu_state_mujoco::{ArmSnapshot, ArmWindow, ModelSource, ObstacleCommand, TripleBuffer};
+use remu_state_mujoco::{ArmSnapshot, ArmWindow, MotionHost, ModelSource, ObstacleCommand, TripleBuffer};
 
 use crate::window::{AuxRequest, AuxWindow, request_aux};
 use crate::world;
@@ -26,9 +26,10 @@ pub(crate) fn request_monitor(
     source: ModelSource,
     snapshot: Arc<TripleBuffer<ArmSnapshot>>,
     obstacle: Arc<TripleBuffer<ObstacleCommand>>,
+    motion: Arc<MotionHost>,
 ) {
     request_aux(AuxRequest::new(move |event_loop| {
-        let (window, view) = ArmWindow::open(event_loop, &source, snapshot, obstacle)?;
+        let (window, view) = ArmWindow::open(event_loop, &source, snapshot, obstacle, motion)?;
         Ok((window, Box::new(view)))
     }));
 }
@@ -56,6 +57,14 @@ impl AuxWindow for ArmWindow {
 
     fn set_left(&mut self, down: bool) {
         ArmWindow::set_left(self, down);
+    }
+
+    fn set_right(&mut self, down: bool) {
+        ArmWindow::set_right(self, down);
+    }
+
+    fn modifiers(&mut self, shift: bool, ctrl: bool, alt: bool) {
+        ArmWindow::set_modifiers(self, shift, ctrl, alt);
     }
 
     fn wheel(&mut self, delta: winit::event::MouseScrollDelta) {

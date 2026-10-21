@@ -82,8 +82,10 @@ impl super::DeviceAccess for Arm {
             let source = world.source().clone();
             let snapshot = world.snapshot();
             let obstacle = world.obstacle();
+            let motion = Arc::clone(ctx.motion());
             window.open_aux(AuxRequest::new(move |event_loop| {
-                let (window, view) = ArmWindow::open(event_loop, &source, snapshot, obstacle)?;
+                let (window, view) =
+                    ArmWindow::open(event_loop, &source, snapshot, obstacle, motion)?;
                 Ok((window, Box::new(view)))
             }));
             self.window = Some(Arc::clone(window));
@@ -156,6 +158,14 @@ impl super::window::AuxWindow for ArmWindow {
 
     fn set_left(&mut self, down: bool) {
         ArmWindow::set_left(self, down);
+    }
+
+    fn set_right(&mut self, down: bool) {
+        ArmWindow::set_right(self, down);
+    }
+
+    fn modifiers(&mut self, shift: bool, ctrl: bool, alt: bool) {
+        ArmWindow::set_modifiers(self, shift, ctrl, alt);
     }
 
     fn wheel(&mut self, delta: winit::event::MouseScrollDelta) {

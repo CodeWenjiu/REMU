@@ -16,6 +16,7 @@ pub use observer::{BusObserver, DifftestObserver, FastObserver, ObserverEvent};
 pub(crate) use parse::parse_usize_allow_hex_underscore;
 use remu_isa::AllUsize;
 use remu_isa::isa::RvIsa;
+use remu_state_mujoco::MotionHost;
 use remu_types::DynDiagError;
 
 use crate::bus::device::{
@@ -103,12 +104,20 @@ impl<I: RvIsa, O: BusObserver> Bus<I, O> {
         } else {
             None
         };
+        let motion = if DeviceContext::needs_motion(&kinds) {
+            Some(Arc::new(MotionHost::new()))
+        } else {
+            None
+        };
         let mut ctx = DeviceContext::default();
         if let Some(w) = &window {
             ctx.set_window(Arc::clone(w));
         }
         if let Some(w) = &world {
             ctx.set_world(Arc::clone(w));
+        }
+        if let Some(m) = &motion {
+            ctx.set_motion(Arc::clone(m));
         }
 
         let mut devices: Vec<(DeviceConfig, Box<dyn DeviceAccess>)> = dev_configs

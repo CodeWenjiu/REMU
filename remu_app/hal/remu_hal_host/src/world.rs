@@ -13,6 +13,8 @@ thread_local! {
 
 /// Run `f` with the world core, loading the model and requesting the monitor
 /// window on first use.
+use std::sync::Arc;
+
 pub(crate) fn with_core<R>(f: impl FnOnce(&mut ArmCore) -> R) -> R {
     WORLD.with(|slot| {
         let mut slot = slot.borrow_mut();
@@ -23,6 +25,7 @@ pub(crate) fn with_core<R>(f: impl FnOnce(&mut ArmCore) -> R) -> R {
                 source,
                 core.snapshot(),
                 core.obstacle_command(),
+                Arc::clone(crate::motion::host()),
             );
             core
         });

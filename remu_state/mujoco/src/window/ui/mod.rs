@@ -30,7 +30,9 @@ use slint::platform::{Platform, WindowAdapter};
 use slint::{PhysicalSize, PlatformError, Window};
 
 use crate::window::armview::{ArmView, GlStack};
-use crate::{ArmSnapshot, ObstacleCommand, TripleBuffer};
+use crate::{
+    ArmSnapshot, MOTION_MAX_POINTS, MotionHost, ObstacleCommand, TripleBuffer,
+};
 
 use self::panel::DragState;
 
@@ -72,6 +74,7 @@ pub(crate) struct ArmUi {
     /// Slint starts the frame.
     frame: Rc<Cell<Frame>>,
     drag: Rc<RefCell<DragState>>,
+    motion: Arc<MotionHost>,
     size: PhysicalSize,
 }
 
@@ -155,6 +158,7 @@ impl ArmUi {
         gl: Rc<GlStack>,
         view: Rc<RefCell<ArmView>>,
         obstacle: Arc<TripleBuffer<ObstacleCommand>>,
+        motion: Arc<MotionHost>,
         size: PhysicalSize,
         scale: f32,
     ) -> Result<Self, PlatformError> {
@@ -194,6 +198,12 @@ impl ArmUi {
             ui.on_remove_obstacle(move || {
                 let pos = drag.borrow_mut().remove();
                 obstacle.publish(|c| c.pos.clone_from(&pos));
+            });
+        }
+        {
+            let motion = Arc::clone(&motion);
+            ui.on_clear_waypoints(move || {
+                motion.publish(Vec::new());
             });
         }
 
@@ -241,8 +251,21 @@ impl ArmUi {
             renderer,
             frame,
             drag,
+            motion,
             size,
         })
+    }
+
+    /// Append a waypoint clicked in the 3D scene; returns its index.
+    pub(crate) fn add_waypoint(&self, point: [f64; 3]) -> Option<usize> {
+        let mut points = self.motion.command().points;
+        if points.len() >= MOTION_MAX_POINTS {
+            return None;
+        }
+        points.push(point);
+        let index = points.len() - 1;
+        self.motion.publish(points);
+        Some(index)
     }
 
     pub(crate) fn resize(&mut self, size: PhysicalSize) {

@@ -15,7 +15,7 @@ extern crate alloc;
 extern crate panic_halt;
 
 remu_macro::mod_prv!(
-    addresses, app_args, arm, cpu, display, heap, scan, time, trap, uart, exit
+    addresses, app_args, arm, cpu, display, heap, scan, motion, time, trap, uart, exit
 );
 
 pub use alloc::{boxed::Box, string::String, vec::Vec};
@@ -32,6 +32,10 @@ pub use display::{
 };
 pub use exit::{exit_failure, exit_success};
 pub use heap::init;
+pub use motion::{
+    MOTION_BLOCKED, MOTION_MAX_POINTS, MOTION_PENDING, MOTION_REACHED, MOTION_RUNNING,
+    MOTION_UNREACHABLE, MotionPath, read_motion, write_motion_ack, write_motion_status,
+};
 pub use riscv_rt::entry;
 pub use scan::{
     SCAN_RAYS_MAX, read_angle_incr, read_angle_min, read_n_rays, read_origin_x, read_origin_y,

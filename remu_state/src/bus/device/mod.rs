@@ -8,6 +8,7 @@ remu_macro::mod_prv!(
     mouse,
     keyboard,
     scan,
+    motion,
     window,
     world
 );
@@ -15,6 +16,8 @@ remu_macro::mod_prv!(
 use std::backtrace::Backtrace;
 use std::str::FromStr;
 use std::sync::Arc;
+
+use remu_state_mujoco::MotionHost;
 
 use crate::bus::memory::MemRegionSpec;
 use crate::bus::{BusError, parse_usize_allow_hex_underscore};
@@ -34,6 +37,8 @@ pub(crate) struct DeviceContext {
     /// Shared MuJoCo world (arm/scan register surfaces over one session).
     /// None = no world device configured.
     world: Option<Arc<WorldHost>>,
+    /// Shared motion mailbox (arm view ↔ motion device).
+    motion: Option<Arc<MotionHost>>,
 }
 
 impl DeviceContext {
@@ -65,6 +70,23 @@ impl DeviceContext {
 
     pub(crate) fn set_world(&mut self, w: Arc<WorldHost>) {
         self.world = Some(w);
+    }
+
+    /// The shared motion mailbox. Panics if not initialized (a device that
+    /// `needs_motion` should only be instantiated when it exists).
+    pub(crate) fn motion(&self) -> &Arc<MotionHost> {
+        self.motion
+            .as_ref()
+            .expect("motion host not initialized but device needs it")
+    }
+
+    pub(crate) fn set_motion(&mut self, motion: Arc<MotionHost>) {
+        self.motion = Some(motion);
+    }
+
+    /// Whether any device in `kinds` needs the motion mailbox.
+    pub(crate) fn needs_motion(kinds: &[DeviceKind]) -> bool {
+        kinds.iter().any(|k| k.needs_motion())
     }
 
     /// Whether any device in `kinds` needs the window host.
@@ -163,6 +185,7 @@ pub enum DeviceKind {
     Keyboard,
     Arm,
     Scan,
+    Motion,
 }
 
 impl DeviceKind {
@@ -178,6 +201,7 @@ impl DeviceKind {
             Self::Keyboard => "keyboard",
             Self::Arm => "arm",
             Self::Scan => "scan",
+            Self::Motion => "motion",
         }
     }
 
@@ -195,6 +219,12 @@ impl DeviceKind {
     pub const fn needs_world(self) -> bool {
         matches!(self, Self::Arm | Self::Scan)
     }
+
+    /// Whether this device kind depends on the shared motion mailbox.
+    #[inline]
+    pub const fn needs_motion(self) -> bool {
+        matches!(self, Self::Arm | Self::Motion)
+    }
 }
 
 impl FromStr for DeviceKind {
@@ -211,8 +241,9 @@ impl FromStr for DeviceKind {
             "keyboard" => Ok(Self::Keyboard),
             "arm" => Ok(Self::Arm),
             "scan" => Ok(Self::Scan),
+            "motion" => Ok(Self::Motion),
             _ => Err(format!(
-                "unknown device kind {s:?}; expected uart_simple, uart16550, clint, sifive_test_finisher, display, mouse, keyboard, arm, scan"
+                "unknown device kind {s:?}; expected uart_simple, uart16550, clint, sifive_test_finisher, display, mouse, keyboard, arm, scan, motion"
             )),
         }
     }
@@ -262,6 +293,13 @@ pub(crate) fn instantiate_device(kind: DeviceKind, ctx: &DeviceContext) -> Box<d
             kind
         );
     }
+    if kind.needs_motion() && ctx.motion.is_none() {
+        panic!(
+            "device {:?} requires the motion mailbox but none was created; \
+             this is a Bus/DeviceKind.needs_motion configuration bug",
+            kind
+        );
+    }
     let mut dev: Box<dyn DeviceAccess> = match kind {
         DeviceKind::UartSimple => Box::new(uart_simple::SimpleUart::new()),
         DeviceKind::Uart16550 => Box::new(uart16550::Uart16550::new()),
@@ -272,6 +310,7 @@ pub(crate) fn instantiate_device(kind: DeviceKind, ctx: &DeviceContext) -> Box<d
         DeviceKind::Keyboard => Box::new(keyboard::Keyboard::new()),
         DeviceKind::Arm => Box::new(arm::Arm::new()),
         DeviceKind::Scan => Box::new(scan::Scan::new()),
+        DeviceKind::Motion => Box::new(motion::Motion::new()),
     };
     // Uniform dependency injection: every device gets the context; only those
     // that need it pull from it.

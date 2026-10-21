@@ -5,8 +5,11 @@ export component ArmViewUi inherits Window {
     in-out property <length> panel-width: 220px;
     in property <int> count: 0;
     in property <int> selected: 0;
+    in property <int> waypoints: 0;
+    in property <string> status-text: "idle";
     callback add-obstacle();
     callback remove-obstacle();
+    callback clear-waypoints();
 
     background: #101014;
 
@@ -75,6 +78,61 @@ export component ArmViewUi inherits Window {
                         clicked => { root.remove-obstacle(); }
                     }
                 }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: #2a2a35;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    vertical-alignment: center;
+                    color: #b0b0c0;
+                    font-size: 13px;
+                    text: "Waypoints: \{root.waypoints}";
+                }
+
+                Rectangle {
+                    width: 64px;
+                    height: 28px;
+                    border-radius: 6px;
+                    background: root.waypoints > 0 ? #2a2a38 : #202028;
+
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        color: root.waypoints > 0 ? #f0f0f6 : #5c5c6c;
+                        font-size: 12px;
+                        text: "Clear";
+                    }
+
+                    TouchArea {
+                        width: parent.width;
+                        height: parent.height;
+                        enabled: root.waypoints > 0;
+                        clicked => { root.clear-waypoints(); }
+                    }
+                }
+            }
+
+            Text {
+                visible: root.waypoints == 0;
+                color: #6f6f82;
+                font-size: 12px;
+                wrap: word-wrap;
+                text: "Right-click to add or remove a waypoint; Ctrl+drag the point or a colored axis (Shift: ground plane).";
+            }
+
+            Text {
+                visible: root.status-text != "idle";
+                color: #7f7f95;
+                font-size: 12px;
+                text: "Status: \{root.status-text}";
             }
         }
     }

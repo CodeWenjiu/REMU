@@ -129,6 +129,85 @@ impl ArmView {
         }
     }
 
+    /// Set the commanded path drawn in the scene.
+    pub(crate) fn set_path(&mut self, points: &[[f64; 3]]) {
+        if let Some(view) = self.view.as_mut() {
+            view.set_path(points);
+        }
+    }
+
+    /// Pick a waypoint marker under the cursor.
+    pub(crate) fn pick_waypoint(
+        &self,
+        points: &[[f64; 3]],
+        x: f64,
+        y: f64,
+        scene_w: u32,
+        scene_h: u32,
+    ) -> Option<usize> {
+        self.view
+            .as_ref()?
+            .pick_waypoint(points, x, y, scene_w, scene_h)
+    }
+
+    /// New waypoint at the surface under the cursor (or the focal plane).
+    pub(crate) fn pick_point(
+        &mut self,
+        x: f64,
+        y: f64,
+        scene_w: u32,
+        scene_h: u32,
+    ) -> Option<[f64; 3]> {
+        self.view.as_mut()?.pick_point(x, y, scene_w, scene_h)
+    }
+
+    /// Move a waypoint under the cursor delta.
+    pub(crate) fn move_point(
+        &mut self,
+        point: [f64; 3],
+        dx: f64,
+        dy: f64,
+        ground: bool,
+    ) -> Option<[f64; 3]> {
+        self.view.as_mut()?.move_point(point, dx, dy, ground)
+    }
+
+    /// Draw the axis gizmo for `index` (`None` hides it).
+    pub(crate) fn set_gizmo(&mut self, index: Option<usize>) {
+        if let Some(view) = self.view.as_mut() {
+            view.set_gizmo(index);
+        }
+    }
+
+    /// Which gizmo axis the cursor grabs.
+    pub(crate) fn pick_gizmo_axis(
+        &self,
+        point: [f64; 3],
+        x: f64,
+        y: f64,
+        scene_w: u32,
+        scene_h: u32,
+    ) -> Option<usize> {
+        self.view
+            .as_ref()?
+            .pick_gizmo_axis(point, x, y, scene_w, scene_h)
+    }
+
+    /// Cursor projection onto a world axis through `point`.
+    pub(crate) fn axis_offset(
+        &self,
+        point: [f64; 3],
+        axis: usize,
+        x: f64,
+        y: f64,
+        scene_w: u32,
+        scene_h: u32,
+    ) -> Option<f64> {
+        self.view
+            .as_ref()?
+            .axis_offset(point, axis, x, y, scene_w, scene_h)
+    }
+
     /// Pick a mocap obstacle at (`x`, `y`) and start dragging it; returns its
     /// mocap index.
     pub(crate) fn begin_mocap_drag(

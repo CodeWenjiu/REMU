@@ -40,6 +40,8 @@ pub(crate) const CAMERA_FREE: c_int = 0;
 // `mjtCatBit` (mjvisualize.h).
 pub(crate) const CAT_ALL: c_int = 7;
 // `mjtGeom` values (mjtype.h).
+pub(crate) const GEOM_SPHERE: c_int = 2;
+pub(crate) const GEOM_CAPSULE: c_int = 3;
 pub(crate) const GEOM_LINE: c_int = 103;
 // `mjtSameFrame` value (mjtype.h).
 pub(crate) const SAMEFRAME_NONE: u8 = 0;

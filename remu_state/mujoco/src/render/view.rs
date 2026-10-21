@@ -15,13 +15,32 @@ use super::trail::Trail;
 use crate::MujocoError;
 use crate::engine::ffi::{
     self, CAT_ALL, FB_WINDOW, FONT_SHADOW, FONTSCALE_150, GRID_TOPLEFT, MjrContext, MjrRect,
-    MjvCamera, MjvOption, MjvPerturb, MjvScene, MujocoApi, OBJ_BODY, PERT_TRANSLATE,
+    MjvCamera, MjvGLCamera, MjvOption, MjvPerturb, MjvScene, MujocoApi, OBJ_BODY,
+    PERT_TRANSLATE,
 };
 use crate::engine::runtime;
 use crate::engine::{ModelSource, Session};
 
 /// Geom capacity of the render scene.
 const MAX_GEOM: c_int = 1000;
+
+/// Commanded-path look: cyan waypoint spheres and slim connectors.
+const PATH_RGBA: [f32; 4] = [0.2, 0.75, 1.0, 0.85];
+const PATH_LINE_RGBA: [f32; 4] = [0.2, 0.75, 1.0, 0.45];
+const PATH_LINE_WIDTH_PX: f64 = 3.0;
+const PATH_POINT_RADIUS: f64 = 0.018;
+/// Cursor distance (meters) that still grabs a waypoint marker.
+const WAYPOINT_PICK_RADIUS: f64 = 2.5 * PATH_POINT_RADIUS;
+/// Axis gizmo: lengths and radii as fractions of the viewport height at the
+/// point's depth, so the handles keep a constant on-screen size.
+const GIZMO_LEN: f64 = 0.09;
+const GIZMO_RADIUS: f64 = 0.0045;
+const GIZMO_PICK_RADIUS: f64 = 0.012;
+const AXIS_RGBA: [[f32; 4]; 3] = [
+    [0.95, 0.30, 0.30, 1.0],
+    [0.35, 0.85, 0.40, 1.0],
+    [0.35, 0.60, 1.0, 1.0],
+];
 
 
 pub(crate) struct MujocoView {
@@ -44,6 +63,10 @@ pub(crate) struct MujocoView {
     scene_ready: bool,
     /// Obstacle-set generation of `session`; a mismatch triggers a rebuild.
     model_version: u64,
+    /// Commanded waypoints drawn as a cyan path.
+    path: Vec<[f64; 3]>,
+    /// Waypoint whose axis gizmo is drawn.
+    gizmo: Option<usize>,
 }
 
 impl MujocoView {
@@ -95,7 +118,22 @@ impl MujocoView {
             drag_last: None,
             scene_ready: false,
             model_version: 0,
+            path: Vec::new(),
+            gizmo: None,
         })
+    }
+
+    /// Set the commanded path drawn in the scene.
+    pub(crate) fn set_path(&mut self, points: &[[f64; 3]]) {
+        if self.path.as_slice() != points {
+            self.path.clear();
+            self.path.extend_from_slice(points);
+        }
+    }
+
+    /// Draw the axis gizmo for `index` (`None` hides it).
+    pub(crate) fn set_gizmo(&mut self, index: Option<usize>) {
+        self.gizmo = index;
     }
 
     /// Rebuild the mirror model when the controller's obstacle set changed.
@@ -166,15 +204,169 @@ impl MujocoView {
         };
     }
 
-    /// Pick a mocap obstacle under the cursor (`x`, `y` in window pixels,
-    /// top-left origin). Returns the mocap index whose drag started.
-    pub(crate) fn begin_mocap_drag(
-        &mut self,
+    /// Pick a waypoint marker under the cursor.
+    pub(crate) fn pick_waypoint(
+        &self,
+        points: &[[f64; 3]],
         x: f64,
         y: f64,
         scene_w: u32,
         scene_h: u32,
     ) -> Option<usize> {
+        let (origin, ray) = self.cursor_ray(x, y, scene_w, scene_h)?;
+        points
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let t = dot(ray, sub(*p, origin));
+                if t <= 0.0 {
+                    return None;
+                }
+                let hit = add(origin, mul(ray, t));
+                (dist2(hit, *p) <= WAYPOINT_PICK_RADIUS * WAYPOINT_PICK_RADIUS).then_some((i, t))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    /// New waypoint at the surface under the cursor, or on the camera's focal
+    /// plane when the ray hits nothing.
+    pub(crate) fn pick_point(
+        &mut self,
+        x: f64,
+        y: f64,
+        scene_w: u32,
+        scene_h: u32,
+    ) -> Option<[f64; 3]> {
+        if let Some((_, point)) = self.select_at(x, y, scene_w, scene_h) {
+            return Some(point);
+        }
+        let (origin, ray) = self.cursor_ray(x, y, scene_w, scene_h)?;
+        let t = dot(ray, sub(self.cam.lookat, origin));
+        (t > 0.0).then(|| add(origin, mul(ray, t)))
+    }
+
+    /// Which world axis of the gizmo at `point` the cursor grabs.
+    pub(crate) fn pick_gizmo_axis(
+        &self,
+        point: [f64; 3],
+        x: f64,
+        y: f64,
+        scene_w: u32,
+        scene_h: u32,
+    ) -> Option<usize> {
+        let (origin, ray) = self.cursor_ray(x, y, scene_w, scene_h)?;
+        let height = self.screen_height_at(point)?;
+        let len = GIZMO_LEN * height;
+        let pick = GIZMO_PICK_RADIUS * height;
+        let mut best: Option<(usize, f64)> = None;
+        for axis in 0..3 {
+            let mut unit = [0.0; 3];
+            unit[axis] = 1.0;
+            let Some((_, dist)) = ray_segment(origin, ray, point, unit, len) else {
+                continue;
+            };
+            if dist <= pick && best.is_none_or(|(_, d)| dist < d) {
+                best = Some((axis, dist));
+            }
+        }
+        best.map(|(axis, _)| axis)
+    }
+
+    /// Cursor projection onto the world axis through `point`, as an offset
+    /// along that axis.
+    pub(crate) fn axis_offset(
+        &self,
+        point: [f64; 3],
+        axis: usize,
+        x: f64,
+        y: f64,
+        scene_w: u32,
+        scene_h: u32,
+    ) -> Option<f64> {
+        let (origin, ray) = self.cursor_ray(x, y, scene_w, scene_h)?;
+        let mut unit = [0.0; 3];
+        unit[axis] = 1.0;
+        let (offset, t) = ray_line(origin, ray, point, unit)?;
+        (t > 0.0).then_some(offset)
+    }
+
+    /// World size of the viewport at `point`'s depth; the gizmo scales by it.
+    fn screen_height_at(&self, point: [f64; 3]) -> Option<f64> {
+        let height = frustum_height(&self.scene.camera)?;
+        let (origin, forward) = camera_axes(&self.scene.camera);
+        let depth = dot(forward, sub(point, origin));
+        (depth > 0.0).then_some(height * depth)
+    }
+
+    /// Move a point like `mjv_movePerturb`'s translation: in the screen-vertical
+    /// plane (z plus the camera's horizontal axis), or in the world-horizontal
+    /// plane when `ground` is set.
+    pub(crate) fn move_point(
+        &mut self,
+        point: [f64; 3],
+        dx: f64,
+        dy: f64,
+        ground: bool,
+    ) -> Option<[f64; 3]> {
+        let mut pert = MjvPerturb {
+            refpos: point,
+            scale: self.perturb_scale(point)?,
+            ..Default::default()
+        };
+        let action = if ground {
+            ffi::MOUSE_MOVE_H
+        } else {
+            ffi::MOUSE_MOVE_V
+        };
+        unsafe {
+            self.api.move_perturb(
+                self.session.model_ptr(),
+                self.session.data_ptr(),
+                action,
+                dx,
+                dy,
+                &*self.scene,
+                &mut pert,
+            )
+        };
+        Some(pert.refpos)
+    }
+
+    /// Cursor ray in model space.
+    fn cursor_ray(
+        &self,
+        x: f64,
+        y: f64,
+        scene_w: u32,
+        scene_h: u32,
+    ) -> Option<([f64; 3], [f64; 3])> {
+        if !self.scene_ready {
+            return None;
+        }
+        let w = scene_w.max(1) as f64;
+        let h = scene_h.max(1) as f64;
+        if !(0.0..w).contains(&x) || !(0.0..h).contains(&y) {
+            return None;
+        }
+        ray_from_cursor(&self.scene.camera, w / h, x / w, 1.0 - y / h)
+    }
+
+    /// `mjv_initPerturb`'s translation scale for a point.
+    fn perturb_scale(&self, point: [f64; 3]) -> Option<f64> {
+        let height = frustum_height(&self.scene.camera)?;
+        let (origin, forward) = camera_axes(&self.scene.camera);
+        Some(height * dot(forward, sub(point, origin)))
+    }
+
+    /// Select the body and surface point under the cursor.
+    fn select_at(
+        &mut self,
+        x: f64,
+        y: f64,
+        scene_w: u32,
+        scene_h: u32,
+    ) -> Option<(c_int, [f64; 3])> {
         let w = scene_w.max(1) as f64;
         let h = scene_h.max(1) as f64;
         if !self.scene_ready || !(0.0..w).contains(&x) || !(0.0..h).contains(&y) {
@@ -199,6 +391,19 @@ impl MujocoView {
                 &mut skinid,
             )
         };
+        (body >= 0).then_some((body, selpnt))
+    }
+
+    /// Pick a mocap obstacle under the cursor (`x`, `y` in window pixels,
+    /// top-left origin). Returns the mocap index whose drag started.
+    pub(crate) fn begin_mocap_drag(
+        &mut self,
+        x: f64,
+        y: f64,
+        scene_w: u32,
+        scene_h: u32,
+    ) -> Option<usize> {
+        let (body, _) = self.select_at(x, y, scene_w, scene_h)?;
         if body <= 0 || !self.is_mocap_obstacle(body) {
             return None;
         }
@@ -339,12 +544,124 @@ impl MujocoView {
             );
         }
         self.scene_ready = true;
+        self.draw_path();
+        self.draw_gizmo();
         self.trail.follow(self.api, self.session.data_ptr());
         self.trail.draw(self.api, &mut self.scene);
         unsafe {
             self.api.render(rect, &mut *self.scene, &*self.con);
         }
         self.overlay(rect);
+    }
+
+    fn draw_path(&mut self) {
+        if self.path.is_empty() {
+            return;
+        }
+        let mut budget = (self.scene.maxgeom - self.scene.ngeom).max(0) as usize;
+        for pair in self.path.windows(2) {
+            if budget == 0 {
+                return;
+            }
+            unsafe {
+                let slot = self.scene.ngeom as usize;
+                *self.scene.geomorder.add(slot) = self.scene.ngeom;
+                let geom = &mut *self.scene.geoms.add(slot);
+                self.api.init_geom(
+                    geom,
+                    ffi::GEOM_LINE,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    PATH_LINE_RGBA.as_ptr(),
+                );
+                self.api.connector(
+                    geom,
+                    ffi::GEOM_LINE,
+                    PATH_LINE_WIDTH_PX,
+                    pair[0].as_ptr(),
+                    pair[1].as_ptr(),
+                );
+                geom.transparent = 1;
+            }
+            self.scene.ngeom += 1;
+            budget -= 1;
+        }
+        for point in &self.path {
+            if budget == 0 {
+                return;
+            }
+            let size = [PATH_POINT_RADIUS; 3];
+            unsafe {
+                let slot = self.scene.ngeom as usize;
+                *self.scene.geomorder.add(slot) = self.scene.ngeom;
+                let geom = &mut *self.scene.geoms.add(slot);
+                self.api.init_geom(
+                    geom,
+                    ffi::GEOM_SPHERE,
+                    size.as_ptr(),
+                    point.as_ptr(),
+                    std::ptr::null(),
+                    PATH_RGBA.as_ptr(),
+                );
+                geom.transparent = 1;
+            }
+            self.scene.ngeom += 1;
+            budget -= 1;
+        }
+    }
+
+    fn draw_gizmo(&mut self) {
+        let Some(point) = self.gizmo.and_then(|i| self.path.get(i)).copied() else {
+            return;
+        };
+        let Some(height) = self.screen_height_at(point) else {
+            return;
+        };
+        let len = GIZMO_LEN * height;
+        let radius = GIZMO_RADIUS * height;
+        for (axis, rgba) in AXIS_RGBA.iter().enumerate() {
+            if self.scene.ngeom + 2 > self.scene.maxgeom {
+                return;
+            }
+            let mut to = point;
+            to[axis] += len;
+            unsafe {
+                let slot = self.scene.ngeom as usize;
+                *self.scene.geomorder.add(slot) = self.scene.ngeom;
+                let geom = &mut *self.scene.geoms.add(slot);
+                self.api.init_geom(
+                    geom,
+                    ffi::GEOM_CAPSULE,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    rgba.as_ptr(),
+                );
+                self.api.connector(
+                    geom,
+                    ffi::GEOM_CAPSULE,
+                    radius,
+                    point.as_ptr(),
+                    to.as_ptr(),
+                );
+                self.scene.ngeom += 1;
+
+                let slot = self.scene.ngeom as usize;
+                *self.scene.geomorder.add(slot) = self.scene.ngeom;
+                let tip = &mut *self.scene.geoms.add(slot);
+                let size = [2.2 * radius; 3];
+                self.api.init_geom(
+                    tip,
+                    ffi::GEOM_SPHERE,
+                    size.as_ptr(),
+                    to.as_ptr(),
+                    std::ptr::null(),
+                    rgba.as_ptr(),
+                );
+                self.scene.ngeom += 1;
+            }
+        }
     }
 
     fn overlay(&mut self, rect: MjrRect) {
@@ -355,7 +672,7 @@ impl MujocoView {
             .map(|v| format!("{v:5.2}"))
             .collect::<Vec<_>>()
             .join(" ");
-        let line1 = CString::new("remu armview - drag: orbit  wheel: zoom").unwrap();
+        let line1 = CString::new("remu armview - drag: orbit  ctrl+drag: move  wheel: zoom").unwrap();
         let line2 = CString::new(format!("q=[{q}]")).unwrap();
         unsafe {
             self.api.overlay(
@@ -403,6 +720,147 @@ impl MujocoView {
     }
 }
 
+/// Cursor ray in model space, matching `mjv_select`'s perspective camera
+/// convention (`engine_vis_interact.c`): the ray starts at the average of the
+/// two eye cameras and follows their averaged frustum.
+fn ray_from_cursor(
+    cams: &[MjvGLCamera; 2],
+    aspect: f64,
+    relx: f64,
+    rely: f64,
+) -> Option<([f64; 3], [f64; 3])> {
+    let c0 = &cams[0];
+    let c1 = &cams[1];
+    let near = 0.5 * (c0.frustum_near as f64 + c1.frustum_near as f64);
+    if near <= 0.0 {
+        return None;
+    }
+    let forward = unit(avg(c0.forward, c1.forward));
+    let up = unit(avg(c0.up, c1.up));
+    let left = normalize(cross(up, forward));
+    let top = 0.5 * (c0.frustum_top as f64 + c1.frustum_top as f64);
+    let bottom = 0.5 * (c0.frustum_bottom as f64 + c1.frustum_bottom as f64);
+    let center = 0.5 * (c0.frustum_center as f64 + c1.frustum_center as f64);
+    let halfwidth = 0.5 * aspect * (top - bottom);
+    let d_up = bottom + rely * (top - bottom);
+    let d_left = -(center + (2.0 * relx - 1.0) * halfwidth);
+    let ray = normalize([
+        forward[0] * near + up[0] * d_up + left[0] * d_left,
+        forward[1] * near + up[1] * d_up + left[1] * d_left,
+        forward[2] * near + up[2] * d_up + left[2] * d_left,
+    ]);
+    let pos = avg(c0.pos, c1.pos);
+    Some(([pos[0] as f64, pos[1] as f64, pos[2] as f64], ray))
+}
+
+/// Average eye position and forward axis.
+fn camera_axes(cams: &[MjvGLCamera; 2]) -> ([f64; 3], [f64; 3]) {
+    let (c0, c1) = (&cams[0], &cams[1]);
+    let pos = avg(c0.pos, c1.pos);
+    (
+        [pos[0] as f64, pos[1] as f64, pos[2] as f64],
+        unit(avg(c0.forward, c1.forward)),
+    )
+}
+
+/// `mjv_frustumHeight`: frustum height at unit distance.
+fn frustum_height(cams: &[MjvGLCamera; 2]) -> Option<f64> {
+    let (c0, c1) = (&cams[0], &cams[1]);
+    let n0 = c0.frustum_near as f64;
+    let n1 = c1.frustum_near as f64;
+    if n0 < 1.0e-9 || n1 < 1.0e-9 {
+        return None;
+    }
+    Some(
+        0.5 * ((c0.frustum_top as f64 - c0.frustum_bottom as f64) / n0
+            + (c1.frustum_top as f64 - c1.frustum_bottom as f64) / n1),
+    )
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn mul(v: [f64; 3], s: f64) -> [f64; 3] {
+    [v[0] * s, v[1] * s, v[2] * s]
+}
+
+fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let d = sub(a, b);
+    dot(d, d)
+}
+
+/// Closest points between the ray `o + t d` and the line `p + s u`: `(s, t)`.
+/// `d` and `u` are unit vectors.
+fn ray_line(o: [f64; 3], d: [f64; 3], p: [f64; 3], u: [f64; 3]) -> Option<(f64, f64)> {
+    let w = sub(o, p);
+    let b = dot(d, u);
+    let den = 1.0 - b * b;
+    if den.abs() < 1.0e-9 {
+        return None;
+    }
+    let dd = dot(d, w);
+    let e = dot(u, w);
+    let s = (e - b * dd) / den;
+    Some((s, b * s - dd))
+}
+
+/// Distance from the ray to the segment `p + s u`, `s` in `[0, len]`.
+fn ray_segment(
+    o: [f64; 3],
+    d: [f64; 3],
+    p: [f64; 3],
+    u: [f64; 3],
+    len: f64,
+) -> Option<(f64, f64)> {
+    let (s, _) = ray_line(o, d, p, u)?;
+    let s = s.clamp(0.0, len);
+    let foot = add(p, mul(u, s));
+    let t = dot(sub(foot, o), d);
+    if t <= 0.0 {
+        return None;
+    }
+    let hit = add(o, mul(d, t));
+    Some((s, dist2(hit, foot).sqrt()))
+}
+
+fn avg(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        0.5 * (a[0] + b[0]),
+        0.5 * (a[1] + b[1]),
+        0.5 * (a[2] + b[2]),
+    ]
+}
+
+fn unit(v: [f32; 3]) -> [f64; 3] {
+    normalize([v[0] as f64, v[1] as f64, v[2] as f64])
+}
+
+fn normalize(v: [f64; 3]) -> [f64; 3] {
+    let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if len < 1.0e-12 {
+        [0.0; 3]
+    } else {
+        [v[0] / len, v[1] / len, v[2] / len]
+    }
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
 impl Drop for MujocoView {
     fn drop(&mut self) {
         // Both calls release GL objects; the contract is a current context.
@@ -428,6 +886,92 @@ mod tests {
         assert_eq!(std::mem::size_of::<ffi::MjvGeom>(), 252);
     }
 
+
+    #[test]
+    fn select_hits_the_floor_for_waypoint_picking() {
+        const XML: &str = "<mujoco model=\"floor\"><worldbody>\
+            <geom name=\"floor\" type=\"plane\" size=\"0 0 0.05\"/>\
+            </worldbody></mujoco>";
+        let api = runtime::api().unwrap();
+        let mut session = Session::from_xml_str(XML).unwrap();
+        session.forward();
+
+        let mut cam = unsafe { MaybeUninit::<MjvCamera>::zeroed().assume_init() };
+        unsafe { api.default_free_camera(session.model_ptr(), &mut cam) };
+        cam.lookat = [0.0, 0.0, 0.0];
+        cam.distance = 2.0;
+        cam.azimuth = 90.0;
+        cam.elevation = -45.0;
+        let mut opt = unsafe { MaybeUninit::<MjvOption>::zeroed().assume_init() };
+        unsafe { api.default_option(&mut opt) };
+        let mut scene = make_scene(api, &session, MAX_GEOM);
+        unsafe {
+            api.update_scene(
+                session.model_ptr(),
+                session.data_ptr(),
+                &opt,
+                std::ptr::null(),
+                &mut cam,
+                CAT_ALL,
+                &mut *scene,
+            )
+        };
+
+        let mut selpnt = [0.0; 3];
+        let (mut geomid, mut flexid, mut skinid) = (-1, -1, -1);
+        let body = unsafe {
+            api.select(
+                session.model_ptr(),
+                session.data_ptr(),
+                &opt,
+                1.0,
+                0.5,
+                0.5,
+                &*scene,
+                selpnt.as_mut_ptr(),
+                &mut geomid,
+                &mut flexid,
+                &mut skinid,
+            )
+        };
+        assert_eq!(body, 0, "worldbody floor geom");
+        assert!(selpnt[2].abs() < 1.0e-6, "floor point {selpnt:?}");
+        let (origin, ray) = ray_from_cursor(&scene.camera, 1.0, 0.5, 0.5).unwrap();
+        let t = dot(ray, sub(selpnt, origin));
+        assert!(t > 0.0);
+        let picked = add(origin, mul(ray, t));
+        for k in 0..3 {
+            assert!(
+                (picked[k] - selpnt[k]).abs() < 1.0e-6,
+                "ray {picked:?} vs select {selpnt:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn axis_projection_maps_the_cursor_onto_a_world_axis() {
+        let inv = 1.0 / 3.0f64.sqrt();
+        let (s, t) = ray_line(
+            [2.0, 0.0, 0.0],
+            [-inv, inv, inv],
+            [1.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        )
+        .unwrap();
+        assert!((s - 1.0).abs() < 1.0e-9, "s={s}");
+        assert!((t - 3.0f64.sqrt()).abs() < 1.0e-9, "t={t}");
+
+        let (s, dist) = ray_segment(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 2.0, 3.0],
+            [1.0, 0.0, 0.0],
+            1.0,
+        )
+        .unwrap();
+        assert!(s.abs() < 1.0e-9, "behind the arrow start clamps to 0");
+        assert!((dist - 5.0f64.sqrt()).abs() < 1.0e-9, "dist={dist}");
+    }
 
     #[test]
     fn select_and_perturb_move_a_mocap_obstacle() {

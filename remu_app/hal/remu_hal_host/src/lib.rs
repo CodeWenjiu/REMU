@@ -16,7 +16,7 @@
 //! only on `remu_hal`.
 
 remu_macro::mod_prv!(
-    arm, display, exit, keyboard, mouse, scan, time, window, world
+    arm, display, exit, keyboard, mouse, scan, motion, time, window, world
 );
 
 pub use arm::{
@@ -31,6 +31,10 @@ pub use exit::{exit_failure, exit_success};
 pub use keyboard::{
     KeyState, read_key, read_key_buttons, read_key_code, read_key_down, read_key_kind_raw,
     read_key_seq, read_key_text, read_key_valid,
+};
+pub use motion::{
+    MOTION_BLOCKED, MOTION_MAX_POINTS, MOTION_PENDING, MOTION_REACHED, MOTION_RUNNING,
+    MOTION_UNREACHABLE, MotionPath, read_motion, write_motion_ack, write_motion_status,
 };
 pub use mouse::{MouseState, read_mouse, read_mouse_buttons, read_mouse_x, read_mouse_y};
 pub use scan::{
