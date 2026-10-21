@@ -12,7 +12,7 @@ use winit::dpi::PhysicalSize;
 use winit::event::MouseScrollDelta;
 use winit::window::Window;
 
-use crate::{ArmSnapshot, MocapCommand, ModelSource, TripleBuffer};
+use crate::{ArmSnapshot, ModelSource, ObstacleCommand, TripleBuffer};
 
 use super::armview::ArmView;
 use super::ui::ArmUi;
@@ -23,7 +23,7 @@ pub struct ArmWindow {
     view: Rc<RefCell<ArmView>>,
     snapshot: Arc<TripleBuffer<ArmSnapshot>>,
     /// Obstacle positions the UI publishes; the controller applies them.
-    mocap: Arc<TripleBuffer<MocapCommand>>,
+    obstacle: Arc<TripleBuffer<ObstacleCommand>>,
     /// Slint UI over the same GL context; `None` when Slint's platform is
     /// unavailable, in which case the scene is rendered directly.
     ui: Option<ArmUi>,
@@ -45,12 +45,18 @@ impl ArmWindow {
         window: &Window,
         source: &ModelSource,
         snapshot: Arc<TripleBuffer<ArmSnapshot>>,
-        mocap: Arc<TripleBuffer<MocapCommand>>,
+        obstacle: Arc<TripleBuffer<ObstacleCommand>>,
     ) -> Result<Self, Box<dyn Error>> {
         let size = window.inner_size();
         let view = Rc::new(RefCell::new(ArmView::new(window, source)?));
         let gl = Rc::clone(&view.borrow().gl);
-        let ui = match ArmUi::new(gl, Rc::clone(&view), Arc::clone(&mocap), slint_size(size)) {
+        let ui = match ArmUi::new(
+            gl,
+            Rc::clone(&view),
+            Arc::clone(&obstacle),
+            slint_size(size),
+            window.scale_factor() as f32,
+        ) {
             Ok(ui) => Some(ui),
             Err(e) => {
                 eprintln!("armview: Slint UI unavailable ({e}); rendering the scene directly");
@@ -60,7 +66,7 @@ impl ArmWindow {
         Ok(Self {
             view,
             snapshot,
-            mocap,
+            obstacle,
             ui,
             size,
             left: false,
@@ -86,10 +92,10 @@ impl ArmWindow {
         event_loop: &winit::event_loop::ActiveEventLoop,
         source: &ModelSource,
         snapshot: Arc<TripleBuffer<ArmSnapshot>>,
-        mocap: Arc<TripleBuffer<MocapCommand>>,
+        obstacle: Arc<TripleBuffer<ObstacleCommand>>,
     ) -> Result<(Rc<Window>, Self), Box<dyn Error>> {
         let window = Rc::new(event_loop.create_window(Self::attributes())?);
-        let view = Self::new(&window, source, snapshot, mocap)?;
+        let view = Self::new(&window, source, snapshot, obstacle)?;
         Ok((window, view))
     }
 
@@ -102,9 +108,19 @@ impl ArmWindow {
         }
     }
 
+    /// The output scale changed (moved to another monitor, compositor zoom).
+    pub fn scale_factor_changed(&mut self, scale: f64) {
+        if let Some(ui) = self.ui.as_mut() {
+            ui.set_scale(scale as f32);
+        }
+    }
+
     /// Render one frame from the latest snapshot.
     pub fn redraw(&mut self) {
         let snap = self.snapshot.read();
+        self.view
+            .borrow_mut()
+            .sync_model(snap.model_version, &snap.mocap);
         // A live obstacle drag owns the mocap positions; the snapshot lags it
         // by a commit and would pull the body back.
         let mocap = (!self.mocap_drag).then_some(snap.mocap.as_slice());
@@ -134,7 +150,7 @@ impl ArmWindow {
         if self.mocap_drag {
             let (_, scene_h) = self.scene_size();
             if let Some(pos) = self.view.borrow_mut().drag_mocap(x, y, scene_h) {
-                self.mocap.publish(|c| c.pos.clone_from(&pos));
+                self.obstacle.publish(|c| c.pos.clone_from(&pos));
                 if let Some(ui) = self.ui.as_ref() {
                     ui.follow_mocap(&pos);
                 }

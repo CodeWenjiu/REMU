@@ -1,36 +1,71 @@
 //! Panel state: obstacle mirroring, selection, and readout.
 
+use std::time::{Duration, Instant};
+
 use super::ArmUi;
 use crate::ArmSnapshot;
 
-/// An obstacle beyond this coordinate is parked.
-const PARK_THRESHOLD: f64 = 5.0;
+/// First spawn pose of a new obstacle; successive adds spread out along a
+/// small grid so the capsules do not overlap.
+const SPAWN: [f64; 3] = [0.476, 0.275, 0.0];
+const SPAWN_STEP: f64 = 0.12;
 
-/// Obstacle positions mirrored from the scene: the last 3D-dragged obstacle is
-/// selected, and park/place edits its position before publishing.
+/// Obstacle positions mirrored from the scene. The UI is authoritative during
+/// a drag or an add/remove; the snapshot reconciles it after the core applied
+/// the change.
 #[derive(Default)]
 pub(super) struct DragState {
     /// Flat `x y z` per mocap body, in mocap-index order.
     pub(super) pos: Vec<f64>,
-    /// Model-defined pose per obstacle, restored by "place".
-    pub(super) home: Vec<[f64; 3]>,
     pub(super) selected: usize,
-    pub(super) seeded: bool,
+    /// Monotonic spawn slot; removing an obstacle does not reuse its slot.
+    spawns: usize,
+    /// Set while an add/remove is waiting for the core's snapshot; prevents a
+    /// stale count from clobbering the optimistic state.
+    pending: Option<Instant>,
+}
+
+impl DragState {
+    /// Append an obstacle at the next spawn slot; returns the new set.
+    pub(super) fn add(&mut self) -> Vec<f64> {
+        self.pos.extend_from_slice(&spawn_pos(self.spawns));
+        self.spawns += 1;
+        self.selected = self.pos.len() / 3 - 1;
+        self.pending = Some(Instant::now());
+        self.pos.clone()
+    }
+
+    /// Remove the selected obstacle; returns the new set.
+    pub(super) fn remove(&mut self) -> Vec<f64> {
+        let count = self.pos.len() / 3;
+        if self.selected < count {
+            self.pos
+                .drain(3 * self.selected..3 * self.selected + 3);
+            let left = count - 1;
+            self.selected = if left == 0 {
+                0
+            } else {
+                self.selected.min(left - 1)
+            };
+        }
+        self.pending = Some(Instant::now());
+        self.pos.clone()
+    }
 }
 
 impl ArmUi {
-    /// Keep the panel's obstacle controls in sync with the model and the UI's
-    /// own drag state (the UI is the only writer after the first snapshot).
+    /// Keep the panel's obstacle controls in sync with the snapshot.
     pub(super) fn sync_panel(&self, snap: &ArmSnapshot) {
         let mut drag = self.drag.borrow_mut();
-        if !drag.seeded && drag.pos.len() != snap.mocap.len() {
+        if let Some(since) = drag.pending {
+            if drag.pos.len() == snap.mocap.len() {
+                drag.pending = None;
+            } else if since.elapsed() > Duration::from_secs(1) {
+                drag.pos.clone_from(&snap.mocap);
+                drag.pending = None;
+            }
+        } else if drag.pos.len() != snap.mocap.len() {
             drag.pos.clone_from(&snap.mocap);
-            drag.home = if snap.mocap_home.len() == snap.mocap.len() {
-                snap.mocap_home.as_chunks::<3>().0.to_vec()
-            } else {
-                snap.mocap.as_chunks::<3>().0.to_vec()
-            };
-            drag.seeded = true;
         }
         let count = drag.pos.len() / 3;
         if drag.selected >= count {
@@ -53,7 +88,6 @@ impl ArmUi {
             drag.selected = changed;
         }
         drag.pos.clone_from_slice(pos);
-        drag.seeded = true;
         drop(drag);
         self.refresh_panel();
     }
@@ -72,26 +106,17 @@ impl ArmUi {
     fn refresh_panel(&self) {
         let drag = self.drag.borrow();
         let count = drag.pos.len() / 3;
-        let (x, y, z) = if count == 0 {
-            (0.0, 0.0, 0.0)
-        } else {
-            let i = drag.selected.min(count - 1);
-            (
-                drag.pos[3 * i],
-                drag.pos[3 * i + 1],
-                drag.pos[3 * i + 2],
-            )
-        };
         self.ui.set_count(count as i32);
         self.ui.set_selected(drag.selected as i32);
-        self.ui.set_parked(is_parked(x, y));
-        self.ui
-            .set_position_text(format!("x {x:.2}  y {y:.2}  z {z:.2}").into());
     }
 }
 
-/// An obstacle is parked when it sits outside the scene (the UI parks it far
-/// away, out of both the scanner's range and the view).
-pub(super) fn is_parked(x: f64, y: f64) -> bool {
-    x.abs() > PARK_THRESHOLD || y.abs() > PARK_THRESHOLD
+fn spawn_pos(index: usize) -> [f64; 3] {
+    let col = (index % 3) as f64;
+    let row = (index / 3) as f64;
+    [
+        SPAWN[0] + SPAWN_STEP * col,
+        SPAWN[1] + SPAWN_STEP * row,
+        SPAWN[2],
+    ]
 }

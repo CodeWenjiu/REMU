@@ -6,6 +6,9 @@ use std::os::raw::c_int;
 pub(crate) const STATE_TIME: c_int = 1 << 0;
 pub(crate) const STATE_QPOS: c_int = 1 << 1;
 pub(crate) const STATE_QVEL: c_int = 1 << 2;
+pub(crate) const STATE_ACT: c_int = 1 << 3;
+pub(crate) const STATE_HISTORY: c_int = 1 << 4;
+pub(crate) const STATE_WARMSTART: c_int = 1 << 5;
 pub(crate) const STATE_CTRL: c_int = 1 << 6;
 pub(crate) const STATE_MOCAP_POS: c_int = 1 << 10;
 

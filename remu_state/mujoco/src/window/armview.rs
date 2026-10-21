@@ -108,6 +108,13 @@ impl ArmView {
         })
     }
 
+    /// Rebuild the mirror model when the controller's obstacle set changed.
+    pub(crate) fn sync_model(&mut self, version: u64, mocap: &[f64]) {
+        if let Some(view) = self.view.as_mut() {
+            view.sync_model(version, mocap);
+        }
+    }
+
     /// Copy the latest controller snapshot into the mirror (next render shows it).
     pub(crate) fn set_state(&mut self, qpos: &[f64], qvel: &[f64], mocap: Option<&[f64]>) {
         if let Some(view) = self.view.as_mut() {

@@ -2,4 +2,4 @@
 
 remu_macro::mod_prv!(command);
 
-pub use command::MocapCommand;
+pub use command::ObstacleCommand;

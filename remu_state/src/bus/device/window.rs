@@ -71,6 +71,7 @@ enum HostCommand {
 pub(crate) trait AuxWindow {
     fn redraw(&mut self);
     fn resize(&mut self, size: winit::dpi::PhysicalSize<u32>);
+    fn scale_factor_changed(&mut self, _scale: f64) {}
     fn cursor_moved(&mut self, x: f64, y: f64);
     fn pointer_exited(&mut self);
     fn set_left(&mut self, down: bool);
@@ -623,6 +624,11 @@ fn render_loop(host: &Arc<WindowHost>) -> Result<(), Box<dyn std::error::Error>>
                 WindowEvent::Resized(size) => {
                     if let Some(aux) = self.aux.as_mut() {
                         aux.resize(size);
+                    }
+                }
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                    if let Some(aux) = self.aux.as_mut() {
+                        aux.scale_factor_changed(scale_factor);
                     }
                 }
                 WindowEvent::RedrawRequested => {

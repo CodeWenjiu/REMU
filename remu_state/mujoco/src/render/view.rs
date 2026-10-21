@@ -26,6 +26,7 @@ const MAX_GEOM: c_int = 1000;
 
 pub(crate) struct MujocoView {
     api: &'static Container<MujocoApi>,
+    source: ModelSource,
     session: Session,
     cam: MjvCamera,
     opt: MjvOption,
@@ -41,6 +42,8 @@ pub(crate) struct MujocoView {
     drag_last: Option<(f64, f64)>,
     /// Whether `scene` has a camera frustum yet (picking needs it).
     scene_ready: bool,
+    /// Obstacle-set generation of `session`; a mismatch triggers a rebuild.
+    model_version: u64,
 }
 
 impl MujocoView {
@@ -80,6 +83,7 @@ impl MujocoView {
         let qpos = vec![0.0; session.nq()];
         Ok(Self {
             api,
+            source: source.clone(),
             session,
             cam,
             opt,
@@ -90,7 +94,50 @@ impl MujocoView {
             pert: MjvPerturb::default(),
             drag_last: None,
             scene_ready: false,
+            model_version: 0,
         })
+    }
+
+    /// Rebuild the mirror model when the controller's obstacle set changed.
+    pub(crate) fn sync_model(&mut self, version: u64, mocap: &[f64]) {
+        if version == self.model_version {
+            return;
+        }
+        self.model_version = version;
+        if let Err(e) = self.rebuild(mocap) {
+            eprintln!("armview: rebuilding the obstacle set failed: {e}");
+        }
+    }
+
+    /// Swap in a model built from `mocap` as the obstacle set, recreating the
+    /// engine's GL resources for it. The caller applies qpos/qvel right after.
+    fn rebuild(&mut self, mocap: &[f64]) -> Result<(), MujocoError> {
+        let obstacles = mocap.as_chunks::<3>().0.to_vec();
+        let mut session = self.source.load_with(&obstacles)?;
+        session.forward();
+        let model = session.model_ptr();
+
+        unsafe {
+            self.api.free_context(&mut *self.con);
+            self.api.free_scene(&mut *self.scene);
+        }
+        let mut scene = Box::new(unsafe { MaybeUninit::<MjvScene>::zeroed().assume_init() });
+        unsafe { self.api.make_scene(model, &mut *scene, MAX_GEOM) };
+        scene.flags[ffi::RND_SKYBOX] = 1;
+        scene.flags[ffi::RND_SHADOW] = 1;
+        scene.flags[ffi::RND_REFLECTION] = 1;
+        let mut con = Box::new(unsafe { MaybeUninit::<MjrContext>::zeroed().assume_init() });
+        unsafe { self.api.make_context(model, &mut *con, FONTSCALE_150) };
+        unsafe { self.api.set_buffer(FB_WINDOW, &mut *con) };
+
+        self.session = session;
+        self.scene = scene;
+        self.con = con;
+        self.trail = Trail::new(self.api, self.session.model_ptr());
+        self.qpos = vec![0.0; self.session.nq()];
+        self.end_mocap_drag();
+        self.scene_ready = false;
+        Ok(())
     }
 
     /// Copy a controller snapshot into the mirror model (shown on next render).

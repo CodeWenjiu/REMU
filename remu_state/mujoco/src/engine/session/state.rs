@@ -67,6 +67,25 @@ impl Session {
         (unsafe { self.api.state_size(self.model, sig) }) as usize
     }
 
+    /// Copy the continuous simulation state from another session with the same
+    /// dimensions. Used when the model is rebuilt after an obstacle change.
+    pub(crate) fn copy_simulation_state(&mut self, other: &Session) {
+        let sig = ffi::STATE_TIME
+            | ffi::STATE_QPOS
+            | ffi::STATE_QVEL
+            | ffi::STATE_ACT
+            | ffi::STATE_HISTORY
+            | ffi::STATE_WARMSTART
+            | ffi::STATE_CTRL;
+        let n = other.sig_size(sig);
+        if n == 0 || n != self.sig_size(sig) {
+            return;
+        }
+        let mut buf = vec![0.0; n];
+        other.get_state(sig, &mut buf);
+        self.set_state(sig, &buf);
+    }
+
     fn get_state(&self, sig: c_int, out: &mut [f64]) {
         debug_assert_eq!(out.len(), self.sig_size(sig));
         unsafe {

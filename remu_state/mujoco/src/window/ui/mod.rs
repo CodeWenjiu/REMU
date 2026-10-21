@@ -29,24 +29,23 @@ use slint::platform::femtovg_renderer::{FemtoVGRenderer, OpenGLInterface};
 use slint::platform::{Platform, WindowAdapter};
 use slint::{PhysicalSize, PlatformError, Window};
 
-use crate::sim::PARK_AT;
 use crate::window::armview::{ArmView, GlStack};
-use crate::{ArmSnapshot, MocapCommand, TripleBuffer};
+use crate::{ArmSnapshot, ObstacleCommand, TripleBuffer};
 
-use self::panel::{DragState, is_parked};
+use self::panel::DragState;
 
 slint::include_modules!();
 
 /// Width of the side panel in logical pixels; the rest of the window is the 3D
 /// viewport.
-const PANEL_WIDTH: f32 = 300.0;
+const PANEL_WIDTH: f32 = 220.0;
 
 /// The 3D viewport is kept at 4:3 by fixing the window size: Wayland has no
 /// aspect-ratio hint, but tiling compositors honour a min == max size.
 const SCENE_WIDTH: u32 = 960;
 const SCENE_HEIGHT: u32 = 720;
 
-/// Fixed arm view window size: the 4:3 viewport plus the panel (1260×720).
+/// Fixed arm view window size: the 4:3 viewport plus the panel.
 pub(crate) fn arm_view_window_size() -> winit::dpi::LogicalSize<f64> {
     winit::dpi::LogicalSize::new(
         SCENE_WIDTH as f64 + PANEL_WIDTH as f64,
@@ -155,8 +154,9 @@ impl ArmUi {
     pub(crate) fn new(
         gl: Rc<GlStack>,
         view: Rc<RefCell<ArmView>>,
-        mocap: Arc<TripleBuffer<MocapCommand>>,
+        obstacle: Arc<TripleBuffer<ObstacleCommand>>,
         size: PhysicalSize,
+        scale: f32,
     ) -> Result<Self, PlatformError> {
         let renderer = Rc::new(FemtoVGRenderer::new(GlGlue(Rc::clone(&gl)))?);
         let adapter = Rc::new_cyclic(|weak| UiAdapter {
@@ -174,26 +174,26 @@ impl ArmUi {
 
         let ui = ArmViewUi::new()?;
         ui.set_panel_width(PANEL_WIDTH);
+        ui.window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
 
         let drag = Rc::new(RefCell::new(DragState::default()));
         {
             let drag = Rc::clone(&drag);
-            let mocap = Arc::clone(&mocap);
-            ui.on_toggle_park(move || {
-                let mut drag = drag.borrow_mut();
-                let i = drag.selected;
-                if 3 * i + 2 >= drag.pos.len() {
-                    return;
-                }
-                if is_parked(drag.pos[3 * i], drag.pos[3 * i + 1]) {
-                    if let Some(home) = drag.home.get(i).copied() {
-                        drag.pos[3 * i..3 * i + 3].copy_from_slice(&home);
-                    }
-                } else {
-                    drag.pos[3 * i] = PARK_AT[0];
-                    drag.pos[3 * i + 1] = PARK_AT[1];
-                }
-                mocap.publish(|c| c.pos.clone_from(&drag.pos));
+            let obstacle = Arc::clone(&obstacle);
+            ui.on_add_obstacle(move || {
+                let pos = drag.borrow_mut().add();
+                obstacle.publish(|c| c.pos.clone_from(&pos));
+            });
+        }
+        {
+            let drag = Rc::clone(&drag);
+            let obstacle = Arc::clone(&obstacle);
+            ui.on_remove_obstacle(move || {
+                let pos = drag.borrow_mut().remove();
+                obstacle.publish(|c| c.pos.clone_from(&pos));
             });
         }
 
@@ -251,10 +251,28 @@ impl ArmUi {
         }
         self.size = size;
         self.adapter.size.set(size);
+        self.dispatch_resize(size);
+    }
+
+    /// The output scale changed: keep Slint's logical layout in sync.
+    pub(crate) fn set_scale(&mut self, scale: f32) {
+        if self.ui.window().scale_factor() == scale {
+            return;
+        }
+        self.ui
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        self.dispatch_resize(self.size);
+    }
+
+    fn dispatch_resize(&self, size: PhysicalSize) {
+        let scale = self.ui.window().scale_factor();
         self.ui
             .window()
             .dispatch_event(slint::platform::WindowEvent::Resized {
-                size: slint::LogicalSize::new(size.width as f32, size.height as f32),
+                size: slint::LogicalSize::new(size.width as f32 / scale, size.height as f32 / scale),
             });
     }
 

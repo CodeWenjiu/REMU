@@ -81,9 +81,9 @@ impl super::DeviceAccess for Arm {
         if let Some(window) = ctx.maybe_window() {
             let source = world.source().clone();
             let snapshot = world.snapshot();
-            let mocap = world.mocap();
+            let obstacle = world.obstacle();
             window.open_aux(AuxRequest::new(move |event_loop| {
-                let (window, view) = ArmWindow::open(event_loop, &source, snapshot, mocap)?;
+                let (window, view) = ArmWindow::open(event_loop, &source, snapshot, obstacle)?;
                 Ok((window, Box::new(view)))
             }));
             self.window = Some(Arc::clone(window));
@@ -148,6 +148,10 @@ impl super::window::AuxWindow for ArmWindow {
 
     fn pointer_exited(&mut self) {
         ArmWindow::cursor_left(self);
+    }
+
+    fn scale_factor_changed(&mut self, scale: f64) {
+        ArmWindow::scale_factor_changed(self, scale);
     }
 
     fn set_left(&mut self, down: bool) {
