@@ -237,58 +237,83 @@ int nzea_iter_stats(void* sim, nzea_stat_callback cb, void* userdata) {
 // The RTL's DPI imports (see the generated `*__Dpi.h`) are XLEN-wide: an RV32
 // model calls `bus_read(int, int*)`, an RV64 model calls
 // `bus_read(long long, long long*)` (CIRCT emits signed `int` / `longint`, and
-// `bit` for the two 1-bit flags). These shims are spelled exactly like those
-// declarations and forward **same-width** to the Rust entry points
-// (`nzea_dpi_*32/64`, exported by the host through `--dynamic-list`); the
-// static_casts only restore the unsigned semantics remu uses internally — no
-// value is widened or narrowed.
+// `bit` for the two 1-bit flags).
+//
+// The host injects this callback table right after `dlopen`; the shared object
+// therefore has no undefined host symbols and needs no `--dynamic-list` (or
+// `-rdynamic`) in the final executable. The stubs keep a model that runs before
+// injection from calling through null pointers.
 
-void nzea_dpi_read32(uint32_t addr, uint32_t* rdata);
-void nzea_dpi_write32(uint32_t addr, uint32_t wdata, uint32_t wstrb);
-void nzea_dpi_commit32(uint32_t next_pc, unsigned char csr_valid, uint32_t csr_addr,
-                       uint32_t csr_data, uint32_t gpr_addr, uint32_t gpr_data,
-                       unsigned char is_mmio);
-void nzea_dpi_read64(uint64_t addr, uint64_t* rdata);
-void nzea_dpi_write64(uint64_t addr, uint64_t wdata, uint32_t wstrb);
-void nzea_dpi_commit64(uint64_t next_pc, unsigned char csr_valid, uint32_t csr_addr,
-                       uint64_t csr_data, uint32_t gpr_addr, uint64_t gpr_data,
-                       unsigned char is_mmio);
+struct NzeaDpiOps {
+    void (*read32)(uint32_t addr, uint32_t* rdata);
+    void (*write32)(uint32_t addr, uint32_t wdata, uint32_t wstrb);
+    void (*commit32)(uint32_t next_pc, uint8_t csr_valid, uint32_t csr_addr,
+                     uint32_t csr_data, uint32_t gpr_addr, uint32_t gpr_data,
+                     uint8_t is_mmio);
+    void (*read64)(uint64_t addr, uint64_t* rdata);
+    void (*write64)(uint64_t addr, uint64_t wdata, uint32_t wstrb);
+    void (*commit64)(uint64_t next_pc, uint8_t csr_valid, uint32_t csr_addr,
+                     uint64_t csr_data, uint32_t gpr_addr, uint64_t gpr_data,
+                     uint8_t is_mmio);
+};
+
+static void dpi_no_read32(uint32_t, uint32_t* rdata) { *rdata = 0; }
+static void dpi_no_write32(uint32_t, uint32_t, uint32_t) {}
+static void dpi_no_commit32(uint32_t, uint8_t, uint32_t, uint32_t, uint32_t,
+                            uint32_t, uint8_t) {}
+static void dpi_no_read64(uint64_t, uint64_t* rdata) { *rdata = 0; }
+static void dpi_no_write64(uint64_t, uint64_t, uint32_t) {}
+static void dpi_no_commit64(uint64_t, uint8_t, uint32_t, uint64_t, uint32_t,
+                            uint64_t, uint8_t) {}
+
+static NzeaDpiOps g_dpi = {
+    dpi_no_read32, dpi_no_write32, dpi_no_commit32,
+    dpi_no_read64, dpi_no_write64, dpi_no_commit64,
+};
+
+extern "C" void nzea_set_dpi_ops(const NzeaDpiOps* ops) {
+    if (ops) {
+        g_dpi = *ops;
+    }
+}
 
 #if NZEA_XLEN == 64
 
 extern "C" void bus_read(long long addr, long long* rdata) {
-    nzea_dpi_read64(static_cast<uint64_t>(addr), reinterpret_cast<uint64_t*>(rdata));
+    g_dpi.read64(static_cast<uint64_t>(addr), reinterpret_cast<uint64_t*>(rdata));
 }
 
 extern "C" void bus_write(long long addr, long long wdata, int wstrb) {
-    nzea_dpi_write64(static_cast<uint64_t>(addr), static_cast<uint64_t>(wdata),
-                     static_cast<uint32_t>(wstrb));
+    g_dpi.write64(static_cast<uint64_t>(addr), static_cast<uint64_t>(wdata),
+                  static_cast<uint32_t>(wstrb));
 }
 
 extern "C" void commit_trace(long long next_pc, unsigned char csr_valid, int csr_addr,
                              long long csr_data, int gpr_addr, long long gpr_data,
                              unsigned char is_mmio) {
-    nzea_dpi_commit64(static_cast<uint64_t>(next_pc), csr_valid, static_cast<uint32_t>(csr_addr),
-                      static_cast<uint64_t>(csr_data), static_cast<uint32_t>(gpr_addr),
-                      static_cast<uint64_t>(gpr_data), is_mmio);
+    g_dpi.commit64(static_cast<uint64_t>(next_pc), csr_valid,
+                   static_cast<uint32_t>(csr_addr), static_cast<uint64_t>(csr_data),
+                   static_cast<uint32_t>(gpr_addr), static_cast<uint64_t>(gpr_data),
+                   is_mmio);
 }
 
 #else
 
 extern "C" void bus_read(int addr, int* rdata) {
-    nzea_dpi_read32(static_cast<uint32_t>(addr), reinterpret_cast<uint32_t*>(rdata));
+    g_dpi.read32(static_cast<uint32_t>(addr), reinterpret_cast<uint32_t*>(rdata));
 }
 
 extern "C" void bus_write(int addr, int wdata, int wstrb) {
-    nzea_dpi_write32(static_cast<uint32_t>(addr), static_cast<uint32_t>(wdata),
-                     static_cast<uint32_t>(wstrb));
+    g_dpi.write32(static_cast<uint32_t>(addr), static_cast<uint32_t>(wdata),
+                  static_cast<uint32_t>(wstrb));
 }
 
 extern "C" void commit_trace(int next_pc, unsigned char csr_valid, int csr_addr, int csr_data,
                              int gpr_addr, int gpr_data, unsigned char is_mmio) {
-    nzea_dpi_commit32(static_cast<uint32_t>(next_pc), csr_valid, static_cast<uint32_t>(csr_addr),
-                      static_cast<uint32_t>(csr_data), static_cast<uint32_t>(gpr_addr),
-                      static_cast<uint32_t>(gpr_data), is_mmio);
+    g_dpi.commit32(static_cast<uint32_t>(next_pc), csr_valid,
+                   static_cast<uint32_t>(csr_addr), static_cast<uint32_t>(csr_data),
+                   static_cast<uint32_t>(gpr_addr), static_cast<uint32_t>(gpr_data),
+                   is_mmio);
 }
 
 #endif

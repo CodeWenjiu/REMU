@@ -24,6 +24,7 @@ use nanospinner::Spinner;
 use sha2::{Digest, Sha256};
 
 use crate::NzeaTarget;
+use crate::dpi::NZEA_DPI_OPS;
 use crate::nzea_ffi::NzeaApi;
 
 // ---------------------------------------------------------------------------
@@ -307,7 +308,6 @@ pub(crate) fn ensure_nzea_loaded(
     let key = format!("{}:{}", target.as_str(), isa_str);
     let mut cache = NZEA_CACHE.lock().map_err(|e| format!("lock: {e}"))?;
     if cache.is_none() {
-        // DPI-C symbols are exported via --dynamic-list in remu_cli/build.rs.
         *cache = Some(HashMap::new());
     }
     let map = cache.as_mut().unwrap();
@@ -326,8 +326,11 @@ pub(crate) fn ensure_nzea_loaded(
             build_nzea_so(target, isa_str, xlen)?;
         }
 
-        let cont =
+        let cont: Container<NzeaApi> =
             unsafe { Container::load(&so).map_err(|e| format!("dlopen {}: {e}", so.display()))? };
+        // Inject the DPI entry points before the model can execute; the shared
+        // object deliberately has no undefined host symbols.
+        unsafe { cont.set_dpi_ops(&NZEA_DPI_OPS) };
         map.insert(key.clone(), Box::new(cont));
     }
 

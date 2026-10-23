@@ -10,7 +10,5 @@ remu_macro = { path = "../../../remu_macro" }
 remu_types = { path = "../../../remu_types" }
 remu_state = { path = "../../../remu_state" }
 
-rand.workspace = true
-
 [lints]
 workspace = true

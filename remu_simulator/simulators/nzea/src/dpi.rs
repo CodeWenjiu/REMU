@@ -2,7 +2,8 @@
 //!
 //! The RTL calls `bus_read` / `bus_write` / `commit_trace`; the C bridge in
 //! `nzea_wrapper.cpp` (compiled per model, `-DNZEA_XLEN=32|64`) forwards
-//! same-width to the `nzea_dpi_*` symbols exported here. Everything is typed by
+//! same-width through the callback table that [`NZEA_DPI_OPS`] is copied into
+//! after `dlopen`. Everything is typed by
 //! the ISA's machine word `W` (`u32` or `u64`): [`CommitMsg<W>`] and the
 //! [`NzeaDpi<W>`] methods carry `W` directly, so an RV32 run never touches a
 //! 64-bit value and vice versa.
@@ -143,13 +144,52 @@ where
     <WordOf<P> as DpiChannel>::clear();
 }
 
-// ── Exported DPI shims ──
+// ── DPI callback table ──
 //
-// One trio per width, called by the same-width C bridge. Addresses and data are
-// already the ISA word (`u32`/`u64`), so nothing is widened or narrowed here.
+// The shared object has no undefined host symbols: after `dlopen` the loader
+// copies this table into the model (`nzea_set_dpi_ops`), so no `--dynamic-list`
+// or `-rdynamic` is needed in the final executable. One entry per width; the
+// RTL's DPI shim selects the matching width, so an RV32 run never touches a
+// 64-bit value and vice versa.
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn nzea_dpi_read32(addr: u32, rdata: *mut u32) {
+/// The DPI entry points, as seen by `nzea_wrapper.cpp` (must match `NzeaDpiOps`
+/// there field for field).
+#[repr(C)]
+pub(crate) struct NzeaDpiOps {
+    pub(crate) read32: extern "C" fn(addr: u32, rdata: *mut u32),
+    pub(crate) write32: extern "C" fn(addr: u32, data: u32, wstrb: u32),
+    pub(crate) commit32: extern "C" fn(
+        next_pc: u32,
+        csr_valid: u8,
+        csr_addr: u32,
+        csr_data: u32,
+        gpr_addr: u32,
+        gpr_data: u32,
+        is_mmio: u8,
+    ),
+    pub(crate) read64: extern "C" fn(addr: u64, rdata: *mut u64),
+    pub(crate) write64: extern "C" fn(addr: u64, data: u64, wstrb: u32),
+    pub(crate) commit64: extern "C" fn(
+        next_pc: u64,
+        csr_valid: u8,
+        csr_addr: u32,
+        csr_data: u64,
+        gpr_addr: u32,
+        gpr_data: u64,
+        is_mmio: u8,
+    ),
+}
+
+pub(crate) static NZEA_DPI_OPS: NzeaDpiOps = NzeaDpiOps {
+    read32: dpi_read32,
+    write32: dpi_write32,
+    commit32: dpi_commit32,
+    read64: dpi_read64,
+    write64: dpi_write64,
+    commit64: dpi_commit64,
+};
+
+extern "C" fn dpi_read32(addr: u32, rdata: *mut u32) {
     let val = <u32 as DpiChannel>::get()
         .map(|p| unsafe { (*p).dpi_read(addr as usize) })
         .unwrap_or_default();
@@ -157,49 +197,39 @@ pub(crate) extern "C" fn nzea_dpi_read32(addr: u32, rdata: *mut u32) {
         *rdata = val;
     }
 }
-#[used]
-static _KEEP_READ32: unsafe extern "C" fn(u32, *mut u32) = nzea_dpi_read32;
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn nzea_dpi_write32(addr: u32, wdata: u32, wstrb: u32) {
+extern "C" fn dpi_write32(addr: u32, wdata: u32, wstrb: u32) {
     if let Some(p) = <u32 as DpiChannel>::get() {
         unsafe { (*p).dpi_write(addr as usize, wdata, wstrb) };
     }
 }
-#[used]
-static _KEEP_WRITE32: unsafe extern "C" fn(u32, u32, u32) = nzea_dpi_write32;
 
-#[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) extern "C" fn nzea_dpi_commit32(
+extern "C" fn dpi_commit32(
     next_pc: u32,
-    csr_valid: bool,
+    csr_valid: u8,
     csr_addr: u32,
     csr_data: u32,
     gpr_addr: u32,
     gpr_data: u32,
-    is_mmio: bool,
+    is_mmio: u8,
 ) {
     unsafe {
         if let Some(p) = <u32 as DpiChannel>::get() {
             (*p).dpi_commit_trace(CommitMsg {
                 next_pc,
-                csr_valid,
+                csr_valid: csr_valid != 0,
                 csr_addr: csr_addr as u16,
                 csr_data,
                 gpr_addr: gpr_addr as u8,
                 gpr_data,
-                is_mmio,
+                is_mmio: is_mmio != 0,
             });
         }
     }
 }
-#[used]
-static _KEEP_COMMIT32: unsafe extern "C" fn(u32, bool, u32, u32, u32, u32, bool) =
-    nzea_dpi_commit32;
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn nzea_dpi_read64(addr: u64, rdata: *mut u64) {
+extern "C" fn dpi_read64(addr: u64, rdata: *mut u64) {
     let val = <u64 as DpiChannel>::get()
         .map(|p| unsafe { (*p).dpi_read(addr as usize) })
         .unwrap_or_default();
@@ -207,43 +237,34 @@ pub(crate) extern "C" fn nzea_dpi_read64(addr: u64, rdata: *mut u64) {
         *rdata = val;
     }
 }
-#[used]
-static _KEEP_READ64: unsafe extern "C" fn(u64, *mut u64) = nzea_dpi_read64;
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn nzea_dpi_write64(addr: u64, wdata: u64, wstrb: u32) {
+extern "C" fn dpi_write64(addr: u64, wdata: u64, wstrb: u32) {
     if let Some(p) = <u64 as DpiChannel>::get() {
         unsafe { (*p).dpi_write(addr as usize, wdata, wstrb) };
     }
 }
-#[used]
-static _KEEP_WRITE64: unsafe extern "C" fn(u64, u64, u32) = nzea_dpi_write64;
 
-#[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) extern "C" fn nzea_dpi_commit64(
+extern "C" fn dpi_commit64(
     next_pc: u64,
-    csr_valid: bool,
+    csr_valid: u8,
     csr_addr: u32,
     csr_data: u64,
     gpr_addr: u32,
     gpr_data: u64,
-    is_mmio: bool,
+    is_mmio: u8,
 ) {
     unsafe {
         if let Some(p) = <u64 as DpiChannel>::get() {
             (*p).dpi_commit_trace(CommitMsg {
                 next_pc,
-                csr_valid,
+                csr_valid: csr_valid != 0,
                 csr_addr: csr_addr as u16,
                 csr_data,
                 gpr_addr: gpr_addr as u8,
                 gpr_data,
-                is_mmio,
+                is_mmio: is_mmio != 0,
             });
         }
     }
 }
-#[used]
-static _KEEP_COMMIT64: unsafe extern "C" fn(u64, bool, u32, u64, u32, u64, bool) =
-    nzea_dpi_commit64;

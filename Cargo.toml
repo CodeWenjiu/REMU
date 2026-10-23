@@ -82,7 +82,6 @@ roxmltree = "0.21.1"
 libm = "0.2"
 micromath = "2.1"
 
-rand = "0.10.3"
 nanospinner = "0.3"
 dlopen2 = { version = "0.9", default-features = false, features = ["wrapper", "derive"] }
 

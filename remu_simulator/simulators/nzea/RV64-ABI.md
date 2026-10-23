@@ -49,18 +49,20 @@ plus `bit` for the flags, which is exactly what remu's bridge now declares.
 ### 2.2 How the boundary is wired (remu side)
 
 The C bridge in `nzea_wrapper.cpp` (compiled per model with `-DNZEA_XLEN=32|64`) **defines** the
-RTL-facing `bus_read` / `bus_write` / `commit_trace` with the widths above, and forwards **same-width** to
-Rust entry points exported through `--dynamic-list=nzea_symbols.list`:
+RTL-facing `bus_read` / `bus_write` / `commit_trace` with the widths above, and forwards **same-width**
+through the callback table injected after `dlopen` (`nzea_set_dpi_ops`):
 
 ```
-bus_read      -> nzea_dpi_read32 / nzea_dpi_read64
-bus_write     -> nzea_dpi_write32 / nzea_dpi_write64
-commit_trace  -> nzea_dpi_commit32 / nzea_dpi_commit64
+bus_read      -> read32 / read64
+bus_write     -> write32 / write64
+commit_trace  -> commit32 / commit64
 ```
 
-On the Rust side each width has its own typed channel (`NzeaDpi<u32>` / `NzeaDpi<u64>`, `CommitMsg<u32>` /
-`CommitMsg<u64>`) selected at compile time from `P::ISA::XLEN`: nothing is widened or narrowed, and there
-is no runtime width branch. `csr_valid` / `is_mmio` are `bool` on the Rust side (1 byte, matching `svBit`).
+The shared object has no undefined host symbols, so the final executable needs no
+`--dynamic-list` / `-rdynamic`. On the Rust side each width has its own typed channel
+(`NzeaDpi<u32>` / `NzeaDpi<u64>`, `CommitMsg<u32>` / `CommitMsg<u64>`) selected at compile time from
+`P::ISA::XLEN`: nothing is widened or narrowed, and there is no runtime width branch.
+`csr_valid` / `is_mmio` are `u8` on the Rust side (1 byte, matching `svBit`).
 
 ## 3. What the width-typed boundary solved
 
@@ -97,7 +99,7 @@ layout `<outDir>/<target>/<isa>/` with `NzeaCore.stats.toml` beside `filelist.f`
 | nzea choice | consequence on the remu side |
 |---|---|
 | Widths follow XLEN, signed spelling (current) | nothing to do — this document's implementation matches |
-| Pin to 64-bit everywhere (RV32 zero-extends) | remu deletes the 32-bit bridge branch and its `nzea_dpi_*32` entry points; all RV32 models must be re-dumped/rebuilt |
+| Pin to 64-bit everywhere (RV32 zero-extends) | remu deletes the 32-bit bridge branch and its 32-bit callback entries; all RV32 models must be re-dumped/rebuilt |
 | Pin to 32-bit everywhere | not viable: truncates PC/GPR in RV64 (R3) |
 
 ## 6. Fixed in response to nzea's bring-up report

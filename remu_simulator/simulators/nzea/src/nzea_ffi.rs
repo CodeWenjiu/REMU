@@ -7,6 +7,8 @@ use dlopen2::wrapper::WrapperApi;
 
 use remu_isa::isa::extension_enum::{RV32I, RV32IM, RV64I, RV64IM};
 
+use crate::dpi::NzeaDpiOps;
+
 /// Callback invoked by `nzea_iter_stats` for each stat_* counter: the leaf name
 /// (NUL-terminated), the raw VPI words (`lo` first) and the signal's actual
 /// width in bits. See [`assemble_stat_value`].
@@ -34,6 +36,9 @@ pub(crate) fn assemble_stat_value(lo: u32, hi: u32, width: u32) -> u64 {
 
 #[derive(WrapperApi)]
 pub(crate) struct NzeaApi {
+    #[dlopen2_name = "nzea_set_dpi_ops"]
+    set_dpi_ops: unsafe extern "C" fn(ops: *const NzeaDpiOps),
+
     #[dlopen2_name = "nzea_create"]
     create: unsafe extern "C" fn(model: *const i8) -> *mut c_void,
 
