@@ -346,7 +346,11 @@ fn render_loop(host: &Arc<WindowHost>) -> Result<(), Box<dyn std::error::Error>>
         /// Open the display window if a framebuffer-backed display device is
         /// present and the window is not open yet.
         fn maybe_open_display(&mut self, event_loop: &ActiveEventLoop) {
-            if !self.started || self.display.is_some() || self.host.fb_addr().is_none() {
+            if !self.started
+                || !self.host.alive.load(Ordering::Relaxed)
+                || self.display.is_some()
+                || self.host.fb_addr().is_none()
+            {
                 return;
             }
             let attrs = Window::default_attributes()
