@@ -14,7 +14,7 @@ clap = { workspace = true, features = [ "derive", "color" ] }
 
 thiserror.workspace = true
 anyhow.workspace = true
-miette = { workspace = true, features = ["fancy"] }
+miette.workspace = true
 
 petgraph.workspace = true
 winnow.workspace = true
