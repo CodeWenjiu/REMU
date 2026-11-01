@@ -14,7 +14,7 @@ use remu_types::TracerDyn;
 
 // ── 通用 Config ──
 
-pub(crate) struct Config<Dut, Ref>
+pub(super) struct Config<Dut, Ref>
 where
     Dut: remu_harness::SimulatorDut,
     Ref: remu_harness::SimulatorRef<Dut::Policy>,
@@ -47,19 +47,19 @@ where
 // ── 具体组合：一行 type alias ──
 
 /// Remu DUT, fast observer, no difftest ref.
-pub(crate) type RemuFast<ISA> = Config<SimulatorRemu<StateFastProfile<ISA>, true>, ()>;
+pub(super) type RemuFast<ISA> = Config<SimulatorRemu<StateFastProfile<ISA>, true>, ()>;
 
 /// Remu DUT, MMIO observer, difftest via another remu instance.
-pub(crate) type RemuMmioRemu<ISA> =
+pub(super) type RemuMmioRemu<ISA> =
     Config<SimulatorRemu<StateMmioProfile<ISA>, true>, SimulatorRemu<StateMmioProfile<ISA>, false>>;
 
 /// Remu DUT, MMIO observer, difftest via Spike.
-pub(crate) type RemuMmioSpike<ISA> =
+pub(super) type RemuMmioSpike<ISA> =
     Config<SimulatorRemu<StateMmioProfile<ISA>, true>, SimulatorSpike<StateMmioProfile<ISA>>>;
 
 /// Nzea DUT, fast observer, no difftest ref.
-pub(crate) type NzeaFast<ISA> = Config<SimulatorNzea<StateFastProfile<ISA>, true>, ()>;
+pub(super) type NzeaFast<ISA> = Config<SimulatorNzea<StateFastProfile<ISA>, true>, ()>;
 
 /// Nzea DUT, MMIO observer, difftest via remu.
-pub(crate) type NzeaMmioRemu<ISA> =
+pub(super) type NzeaMmioRemu<ISA> =
     Config<SimulatorNzea<StateMmioProfile<ISA>, true>, SimulatorRemu<StateMmioProfile<ISA>, false>>;

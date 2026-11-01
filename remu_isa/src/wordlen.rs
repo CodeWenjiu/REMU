@@ -41,30 +41,6 @@ impl IntoAllUsize for u64 {
         AllUsize::U64(self)
     }
 }
-impl IntoAllUsize for u128 {
-    #[inline(always)]
-    fn into_all(self) -> AllUsize {
-        AllUsize::U128(self)
-    }
-}
-impl IntoAllUsize for i32 {
-    #[inline(always)]
-    fn into_all(self) -> AllUsize {
-        AllUsize::U32(self as u32)
-    }
-}
-impl IntoAllUsize for i64 {
-    #[inline(always)]
-    fn into_all(self) -> AllUsize {
-        AllUsize::U64(self as u64)
-    }
-}
-impl IntoAllUsize for i128 {
-    #[inline(always)]
-    fn into_all(self) -> AllUsize {
-        AllUsize::U128(self as u128)
-    }
-}
 
 /// Wrap-around arithmetic + width conversions needed by the executors.
 /// Implemented for the primitive unsigned types via a single macro so every
@@ -83,8 +59,6 @@ pub trait WordOps: MachineWord {
     fn to_u32(self) -> u32;
     fn to_u64(self) -> u64;
     fn to_usize(self) -> usize;
-    fn to_u128(self) -> u128;
-    fn to_i128(self) -> i128;
 }
 
 macro_rules! impl_word_ops {
@@ -138,24 +112,14 @@ macro_rules! impl_word_ops {
             fn to_usize(self) -> usize {
                 self as usize
             }
-            #[inline(always)]
-            fn to_u128(self) -> u128 {
-                self as u128
-            }
-            #[inline(always)]
-            fn to_i128(self) -> i128 {
-                self as i128
-            }
         }
     };
 }
 
 impl_word_ops!(u32);
 impl_word_ops!(u64);
-impl_word_ops!(u128);
 impl_word_ops!(i32);
 impl_word_ops!(i64);
-impl_word_ops!(i128);
 
 pub trait Xlen: MachineWord + IntoAllUsize + WordOps {
     type Signed: MachineWord + WordOps;
@@ -165,9 +129,6 @@ pub trait Xlen: MachineWord + IntoAllUsize + WordOps {
 
     /// Construct from a u64, keeping the low bits (RV32 truncates, RV64 passes through).
     fn from_u64(v: u64) -> Self;
-
-    /// Construct from an i64, keeping the low bits (sign pattern preserved).
-    fn from_i64(v: i64) -> Self;
 
     /// Widen a already sign-extended (into u32's high bits) immediate to `Self`,
     /// preserving the sign: RV32 truncates back to 32 bits, RV64 sign-extends.
@@ -201,8 +162,6 @@ impl MachineWord for u32 {}
 impl MachineWord for i32 {}
 impl MachineWord for u64 {}
 impl MachineWord for i64 {}
-impl MachineWord for u128 {}
-impl MachineWord for i128 {}
 
 impl Xlen for u32 {
     type Signed = i32;
@@ -216,10 +175,6 @@ impl Xlen for u32 {
     }
     #[inline(always)]
     fn from_u64(v: u64) -> u32 {
-        v as u32
-    }
-    #[inline(always)]
-    fn from_i64(v: i64) -> u32 {
         v as u32
     }
     #[inline(always)]
@@ -252,10 +207,6 @@ impl Xlen for u64 {
         v
     }
     #[inline(always)]
-    fn from_i64(v: i64) -> u64 {
-        v as u64
-    }
-    #[inline(always)]
     fn mulh(self, rhs: u64) -> u64 {
         ((self as i64 as i128).wrapping_mul(rhs as i64 as i128) >> 64) as u64
     }
@@ -268,38 +219,4 @@ impl Xlen for u64 {
         ((self as u128).wrapping_mul(rhs as u128) >> 64) as u64
     }
     const BITS: u32 = 64;
-}
-
-impl Xlen for u128 {
-    type Signed = i128;
-    #[inline(always)]
-    fn to_signed(self) -> i128 {
-        self as i128
-    }
-    #[inline(always)]
-    fn from_signed(s: i128) -> u128 {
-        s as u128
-    }
-    #[inline(always)]
-    fn from_u64(v: u64) -> u128 {
-        v as u128
-    }
-    #[inline(always)]
-    fn from_i64(v: i64) -> u128 {
-        v as u128
-    }
-    // No 128-bit XLEN ISA exists; these stay unreachable. Kept for trait completeness.
-    #[inline(always)]
-    fn mulh(self, _rhs: u128) -> u128 {
-        unreachable!()
-    }
-    #[inline(always)]
-    fn mulhsu(self, _rhs: u128) -> u128 {
-        unreachable!()
-    }
-    #[inline(always)]
-    fn mulhu(self, _rhs: u128) -> u128 {
-        unreachable!()
-    }
-    const BITS: u32 = 128;
 }

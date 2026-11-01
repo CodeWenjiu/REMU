@@ -1,21 +1,21 @@
-use remu_isa::isa::extension_v::VExtensionConfig;
-use remu_isa::isa::reg::{Csr as CsrKind, Gpr, VrState as VrStateTrait};
-use remu_isa::isa::{RvIsa, reg::RegAccess};
+use remu_isa::isa::v::VConfig;
+use remu_isa::isa::reg::{Csr as CsrKind, Gpr, GprState, PcState, VrState};
+use remu_isa::isa::{IsaDef, reg::RegAccess};
 use remu_isa::{AllUsize, Xlen};
 
 use super::Csr;
 use crate::reg::{CsrRegCmd, FprRegCmd, GprRegCmd, PcRegCmd, RegCmd, RegOption, VrRegCmd};
 
-pub struct RiscvReg<I: RvIsa> {
-    pub pc: I::PcState,
-    pub gpr: I::GprState,
+pub struct RiscvReg<I: IsaDef> {
+    pub pc: PcState<I::XLEN>,
+    pub gpr: GprState<I::XLEN>,
     pub fpr: I::FprState,
-    pub vr: <I::VConfig as VExtensionConfig>::VrState,
+    pub vr: <I::VConfig as VConfig>::VrState,
     pub csr: Csr<I::VConfig>,
     tracer: remu_types::TracerDyn,
 }
 
-impl<I: RvIsa> RiscvReg<I> {
+impl<I: IsaDef> RiscvReg<I> {
     pub(crate) fn new(opt: RegOption, tracer: remu_types::TracerDyn) -> Self {
         Self {
             pc: I::XLEN::from_u64(opt.init_pc as u64).into(),
@@ -119,7 +119,7 @@ impl<I: RvIsa> RiscvReg<I> {
     }
 
     fn execute_vr(&mut self, cmd: &VrRegCmd) {
-        let vlenb = <<I::VConfig as VExtensionConfig>::VrState as VrStateTrait>::VLENB as usize;
+        let vlenb = I::VLENB as usize;
 
         match cmd {
             VrRegCmd::Read { index } => {

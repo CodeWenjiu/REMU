@@ -11,7 +11,7 @@ use reedline::{
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use remu_boot::boot;
+use crate::boot::boot;
 use remu_debugger::{
     DebuggerError, DebuggerOption, DebuggerRunner, ErrorStyle, ExitCode, PlatformConfig,
     RunOutcome, StartupDecision,
@@ -20,7 +20,7 @@ use remu_types::{Platform, TracerDyn};
 use std::error::Error;
 use std::{cell::RefCell, rc::Rc};
 
-remu_macro::mod_prv!(compeleter, highlighter, validator, prompt, tracer);
+remu_macro::mod_prv!(boot, compeleter, highlighter, validator, prompt, tracer);
 
 use compeleter::RemuCompleter;
 use highlighter::RemuHighlighter;

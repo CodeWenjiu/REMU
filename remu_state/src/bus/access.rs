@@ -1,5 +1,5 @@
 use remu_isa::Xlen;
-use remu_isa::isa::RvIsa;
+use remu_isa::isa::IsaDef;
 
 use crate::bus::{Bus, BusError, BusObserver};
 
@@ -8,11 +8,11 @@ use crate::bus::{Bus, BusError, BusObserver};
 /// boundary) read/write through [`Bus::read_word`] / [`Bus::write_word_masked`]
 /// instead of branching on `XLEN::BITS`.
 pub trait BusWord: Xlen {
-    fn read_bus<I: RvIsa, O: BusObserver>(
+    fn read_bus<I: IsaDef, O: BusObserver>(
         bus: &mut Bus<I, O>,
         addr: usize,
     ) -> Result<Self, BusError>;
-    fn write_bus_masked<I: RvIsa, O: BusObserver>(
+    fn write_bus_masked<I: IsaDef, O: BusObserver>(
         bus: &mut Bus<I, O>,
         addr: usize,
         data: Self,
@@ -22,7 +22,7 @@ pub trait BusWord: Xlen {
 
 impl BusWord for u32 {
     #[inline(always)]
-    fn read_bus<I: RvIsa, O: BusObserver>(
+    fn read_bus<I: IsaDef, O: BusObserver>(
         bus: &mut Bus<I, O>,
         addr: usize,
     ) -> Result<Self, BusError> {
@@ -30,7 +30,7 @@ impl BusWord for u32 {
     }
 
     #[inline(always)]
-    fn write_bus_masked<I: RvIsa, O: BusObserver>(
+    fn write_bus_masked<I: IsaDef, O: BusObserver>(
         bus: &mut Bus<I, O>,
         addr: usize,
         data: Self,
@@ -42,7 +42,7 @@ impl BusWord for u32 {
 
 impl BusWord for u64 {
     #[inline(always)]
-    fn read_bus<I: RvIsa, O: BusObserver>(
+    fn read_bus<I: IsaDef, O: BusObserver>(
         bus: &mut Bus<I, O>,
         addr: usize,
     ) -> Result<Self, BusError> {
@@ -50,7 +50,7 @@ impl BusWord for u64 {
     }
 
     #[inline(always)]
-    fn write_bus_masked<I: RvIsa, O: BusObserver>(
+    fn write_bus_masked<I: IsaDef, O: BusObserver>(
         bus: &mut Bus<I, O>,
         addr: usize,
         data: Self,
@@ -86,7 +86,7 @@ fn merge_masked_64(old: u64, data: u64, wstrb: u32) -> u64 {
     merged
 }
 
-impl<I: RvIsa, O: BusObserver> Bus<I, O> {
+impl<I: IsaDef, O: BusObserver> Bus<I, O> {
     /// Fast path: only the RAM dcache hit. Returns `Some(v)` on hit, `None` on
     /// miss with **no refill side-effect** (see `Memory::read_8_hit`). Inlined
     /// into the hot path so a hit costs no function call and no error

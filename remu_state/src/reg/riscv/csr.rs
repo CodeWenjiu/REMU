@@ -1,8 +1,8 @@
-use remu_isa::isa::extension_v::CsrConfig;
+use remu_isa::isa::v::VConfig;
 use remu_isa::isa::reg::{Csr as CsrKind, PrivMode, VectorCsrState};
 
 #[derive(Clone)]
-pub struct Csr<C: CsrConfig> {
+pub struct Csr<C: VConfig> {
     // Machine Trap Setup
     pub mstatus: u32,
     pub mie: u32,
@@ -30,11 +30,11 @@ pub struct Csr<C: CsrConfig> {
     /// Current privilege mode (not a CSR; tracked alongside the trap CSRs).
     pub priv_mode: PrivMode,
 
-    // Vector CSRs: from config (same as FprState: () vs FprRegs).
-    pub vector: C::VectorCsrState,
+    // Vector CSRs: from config, like FprState.
+    pub vector: C::CsrState,
 }
 
-impl<C: CsrConfig> Default for Csr<C> {
+impl<C: VConfig> Default for Csr<C> {
     fn default() -> Self {
         Self {
             // MPP=M, VS=Off — matches Spike reset for difftest; Zve firmware must set VS (e.g. `pre_main_init`).
@@ -55,12 +55,12 @@ impl<C: CsrConfig> Default for Csr<C> {
             stval: 0,
             sip: 0,
             priv_mode: PrivMode::Machine,
-            vector: C::VectorCsrState::default(),
+            vector: C::CsrState::default(),
         }
     }
 }
 
-impl<C: CsrConfig> std::fmt::Debug for Csr<C> {
+impl<C: VConfig> std::fmt::Debug for Csr<C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Csr")
             .field("mstatus", &self.mstatus)
@@ -85,7 +85,7 @@ impl<C: CsrConfig> std::fmt::Debug for Csr<C> {
     }
 }
 
-impl<C: CsrConfig> Csr<C> {
+impl<C: VConfig> Csr<C> {
     // --- mstatus bits (RISC-V Privileged) ---
     const MSTATUS_MIE: u32 = 1 << 3;
     const MSTATUS_MPIE: u32 = 1 << 7;
@@ -284,7 +284,7 @@ impl<C: CsrConfig> Csr<C> {
             CsrKind::Vcsr => self.vector.vcsr() & 7,
             CsrKind::Vl => self.vector.vl(),
             CsrKind::Vtype => self.vector.vtype(),
-            CsrKind::Vlenb => <C::VectorCsrState as VectorCsrState>::VLENB,
+            CsrKind::Vlenb => C::VLENB,
             _ => 0,
         }
     }

@@ -95,12 +95,12 @@ fn do_csr<P: remu_state::StatePolicy>(
     k: CsrKind,
     old_val: u32,
     new_val: u32,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     state.reg.csr.write(k, new_val);
     state.reg.gpr.raw_write(
         decoded.rd.into(),
-        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(
+        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
             old_val as u64,
         ),
     );
@@ -108,7 +108,7 @@ fn do_csr<P: remu_state::StatePolicy>(
         state.reg.csr.set_mstatus_vs_dirty();
     }
     Ok(pc.wrapping_add(
-        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(4),
+        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(4),
     ))
 }
 
@@ -116,8 +116,8 @@ fn do_csr<P: remu_state::StatePolicy>(
 pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     let Inst::System(sys) = decoded.inst else {
         unreachable!()
     };
@@ -145,7 +145,7 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
             let new_pc = state.reg.csr.mepc;
             state.reg.csr.mstatus_apply_mret();
             return Ok(
-                <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(
+                <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
                     new_pc as u64,
                 ),
             );
@@ -155,7 +155,7 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
             let new_pc = state.reg.csr.sepc;
             state.reg.csr.sstatus_apply_sret();
             return Ok(
-                <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(
+                <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
                     new_pc as u64,
                 ),
             );

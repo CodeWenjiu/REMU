@@ -41,8 +41,8 @@ pub(crate) trait ExecuteContext<P: StatePolicy> {
     /// On success returns the new PC (the breakpointed instruction ran).
     fn on_ebreak(
         &mut self,
-        pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-    ) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, StateError> {
+        pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+    ) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, StateError> {
         Err(StateError::BreakpointHit(pc.to_u32()))
     }
 }
@@ -66,8 +66,8 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> ExecuteContext<P> for SimulatorRemu
     }
     fn on_ebreak(
         &mut self,
-        pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-    ) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, StateError> {
+        pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+    ) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, StateError> {
         if !IS_DUT {
             return Err(StateError::BreakpointHit(pc.to_u32()));
         }
@@ -94,8 +94,8 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorRemu<P, IS_DUT> {
     fn execute_inst(
         &mut self,
         decoded: &crate::riscv::DecodedInst,
-        pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-    ) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, StateError> {
+        pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+    ) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, StateError> {
         crate::riscv::execute(self, decoded, pc)
     }
 
@@ -106,9 +106,9 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorRemu<P, IS_DUT> {
     #[inline(always)]
     fn step_once_at<const TRACE: u64>(
         &mut self,
-        pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
+        pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
         data_ptr: *mut crate::icache::CacheEntry,
-    ) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, SimulatorInnerError> {
+    ) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, SimulatorInnerError> {
         use remu_types::TraceFlags;
         // The `decoded` reference passed to execution aliases the cache line
         // directly, avoiding a stack copy of `DecodedInst` on every hit.
@@ -224,11 +224,11 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorCore<P> for SimulatorRemu<
     }
 
     fn regs_diff(&self, dut_reg: &RiscvReg<P::ISA>) -> Vec<DifftestMismatchItem> {
-        use remu_isa::isa::reg::RegDiff;
+        use remu_isa::isa::reg::{GprState, PcState, RegDiff};
         let mut out = Vec::new();
         let (r, d) = (&self.state.reg, dut_reg);
         for (name, ref_val, dut_val) in
-            <P::ISA as remu_isa::isa::RvIsa>::PcState::diff(&r.pc, &d.pc)
+            PcState::<<P::ISA as remu_isa::isa::IsaDef>::XLEN>::diff(&r.pc, &d.pc)
         {
             out.push(DifftestMismatchItem {
                 group: DifftestGroup::Reg(DifftestRegGroup::Pc),
@@ -238,7 +238,7 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorCore<P> for SimulatorRemu<
             });
         }
         for (name, ref_val, dut_val) in
-            <P::ISA as remu_isa::isa::RvIsa>::GprState::diff(&r.gpr, &d.gpr)
+            GprState::<<P::ISA as remu_isa::isa::IsaDef>::XLEN>::diff(&r.gpr, &d.gpr)
         {
             out.push(DifftestMismatchItem {
                 group: DifftestGroup::Reg(DifftestRegGroup::Gpr),
@@ -248,7 +248,7 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorCore<P> for SimulatorRemu<
             });
         }
         for (name, ref_val, dut_val) in
-            <P::ISA as remu_isa::isa::RvIsa>::FprState::diff(&r.fpr, &d.fpr)
+            <P::ISA as remu_isa::isa::IsaDef>::FprState::diff(&r.fpr, &d.fpr)
         {
             out.push(DifftestMismatchItem {
                 group: DifftestGroup::Reg(DifftestRegGroup::Fpr),
@@ -258,7 +258,7 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorCore<P> for SimulatorRemu<
             });
         }
         for (name, ref_val, dut_val) in
-            <<P::ISA as remu_isa::isa::RvIsa>::VConfig as remu_isa::isa::extension_v::VExtensionConfig>::VrState::diff(
+            <<P::ISA as remu_isa::isa::IsaDef>::VConfig as remu_isa::isa::v::VConfig>::VrState::diff(
                 &r.vr, &d.vr,
             )
         {
@@ -356,8 +356,8 @@ mod tests {
 
     use remu_isa::WordOps;
     use remu_isa::Xlen;
-    use remu_isa::isa::RvIsa;
-    use remu_isa::isa::extension_enum::RV32IM_zve32x_zvl128b;
+    use remu_isa::isa::RV32IM_zve32x_zvl128b;
+    use remu_isa::isa::IsaDef;
     use remu_isa::isa::reg::{RegAccess, VectorCsrState, VrState};
 
     use crate::ExecuteContext;
@@ -403,8 +403,8 @@ mod tests {
         fn disasm(&self, _pc: u64, _inst: u32) {}
     }
 
-    fn x(v: u64) -> <<P as remu_state::StatePolicy>::ISA as RvIsa>::XLEN {
-        <<P as remu_state::StatePolicy>::ISA as RvIsa>::XLEN::from_u64(v)
+    fn x(v: u64) -> <<P as remu_state::StatePolicy>::ISA as IsaDef>::XLEN {
+        <<P as remu_state::StatePolicy>::ISA as IsaDef>::XLEN::from_u64(v)
     }
 
     fn ctx() -> TestCtx {

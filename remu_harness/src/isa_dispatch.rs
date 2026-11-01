@@ -1,10 +1,10 @@
 //! Classify [`IsaSpec`](remu_isa::isa::IsaSpec) for the **remu** simulator backend (full matrix).
 //!
-//! Implements [`IsaKind`](remu_isa::isa::IsaKind); nzea uses [`NzeaIsaKind`](remu_simulator_nzea::NzeaIsaKind).
+//! Dispatch table for the remu backend; nzea uses [`NzeaIsaKind`](remu_simulator_nzea::NzeaIsaKind).
 
-use remu_isa::isa::{ExtensionSpec, IsaBase, IsaKind, IsaSpec};
+use remu_isa::isa::{ExtensionSpec, IsaBase, IsaSpec};
 
-/// Every ISA combination the remu CPU model can run today (see `remu_boot` dispatch).
+/// Every ISA combination the remu CPU model can run today (see the boot dispatch in `remu_cli`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RemuIsaKind {
     Rv32I,
@@ -15,8 +15,8 @@ pub enum RemuIsaKind {
     Rv64Im,
 }
 
-impl IsaKind for RemuIsaKind {
-    fn from_isa_spec_or_panic(spec: &IsaSpec) -> Self {
+impl RemuIsaKind {
+    pub fn from_isa_spec_or_panic(spec: &IsaSpec) -> Self {
         use IsaBase::*;
         match (spec.base, spec.extensions) {
             (Rv32I, ExtensionSpec::None) => Self::Rv32I,

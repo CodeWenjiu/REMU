@@ -35,16 +35,16 @@ impl<P: StatePolicy> State<P> {
         // device addresses from there instead of hardcoding them.
         if bus.firmware_entry().is_some() {
             use remu_isa::Xlen;
-            use remu_isa::isa::RvIsa;
+            use remu_isa::isa::IsaDef;
             use remu_isa::isa::reg::RegAccess;
             // a0 = hartid (single-hart machine => 0)
-            RegAccess::raw_write(&mut reg.gpr, 10, <P::ISA as RvIsa>::XLEN::from_u64(0));
+            RegAccess::raw_write(&mut reg.gpr, 10, <P::ISA as IsaDef>::XLEN::from_u64(0));
             // a1 = boot info pointer (resolved device map for the firmware)
             if let Some(info) = bus.boot_info_addr() {
                 RegAccess::raw_write(
                     &mut reg.gpr,
                     11,
-                    <P::ISA as RvIsa>::XLEN::from_u64(info as u64),
+                    <P::ISA as IsaDef>::XLEN::from_u64(info as u64),
                 );
             }
         }

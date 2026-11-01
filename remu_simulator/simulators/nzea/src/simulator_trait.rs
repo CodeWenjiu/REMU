@@ -25,7 +25,7 @@ use crate::{CommitMsg, clear_nzea, set_nzea};
 use crate::{ensure_nzea_loaded, get_nzea_fns};
 use remu_isa::WordOps;
 use remu_isa::Xlen;
-use remu_isa::isa::RvIsa;
+use remu_isa::isa::IsaDef;
 use remu_isa::isa::reg::{Csr as CsrKind, RegAccess};
 
 /// True after the first time wavetrace is enabled in this process; then we do not open trace.fst again,
@@ -73,7 +73,7 @@ where
     fns: &'static Container<NzeaApi>,
     tracer: TracerDyn,
     /// Commits streamed from the RTL, typed by the ISA word (`u32`/`u64`).
-    commit_buffer: Vec<CommitMsg<<P::ISA as RvIsa>::XLEN>>,
+    commit_buffer: Vec<CommitMsg<<P::ISA as IsaDef>::XLEN>>,
     interrupt: Arc<std::sync::atomic::AtomicBool>,
     /// Whether the last committed instruction accessed an MMIO device.
     last_commit_is_mmio: bool,
@@ -122,11 +122,11 @@ where
             .unwrap_or_default();
         let watchdog_spec = backend_args.get("watchdog");
 
-        let model_key = format!("{}:{}", target.as_str(), <P::ISA as NzeaIsa>::NZEA_ISA_STR);
+        let model_key = format!("{}:{}", target.as_str(), <P::ISA as IsaDef>::ISA_STR);
         let model_c = CString::new(model_key.as_str()).expect("nzea model key contains null");
 
-        let isa_str = <P::ISA as NzeaIsa>::NZEA_ISA_STR;
-        let xlen_bits = <<P::ISA as RvIsa>::XLEN as Xlen>::BITS;
+        let isa_str = <P::ISA as IsaDef>::ISA_STR;
+        let xlen_bits = <<P::ISA as IsaDef>::XLEN as Xlen>::BITS;
         if let Err(e) = ensure_nzea_loaded(&target, isa_str, xlen_bits) {
             panic!(
                 "nzea .so load failed for {}:{}: {e}",
@@ -286,7 +286,7 @@ where
     P::ISA: NzeaIsa,
 {
     /// Push a commit from DPI; used by dpi_commit_trace.
-    pub(crate) fn push_commit_impl(&mut self, msg: CommitMsg<<P::ISA as RvIsa>::XLEN>) {
+    pub(crate) fn push_commit_impl(&mut self, msg: CommitMsg<<P::ISA as IsaDef>::XLEN>) {
         self.commit_buffer.push(msg);
     }
 
@@ -357,7 +357,7 @@ where
     }
 
     /// Apply a commit to state (for difftest).
-    fn apply_commit(&mut self, msg: CommitMsg<<P::ISA as RvIsa>::XLEN>) {
+    fn apply_commit(&mut self, msg: CommitMsg<<P::ISA as IsaDef>::XLEN>) {
         self.last_commit_is_mmio = msg.is_mmio;
         *self.state.reg.pc = msg.next_pc;
         if msg.csr_valid

@@ -9,14 +9,14 @@ use crate::riscv::{DecodedInst, Inst};
 #[inline(always)]
 pub(crate) fn trap<P: StatePolicy>(
     state: &mut State<P>,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
     cause: Mcause,
-) -> <P::ISA as remu_isa::isa::RvIsa>::XLEN {
+) -> <P::ISA as remu_isa::isa::IsaDef>::XLEN {
     state.reg.csr.mepc = pc.to_u32();
     state.reg.csr.mcause = cause.to_u32();
     state.reg.csr.mtval = 0;
     state.reg.csr.mstatus_apply_trap_entry();
-    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(
+    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
         state.reg.csr.mtvec_base() as u64,
     )
 }
@@ -27,9 +27,9 @@ pub(crate) fn trap<P: StatePolicy>(
 #[inline(always)]
 pub(crate) fn trap_s<P: StatePolicy>(
     state: &mut State<P>,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
     cause: Mcause,
-) -> <P::ISA as remu_isa::isa::RvIsa>::XLEN {
+) -> <P::ISA as remu_isa::isa::IsaDef>::XLEN {
     state.reg.csr.sepc = pc.to_u32();
     state.reg.csr.scause = cause.to_u32();
     state.reg.csr.stval = 0;
@@ -39,7 +39,7 @@ pub(crate) fn trap_s<P: StatePolicy>(
         .csr
         .set_sstatus_spp(state.reg.csr.priv_mode() == PrivMode::Supervisor);
     state.reg.csr.priv_mode = PrivMode::Supervisor;
-    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(
+    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
         state.reg.csr.stvec_base() as u64,
     )
 }
@@ -48,8 +48,8 @@ pub(crate) fn trap_s<P: StatePolicy>(
 #[inline(always)]
 pub(crate) fn trap_illegal_instruction<P: StatePolicy>(
     state: &mut State<P>,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> <P::ISA as remu_isa::isa::RvIsa>::XLEN {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> <P::ISA as remu_isa::isa::IsaDef>::XLEN {
     trap(state, pc, Mcause::IllegalInstruction)
 }
 
@@ -73,7 +73,7 @@ pub(crate) fn decode<P: remu_state::StatePolicy>(_inst: u32) -> DecodedInst {
 pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     _decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     Ok(trap_illegal_instruction(ctx.state_mut(), pc))
 }

@@ -4200,20 +4200,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "remu_boot"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "remu_debugger",
- "remu_harness",
- "remu_isa",
- "remu_macro",
- "remu_simulator_nzea",
- "remu_state",
- "remu_types",
-]
-
-[[package]]
 name = "remu_cli"
 version = "0.1.0"
 dependencies = [
@@ -4225,12 +4211,14 @@ dependencies = [
  "nu-ansi-term",
  "petgraph",
  "reedline",
- "remu_boot",
  "remu_debugger",
  "remu_fmt",
+ "remu_harness",
  "remu_isa",
  "remu_logger",
  "remu_macro",
+ "remu_simulator_nzea",
+ "remu_state",
  "remu_types",
  "tabled",
  "winnow 1.0.4",

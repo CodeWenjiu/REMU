@@ -1,10 +1,6 @@
 //! Vector context and SEW abstraction. Parsed once per instruction, reused across element loops.
 
-use remu_isa::isa::{
-    extension_v::VExtensionConfig,
-    reg::VectorCsrState,
-    RvIsa,
-};
+use remu_isa::isa::{IsaDef, reg::VectorCsrState};
 
 /// VLMAX in elements (standard formula, valid for fractional LMUL).
 pub(crate) fn calculate_vlmax(vlenb: u32, vtype: u32) -> u32 {
@@ -139,7 +135,7 @@ impl VContext {
         let sew = Sew::from_vtype(vtype);
         let sew_bytes = sew.bytes();
         let vlenb =
-            <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB as usize;
+            P::ISA::VLENB as usize;
         let nf = nf_from_vlmul(vlmul);
         let vlmax = calculate_vlmax(vlenb as u32, vtype);
         Self {

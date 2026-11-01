@@ -96,7 +96,7 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
                 let data = state.reg.vr.raw_read(vs2_base + i).to_vec();
                 state.reg.vr.raw_write(vd_base + i, &data);
             }
-            *state.reg.pc = state.reg.pc.wrapping_add(<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(4));
+            *state.reg.pc = state.reg.pc.wrapping_add(<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(4));
             Ok(())
         }
         OpIviInst::Vrsub_vi => {

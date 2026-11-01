@@ -6,14 +6,11 @@ use std::sync::Arc;
 
 use remu_debugger::{DebuggerOption, DebuggerRunner};
 use remu_harness::RemuIsaKind;
-use remu_isa::isa::IsaKind;
-use remu_isa::isa::extension_enum::{
-    RV32I, RV32I_zve32x_zvl128b, RV32IM, RV32IM_zve32x_zvl128b, RV64I, RV64IM,
-};
+use remu_isa::isa::{RV32I, RV32I_zve32x_zvl128b, RV32IM, RV32IM_zve32x_zvl128b, RV64I, RV64IM};
 use remu_simulator_nzea::{NzeaAction, NzeaIsaKind};
 use remu_types::{DifftestRef, Platform};
 
-use crate::config::{NzeaFast, NzeaMmioRemu, RemuFast, RemuMmioRemu, RemuMmioSpike};
+use self::config::{NzeaFast, NzeaMmioRemu, RemuFast, RemuMmioRemu, RemuMmioSpike};
 
 macro_rules! dispatch_remu {
     ($kind:expr, $Config:ident, $runner:expr, $opt:expr, $irq:expr) => {
@@ -43,7 +40,7 @@ macro_rules! dispatch_nzea {
     };
 }
 
-pub fn boot<R: DebuggerRunner>(
+pub(crate) fn boot<R: DebuggerRunner>(
     option: DebuggerOption,
     runner: R,
     interrupt: Arc<std::sync::atomic::AtomicBool>,

@@ -1,6 +1,6 @@
 //! Which [`IsaSpec`](remu_isa::isa::IsaSpec) values the nzea Verilated backend accepts.
 
-use remu_isa::isa::{ExtensionSpec, IsaBase, IsaKind, IsaSpec};
+use remu_isa::isa::{ExtensionSpec, IsaBase, IsaSpec};
 
 /// nzea models **riscv32i** / **riscv32im** / **riscv64i** / **riscv64im**.
 /// The RV64 variants exist in the RTL once nzea lands 64-bit support; remu
@@ -14,6 +14,15 @@ pub enum NzeaIsaKind {
 }
 
 impl NzeaIsaKind {
+    pub fn from_isa_spec_or_panic(spec: &IsaSpec) -> Self {
+        Self::try_from_isa_spec(spec).unwrap_or_else(|| {
+            panic!(
+                "nzea supports riscv32i/riscv32im/riscv64i/riscv64im only; got base={:?}, extensions={:?}",
+                spec.base, spec.extensions
+            )
+        })
+    }
+
     /// `None` if this ISA is not supported on nzea.
     pub fn try_from_isa_spec(spec: &IsaSpec) -> Option<Self> {
         match (spec.base, spec.extensions) {
@@ -23,16 +32,5 @@ impl NzeaIsaKind {
             (IsaBase::Rv64Im, ExtensionSpec::None) => Some(Self::Rv64Im),
             _ => None,
         }
-    }
-}
-
-impl IsaKind for NzeaIsaKind {
-    fn from_isa_spec_or_panic(spec: &IsaSpec) -> Self {
-        Self::try_from_isa_spec(spec).unwrap_or_else(|| {
-            panic!(
-                "nzea supports riscv32i/riscv32im/riscv64i/riscv64im only; got base={:?}, extensions={:?}",
-                spec.base, spec.extensions
-            )
-        })
     }
 }

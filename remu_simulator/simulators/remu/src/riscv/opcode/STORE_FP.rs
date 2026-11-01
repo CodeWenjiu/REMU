@@ -1,5 +1,4 @@
-use remu_isa::isa::RvIsa;
-use remu_isa::isa::extension_v::VExtensionConfig;
+use remu_isa::isa::IsaDef;
 use remu_isa::isa::reg::{RegAccess, VectorCsrState, VrState};
 use remu_isa::{WordOps, Xlen};
 use remu_state::StateError;
@@ -70,7 +69,7 @@ fn vs3_unit_stride(inst: u32) -> u8 {
 
 #[inline(always)]
 pub(crate) fn decode<P: remu_state::StatePolicy>(inst: u32) -> DecodedInst {
-    if <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB > 0 {
+    if P::ISA::VLENB > 0 {
         if (inst & MASK_VS2R_V) == MATCH_VS2R_V {
             return DecodedInst {
                 rd: rd(inst), // vs3
@@ -119,13 +118,13 @@ pub(crate) fn decode<P: remu_state::StatePolicy>(inst: u32) -> DecodedInst {
 pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     let Inst::StoreFp(store) = decoded.inst else {
         unreachable!()
     };
 
-    if <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB > 0 {
+    if P::ISA::VLENB > 0 {
         let state = ctx.state_mut();
         if state.reg.csr.mstatus_vs_off() {
             return Ok(UNKNOWN::trap_illegal_instruction(state, pc));
@@ -134,9 +133,9 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
 
     match store {
         StoreFpInst::Vs2r => {
-            if <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB > 0 {
+            if P::ISA::VLENB > 0 {
                 let state = ctx.state_mut();
-                let vlenb = <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB as usize;
+                let vlenb = P::ISA::VLENB as usize;
                 let vs3 = decoded.rd as usize;
                 let base = state.reg.gpr.raw_read(decoded.rs1.into()).to_usize();
                 const NREGS: usize = 2;
@@ -154,7 +153,7 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
                     }
                 }
                 *state.reg.pc = state.reg.pc.wrapping_add(
-                    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(
+                    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
                         4,
                     ),
                 );
@@ -163,7 +162,7 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
             }
         }
         StoreFpInst::Vs1r => {
-            if <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB > 0 {
+            if P::ISA::VLENB > 0 {
                 // Whole register store ignores vtype and vl, but requires vstart == 0
                 if ctx.state_mut().reg.csr.vector.vstart() != 0 {
                     return crate::riscv::opcode::UNKNOWN::execute(ctx, decoded, pc);
@@ -183,7 +182,7 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
                         .map_err(StateError::from)?;
                 }
                 *state.reg.pc = state.reg.pc.wrapping_add(
-                    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(
+                    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
                         4,
                     ),
                 );
@@ -192,11 +191,11 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
             }
         }
         StoreFpInst::Vse8 => {
-            if <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB > 0 {
+            if P::ISA::VLENB > 0 {
                 let state = ctx.state_mut();
                 let vl = state.reg.csr.vector.vl();
                 let vtype = state.reg.csr.vector.vtype();
-                let vlenb = <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB as usize;
+                let vlenb = P::ISA::VLENB as usize;
                 let vlmul = vtype & 0x7;
                 let nf = match vlmul {
                     0 => 1,
@@ -230,7 +229,7 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
                         .map_err(StateError::from)?;
                 }
                 *state.reg.pc = state.reg.pc.wrapping_add(
-                    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(
+                    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
                         4,
                     ),
                 );
@@ -239,11 +238,11 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
             }
         }
         StoreFpInst::Vse16 => {
-            if <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB > 0 {
+            if P::ISA::VLENB > 0 {
                 let state = ctx.state_mut();
                 let vl = state.reg.csr.vector.vl();
                 let vtype = state.reg.csr.vector.vtype();
-                let vlenb = <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB as usize;
+                let vlenb = P::ISA::VLENB as usize;
                 let vlmul = vtype & 0x7;
                 let nf = match vlmul {
                     0 => 1,
@@ -274,11 +273,11 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
                     let val = u16::from_le_bytes(chunk[off..off + 2].try_into().unwrap());
                     state
                         .bus
-                        .write_16(base.wrapping_add(<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64((i.wrapping_mul(2)) as u64)).to_usize(), val)
+                        .write_16(base.wrapping_add(<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64((i.wrapping_mul(2)) as u64)).to_usize(), val)
                         .map_err(StateError::from)?;
                 }
                 *state.reg.pc = state.reg.pc.wrapping_add(
-                    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(
+                    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
                         4,
                     ),
                 );
@@ -287,11 +286,11 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
             }
         }
         StoreFpInst::Vse32 => {
-            if <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB > 0 {
+            if P::ISA::VLENB > 0 {
                 let state = ctx.state_mut();
                 let vl = state.reg.csr.vector.vl();
                 let vtype = state.reg.csr.vector.vtype();
-                let vlenb = <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB as usize;
+                let vlenb = P::ISA::VLENB as usize;
                 let vlmul = vtype & 0x7;
                 let nf = match vlmul {
                     0 => 1,
@@ -322,11 +321,11 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
                     let val = u32::from_le_bytes(chunk[off..off + 4].try_into().unwrap());
                     state
                         .bus
-                        .write_32(base.wrapping_add(<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64((i.wrapping_mul(4)) as u64)).to_usize(), val)
+                        .write_32(base.wrapping_add(<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64((i.wrapping_mul(4)) as u64)).to_usize(), val)
                         .map_err(StateError::from)?;
                 }
                 *state.reg.pc = state.reg.pc.wrapping_add(
-                    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(
+                    <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
                         4,
                     ),
                 );
@@ -337,6 +336,6 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     }
 
     Ok(pc.wrapping_add(
-        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(4),
+        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(4),
     ))
 }

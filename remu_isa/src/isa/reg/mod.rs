@@ -63,17 +63,8 @@ impl<W: Xlen> From<W> for PcState<W> {
         PcState(x)
     }
 }
-impl<W: Xlen> PcState<W> {
-    #[inline(always)]
-    pub fn wrapping_add(self, rhs: W) -> Self {
-        PcState(self.0.wrapping_add(rhs))
-    }
-    #[inline(always)]
-    pub fn wrapping_sub(self, rhs: W) -> Self {
-        PcState(self.0.wrapping_sub(rhs))
-    }
-}
-impl<W: Xlen + IntoAllUsize> RegDiff for PcState<W> {
+
+impl<W: Xlen> RegDiff for PcState<W> {
     fn diff(ref_this: &PcState<W>, dut: &PcState<W>) -> Vec<(String, AllUsize, AllUsize)> {
         if ref_this.0 != dut.0 {
             vec![("pc".to_string(), ref_this.0.into_all(), dut.0.into_all())]
@@ -112,7 +103,7 @@ impl<W: Xlen> Index<usize> for GprState<W> {
         &self.0[i]
     }
 }
-impl<W: Xlen + IntoAllUsize> RegDiff for GprState<W> {
+impl<W: Xlen> RegDiff for GprState<W> {
     fn diff(ref_this: &GprState<W>, dut: &GprState<W>) -> Vec<(String, AllUsize, AllUsize)> {
         (0..32)
             .filter_map(|i| {
@@ -130,42 +121,6 @@ impl<W: Xlen + IntoAllUsize> RegDiff for GprState<W> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FprRegs(pub [u32; 32]);
-
-impl Default for FprRegs {
-    fn default() -> Self {
-        FprRegs([0; 32])
-    }
-}
-impl RegAccess for FprRegs {
-    type Item = u32;
-    #[inline(always)]
-    fn raw_read(&self, idx: usize) -> u32 {
-        self.0.raw_read(idx)
-    }
-    #[inline(always)]
-    fn raw_write(&mut self, idx: usize, val: u32) {
-        self.0.raw_write(idx, val);
-    }
-}
-impl RegDiff for FprRegs {
-    fn diff(ref_this: &FprRegs, dut: &FprRegs) -> Vec<(String, AllUsize, AllUsize)> {
-        (0..32)
-            .filter_map(|i| {
-                let (r, d) = (ref_this.0.raw_read(i), dut.0.raw_read(i));
-                if r != d {
-                    let name = Fpr::from_repr(i)
-                        .map(|f| f.to_string())
-                        .unwrap_or_else(|| format!("f{i}"));
-                    Some((name, AllUsize::U32(r), AllUsize::U32(d)))
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
-}
 impl RegDiff for () {
     fn diff(_: &(), _: &()) -> Vec<(String, AllUsize, AllUsize)> {
         vec![]
@@ -206,6 +161,3 @@ impl RegAccess for () {
         panic!("No FPU");
     }
 }
-
-pub trait FprAccess: RegAccess<Item = u32> {}
-impl<T> FprAccess for T where T: RegAccess<Item = u32> {}

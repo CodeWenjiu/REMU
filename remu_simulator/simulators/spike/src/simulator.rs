@@ -4,10 +4,9 @@ use std::os::raw::c_uint;
 
 use dlopen2::wrapper::Container;
 
-use remu_isa::isa::RvIsa;
-use remu_isa::isa::extension_v::VExtensionConfig;
+use remu_isa::isa::IsaDef;
 use remu_isa::isa::reg::IntoAllUsize;
-use remu_isa::isa::reg::{Fpr, Gpr, RegAccess, VrState as VrStateTrait};
+use remu_isa::isa::reg::{CSRS_FOR_DIFFTEST_BASE, Fpr, Gpr, RegAccess, VrState};
 use remu_isa::{AllUsize, WordOps, Xlen};
 use remu_state::bus::{BusOption, MemoryEntry, try_load_elf_images, write_app_args_to_entries};
 use remu_state::reg::riscv::RiscvReg;
@@ -89,8 +88,8 @@ impl<P: SimulatorPolicy> SimulatorCore<P> for SimulatorSpike<P> {
         let init_pc = opt.state.reg.init_pc;
         let init_gpr = [0u64; 32];
 
-        let isa_str = CString::new(P::ISA::ISA_STR).expect("ISA_STR contains null");
-        let xlen: c_uint = <<P::ISA as RvIsa>::XLEN as Xlen>::BITS;
+        let isa_str = CString::new(P::ISA::SPIKE_ISA_STR).expect("ISA string contains null");
+        let xlen: c_uint = <<P::ISA as IsaDef>::XLEN as Xlen>::BITS;
 
         let ctx = unsafe {
             spike_fns.init(
@@ -114,7 +113,7 @@ impl<P: SimulatorPolicy> SimulatorCore<P> for SimulatorSpike<P> {
                 }
             }
             let expected_vlenb =
-                <<<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VrState as VrStateTrait>::VLENB
+                P::ISA::VLENB
                     as usize;
             let spike_vlenb = unsafe { spike_fns.get_vlenb(ctx.unwrap()) };
             assert!(
@@ -122,7 +121,7 @@ impl<P: SimulatorPolicy> SimulatorCore<P> for SimulatorSpike<P> {
                 "Spike VLENB mismatch: Spike has {}, we expect {} (ISA: {})",
                 spike_vlenb,
                 expected_vlenb,
-                P::ISA::ISA_STR
+                P::ISA::SPIKE_ISA_STR
             );
             ctx
         };
@@ -167,7 +166,7 @@ impl<P: SimulatorPolicy> SimulatorCore<P> for SimulatorSpike<P> {
         }
 
         let vlenb =
-            <<<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VrState as VrStateTrait>::VLENB
+            P::ISA::VLENB
                 as usize;
         if vlenb > 0 {
             if let Some(ctx) = self.ctx {
@@ -191,7 +190,7 @@ impl<P: SimulatorPolicy> SimulatorCore<P> for SimulatorSpike<P> {
 
         let mut out = Vec::new();
         // RV32: spike sign-extends reg_t values; compare only the XLEN-wide bits.
-        let xlen_mask: u64 = if <<P::ISA as RvIsa>::XLEN as Xlen>::BITS == 64 {
+        let xlen_mask: u64 = if <<P::ISA as IsaDef>::XLEN as Xlen>::BITS == 64 {
             u64::MAX
         } else {
             0xffff_ffff
@@ -241,27 +240,25 @@ impl<P: SimulatorPolicy> SimulatorCore<P> for SimulatorSpike<P> {
             }
         }
 
-        for slice in P::ISA::csrs_for_difftest() {
-            for csr in *slice {
-                let mask = csr.diff_mask();
-                if mask == 0 {
-                    continue;
-                }
-                let ref_val = unsafe { fns.get_csr(ctx, csr.addr()) };
-                let dut_val = dut_reg.read_csr(*csr);
-                if (ref_val & mask) != (dut_val & mask) {
-                    out.push(DifftestMismatchItem {
-                        group: DifftestGroup::Reg(DifftestRegGroup::Csr),
-                        name: csr.to_string(),
-                        ref_val: AllUsize::U32(ref_val),
-                        dut_val: AllUsize::U32(dut_val),
-                    });
-                }
+        for csr in CSRS_FOR_DIFFTEST_BASE {
+            let mask = csr.diff_mask();
+            if mask == 0 {
+                continue;
+            }
+            let ref_val = unsafe { fns.get_csr(ctx, csr.addr()) };
+            let dut_val = dut_reg.read_csr(*csr);
+            if (ref_val & mask) != (dut_val & mask) {
+                out.push(DifftestMismatchItem {
+                    group: DifftestGroup::Reg(DifftestRegGroup::Csr),
+                    name: csr.to_string(),
+                    ref_val: AllUsize::U32(ref_val),
+                    dut_val: AllUsize::U32(dut_val),
+                });
             }
         }
 
         let vlenb =
-            <<<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VrState as VrStateTrait>::VLENB
+            P::ISA::VLENB
                 as usize;
         if vlenb > 0 {
             let vr_ptr = unsafe { fns.get_vr_ptr(ctx) };

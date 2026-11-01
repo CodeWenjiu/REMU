@@ -1,14 +1,12 @@
-//! Vector register file (v0–v31). Type is `[[u8; VLENB]; 32]` when V is enabled, `()` when disabled.
+//! Vector register file (v0–v31): `[[u8; VLENB]; 32]`, zero-sized for `VLENB = 0`.
 
 use crate::AllUsize;
 
 use super::RegDiff;
 
-/// Vector register file state. When V is disabled use `()`; when enabled use `[[u8; VLENB]; 32]`.
+/// Vector register file state. `VLENB` is the bytes per register; the impl for
+/// `[[u8; 0]; 32]` is the zero-sized "no V" layout.
 pub trait VrState: Default + Clone + std::fmt::Debug + RegDiff {
-    /// VLEN/8 in bytes; 0 when no V.
-    const VLENB: u32;
-
     /// Read register `idx` (0..32) as slice of VLENB bytes.
     fn raw_read(&self, idx: usize) -> &[u8];
 
@@ -19,29 +17,10 @@ pub trait VrState: Default + Clone + std::fmt::Debug + RegDiff {
     fn raw_bytes(&self) -> &[u8];
 }
 
-impl VrState for () {
-    const VLENB: u32 = 0;
-
-    #[inline(always)]
-    fn raw_read(&self, _: usize) -> &[u8] {
-        &[]
-    }
-
-    #[inline(always)]
-    fn raw_write(&mut self, _: usize, _: &[u8]) {}
-
-    #[inline(always)]
-    fn raw_bytes(&self) -> &[u8] {
-        &[]
-    }
-}
-
 impl<const VLENB: usize> VrState for [[u8; VLENB]; 32]
 where
     [u8; VLENB]: Default,
 {
-    const VLENB: u32 = VLENB as u32;
-
     #[inline(always)]
     fn raw_read(&self, idx: usize) -> &[u8] {
         &self[idx]

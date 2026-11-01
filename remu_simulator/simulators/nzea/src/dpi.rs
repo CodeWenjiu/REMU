@@ -8,7 +8,7 @@
 //! [`NzeaDpi<W>`] methods carry `W` directly, so an RV32 run never touches a
 //! 64-bit value and vice versa.
 
-use remu_isa::isa::RvIsa;
+use remu_isa::isa::IsaDef;
 use remu_simulator::{SimulatorCore, SimulatorPolicy};
 use remu_state::StatePolicy;
 use remu_state::bus::{BusError, BusWord};
@@ -42,7 +42,7 @@ pub trait NzeaDpi<W: BusWord> {
 impl<P, const IS_DUT: bool, W> NzeaDpi<W> for crate::SimulatorNzea<P, IS_DUT>
 where
     P: SimulatorPolicy + 'static,
-    P::ISA: NzeaIsa + RvIsa<XLEN = W>,
+    P::ISA: NzeaIsa + IsaDef<XLEN = W>,
     W: BusWord,
 {
     #[inline(always)]
@@ -121,7 +121,7 @@ impl DpiChannel for u64 {
 }
 
 /// The ISA word of a policy (`u32`/`u64`): the type a DPI channel is keyed by.
-type WordOf<P> = <<P as StatePolicy>::ISA as RvIsa>::XLEN;
+type WordOf<P> = <<P as StatePolicy>::ISA as IsaDef>::XLEN;
 
 /// Install the live instance into its XLEN channel.
 ///

@@ -5,7 +5,7 @@ pub use vector::*;
 
 use strum::{Display, EnumString, FromRepr};
 
-#[derive(Debug, PartialEq, Clone, Copy, Eq, FromRepr)]
+#[derive(Debug, PartialEq, Clone, Copy, Eq)]
 #[repr(u32)]
 pub enum Mcause {
     // Synchronous exceptions (bit 31 = 0)
@@ -34,11 +34,6 @@ impl Mcause {
     pub fn to_u32(self) -> u32 {
         self as u32
     }
-
-    #[inline(always)]
-    pub fn from_u32(x: u32) -> Option<Self> {
-        Self::from_repr(x)
-    }
 }
 
 #[derive(Debug, PartialEq, Clone, Copy, Eq, EnumString, Display, FromRepr)]
@@ -46,85 +41,85 @@ impl Mcause {
 #[strum(ascii_case_insensitive)]
 pub enum Csr {
     // Machine Information
-    #[strum(to_string = "mvendorid", serialize = "mvendorid")]
+    #[strum(to_string = "mvendorid")]
     Mvendorid = 0xF11,
-    #[strum(to_string = "marchid", serialize = "marchid")]
+    #[strum(to_string = "marchid")]
     Marchid = 0xF12,
-    #[strum(to_string = "mimpid", serialize = "mimpid")]
+    #[strum(to_string = "mimpid")]
     Mimpid = 0xF13,
-    #[strum(to_string = "mhartid", serialize = "mhartid")]
+    #[strum(to_string = "mhartid")]
     Mhartid = 0xF14,
 
     // Machine Trap Setup
-    #[strum(to_string = "mstatus", serialize = "mstatus")]
+    #[strum(to_string = "mstatus")]
     Mstatus = 0x300,
-    #[strum(to_string = "misa", serialize = "misa")]
+    #[strum(to_string = "misa")]
     Misa = 0x301,
-    #[strum(to_string = "medeleg", serialize = "medeleg")]
+    #[strum(to_string = "medeleg")]
     Medeleg = 0x302,
-    #[strum(to_string = "mideleg", serialize = "mideleg")]
+    #[strum(to_string = "mideleg")]
     Mideleg = 0x303,
-    #[strum(to_string = "mie", serialize = "mie")]
+    #[strum(to_string = "mie")]
     Mie = 0x304,
-    #[strum(to_string = "mtvec", serialize = "mtvec")]
+    #[strum(to_string = "mtvec")]
     Mtvec = 0x305,
-    #[strum(to_string = "mcounteren", serialize = "mcounteren")]
+    #[strum(to_string = "mcounteren")]
     Mcounteren = 0x306,
 
     // Machine Trap Handling
-    #[strum(to_string = "mscratch", serialize = "mscratch")]
+    #[strum(to_string = "mscratch")]
     Mscratch = 0x340,
-    #[strum(to_string = "mepc", serialize = "mepc")]
+    #[strum(to_string = "mepc")]
     Mepc = 0x341,
-    #[strum(to_string = "mcause", serialize = "mcause")]
+    #[strum(to_string = "mcause")]
     Mcause = 0x342,
-    #[strum(to_string = "mtval", serialize = "mtval")]
+    #[strum(to_string = "mtval")]
     Mtval = 0x343,
-    #[strum(to_string = "mip", serialize = "mip")]
+    #[strum(to_string = "mip")]
     Mip = 0x344,
 
     // Machine Counter/Timer (RV32: low 0xB00/0xB02, high 0xB80/0xB82)
-    #[strum(to_string = "mcycle", serialize = "mcycle")]
+    #[strum(to_string = "mcycle")]
     Mcycle = 0xB00,
-    #[strum(to_string = "minstret", serialize = "minstret")]
+    #[strum(to_string = "minstret")]
     Minstret = 0xB02,
-    #[strum(to_string = "mcycleh", serialize = "mcycleh")]
+    #[strum(to_string = "mcycleh")]
     Mcycleh = 0xB80,
-    #[strum(to_string = "minstreth", serialize = "minstreth")]
+    #[strum(to_string = "minstreth")]
     Minstreth = 0xB82,
 
     // Supervisor Trap Setup / Handling (ch2: U/S-mode switching)
-    #[strum(to_string = "sstatus", serialize = "sstatus")]
+    #[strum(to_string = "sstatus")]
     Sstatus = 0x100,
-    #[strum(to_string = "sie", serialize = "sie")]
+    #[strum(to_string = "sie")]
     Sie = 0x104,
-    #[strum(to_string = "stvec", serialize = "stvec")]
+    #[strum(to_string = "stvec")]
     Stvec = 0x105,
-    #[strum(to_string = "sscratch", serialize = "sscratch")]
+    #[strum(to_string = "sscratch")]
     Sscratch = 0x140,
-    #[strum(to_string = "sepc", serialize = "sepc")]
+    #[strum(to_string = "sepc")]
     Sepc = 0x141,
-    #[strum(to_string = "scause", serialize = "scause")]
+    #[strum(to_string = "scause")]
     Scause = 0x142,
-    #[strum(to_string = "stval", serialize = "stval")]
+    #[strum(to_string = "stval")]
     Stval = 0x143,
-    #[strum(to_string = "sip", serialize = "sip")]
+    #[strum(to_string = "sip")]
     Sip = 0x144,
 
     // Vector (Zve32x) CSRs
-    #[strum(to_string = "vstart", serialize = "vstart")]
+    #[strum(to_string = "vstart")]
     Vstart = 0x008,
-    #[strum(to_string = "vxsat", serialize = "vxsat")]
+    #[strum(to_string = "vxsat")]
     Vxsat = 0x009,
-    #[strum(to_string = "vxrm", serialize = "vxrm")]
+    #[strum(to_string = "vxrm")]
     Vxrm = 0x00A,
-    #[strum(to_string = "vcsr", serialize = "vcsr")]
+    #[strum(to_string = "vcsr")]
     Vcsr = 0x00F,
-    #[strum(to_string = "vl", serialize = "vl")]
+    #[strum(to_string = "vl")]
     Vl = 0xC20,
-    #[strum(to_string = "vtype", serialize = "vtype")]
+    #[strum(to_string = "vtype")]
     Vtype = 0xC21,
-    #[strum(to_string = "vlenb", serialize = "vlenb")]
+    #[strum(to_string = "vlenb")]
     Vlenb = 0xC22,
 }
 
@@ -132,23 +127,6 @@ impl Csr {
     #[inline(always)]
     pub fn addr(self) -> u16 {
         self as u16
-    }
-
-    #[inline(always)]
-    pub fn idx(self) -> usize {
-        self.addr() as usize
-    }
-
-    /// CSRs that have concrete state (stored in reg file), as opposed to read-only CSRs
-    /// like Misa that are determined by ISA.
-    #[inline(always)]
-    pub fn csrs_with_state() -> &'static [Csr] {
-        use Csr::*;
-        const CSRS: &[Csr] = &[
-            Mstatus, Mie, Mtvec, Mscratch, Mepc, Mcause, Mtval, Mip, Sstatus, Sie, Stvec, Sscratch,
-            Sepc, Scause, Stval, Sip, Vstart, Vxsat, Vxrm, Vcsr, Vl, Vtype,
-        ];
-        CSRS
     }
 
     /// CSR number accesses vector architectural state; illegal when `mstatus.VS` = Off.
@@ -214,11 +192,14 @@ pub const CSRS_FOR_DIFFTEST_BASE: &[Csr] = &[
     Misa, Mstatus, Mie, Mtvec, Mscratch, Mepc, Mcause, Mtval, Mip,
 ];
 
-/// Vector CSRs for difftest. Only included when V present; add this slice on top of base.
-pub const CSRS_FOR_DIFFTEST_V: &[Csr] = &[Vstart, Vxsat, Vxrm, Vcsr, Vl, Vtype, Vlenb];
+#[cfg(test)]
+mod tests {
+    use super::Csr;
 
-/// One segment: base only. Default for ISAs without V.
-pub static DIFFTEST_SLICES_BASE: &[&[Csr]] = &[CSRS_FOR_DIFFTEST_BASE];
-
-/// Two segments: base + V. Use when VConfig::VLENB != 0.
-pub static DIFFTEST_SLICES_BASE_AND_V: &[&[Csr]] = &[CSRS_FOR_DIFFTEST_BASE, CSRS_FOR_DIFFTEST_V];
+    #[test]
+    fn parses_csr_names_case_insensitively() {
+        assert_eq!("mstatus".parse::<Csr>().unwrap(), Csr::Mstatus);
+        assert_eq!("MSTATUS".parse::<Csr>().unwrap(), Csr::Mstatus);
+        assert_eq!("vlenb".parse::<Csr>().unwrap(), Csr::Vlenb);
+    }
+}

@@ -1,13 +1,10 @@
-//! Vector extension CSR state: presence and VLENB, dispatched by type (same pattern as FprState).
+//! Vector extension CSR state: presence and storage interface.
 //! Only declares the storage interface; actual CSR read/write logic lives in remu_state/reg/riscv.
 
 /// State for vector CSRs. When the V extension is absent, use `()` (zero size).
-/// When present, use [`VectorCsrFields`] with the appropriate VLENB.
-/// Read/write semantics (masks, vcsr composition) are implemented in state layer.
+/// When present, use [`VectorCsrFields`]. Read/write semantics (masks, vcsr
+/// composition) are implemented in the state layer.
 pub trait VectorCsrState: Default + Clone + std::fmt::Debug {
-    /// VLEN/8 in bytes; used as the return value of the vlenb CSR.
-    const VLENB: u32;
-
     fn vstart(&self) -> u32;
     fn vxsat(&self) -> u32;
     fn vxrm(&self) -> u32;
@@ -24,8 +21,6 @@ pub trait VectorCsrState: Default + Clone + std::fmt::Debug {
 }
 
 impl VectorCsrState for () {
-    const VLENB: u32 = 0;
-
     #[inline(always)]
     fn vstart(&self) -> u32 {
         0
@@ -65,9 +60,9 @@ impl VectorCsrState for () {
     fn set_vtype(&mut self, _: u32) {}
 }
 
-/// Vector CSR storage when the V extension is present. VLENB is the const generic.
+/// Vector CSR storage when the V extension is present.
 #[derive(Clone, Copy)]
-pub struct VectorCsrFields<const VLENB: u32> {
+pub struct VectorCsrFields {
     pub vstart: u32,
     pub vxsat: u32,
     pub vxrm: u32,
@@ -76,7 +71,7 @@ pub struct VectorCsrFields<const VLENB: u32> {
     pub vtype: u32,
 }
 
-impl<const VLENB: u32> Default for VectorCsrFields<VLENB> {
+impl Default for VectorCsrFields {
     fn default() -> Self {
         Self {
             vstart: 0,
@@ -89,7 +84,7 @@ impl<const VLENB: u32> Default for VectorCsrFields<VLENB> {
     }
 }
 
-impl<const VLENB: u32> std::fmt::Debug for VectorCsrFields<VLENB> {
+impl std::fmt::Debug for VectorCsrFields {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VectorCsrFields")
             .field("vstart", &self.vstart)
@@ -102,9 +97,7 @@ impl<const VLENB: u32> std::fmt::Debug for VectorCsrFields<VLENB> {
     }
 }
 
-impl<const VLENB: u32> VectorCsrState for VectorCsrFields<VLENB> {
-    const VLENB: u32 = VLENB;
-
+impl VectorCsrState for VectorCsrFields {
     #[inline(always)]
     fn vstart(&self) -> u32 {
         self.vstart

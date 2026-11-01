@@ -42,19 +42,19 @@ pub(crate) fn decode<P: remu_state::StatePolicy>(inst: u32) -> DecodedInst {
 fn execute_cond<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
     take: impl FnOnce(
-        <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-        <P::ISA as remu_isa::isa::RvIsa>::XLEN,
+        <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+        <P::ISA as remu_isa::isa::IsaDef>::XLEN,
     ) -> bool,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     let state = ctx.state_mut();
     let rs1_val = state.reg.gpr.raw_read(decoded.rs1.into());
     let rs2_val = state.reg.gpr.raw_read(decoded.rs2.into());
     Ok(if take(rs1_val, rs2_val) {
-        pc.wrapping_add(<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_imm(decoded.imm))
+        pc.wrapping_add(<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_imm(decoded.imm))
     } else {
-        pc.wrapping_add(<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(4))
+        pc.wrapping_add(<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(4))
     })
 }
 
@@ -62,8 +62,8 @@ fn execute_cond<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
 pub(crate) fn execute_beq<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     execute_cond(ctx, decoded, pc, |a, b| a == b)
 }
 
@@ -71,8 +71,8 @@ pub(crate) fn execute_beq<P: remu_state::StatePolicy, C: crate::ExecuteContext<P
 pub(crate) fn execute_bne<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     execute_cond(ctx, decoded, pc, |a, b| a != b)
 }
 
@@ -80,8 +80,8 @@ pub(crate) fn execute_bne<P: remu_state::StatePolicy, C: crate::ExecuteContext<P
 pub(crate) fn execute_blt<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     execute_cond(ctx, decoded, pc, |a, b| a.to_signed() < b.to_signed())
 }
 
@@ -89,8 +89,8 @@ pub(crate) fn execute_blt<P: remu_state::StatePolicy, C: crate::ExecuteContext<P
 pub(crate) fn execute_bge<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     execute_cond(ctx, decoded, pc, |a, b| a.to_signed() >= b.to_signed())
 }
 
@@ -98,8 +98,8 @@ pub(crate) fn execute_bge<P: remu_state::StatePolicy, C: crate::ExecuteContext<P
 pub(crate) fn execute_bltu<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     execute_cond(ctx, decoded, pc, |a, b| a < b)
 }
 
@@ -107,7 +107,7 @@ pub(crate) fn execute_bltu<P: remu_state::StatePolicy, C: crate::ExecuteContext<
 pub(crate) fn execute_bgeu<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     execute_cond(ctx, decoded, pc, |a, b| a >= b)
 }

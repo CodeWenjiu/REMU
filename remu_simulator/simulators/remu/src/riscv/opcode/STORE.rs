@@ -45,11 +45,11 @@ pub(crate) fn decode<P: remu_state::StatePolicy>(inst: u32) -> DecodedInst {
 pub(crate) fn execute_sb<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     let state = ctx.state_mut();
     let addr = state.reg.gpr.raw_read(decoded.rs1.into()).wrapping_add(
-        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_imm(decoded.imm),
+        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_imm(decoded.imm),
     );
     let v = state.reg.gpr.raw_read(decoded.rs2.into()).to_u8();
     match state.bus.write_8_fast(addr.to_usize(), v) {
@@ -60,7 +60,7 @@ pub(crate) fn execute_sb<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>
             .map_err(StateError::from)?,
     }
     Ok(pc.wrapping_add(
-        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(4),
+        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(4),
     ))
 }
 
@@ -68,11 +68,11 @@ pub(crate) fn execute_sb<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>
 pub(crate) fn execute_sh<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     let state = ctx.state_mut();
     let addr = state.reg.gpr.raw_read(decoded.rs1.into()).wrapping_add(
-        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_imm(decoded.imm),
+        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_imm(decoded.imm),
     );
     let v = state.reg.gpr.raw_read(decoded.rs2.into()).to_u16();
     match state.bus.write_16_fast(addr.to_usize(), v) {
@@ -83,7 +83,7 @@ pub(crate) fn execute_sh<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>
             .map_err(StateError::from)?,
     }
     Ok(pc.wrapping_add(
-        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(4),
+        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(4),
     ))
 }
 
@@ -91,11 +91,11 @@ pub(crate) fn execute_sh<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>
 pub(crate) fn execute_sw<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     let state = ctx.state_mut();
     let addr = state.reg.gpr.raw_read(decoded.rs1.into()).wrapping_add(
-        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_imm(decoded.imm),
+        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_imm(decoded.imm),
     );
     let v = state.reg.gpr.raw_read(decoded.rs2.into());
     match state.bus.write_32_fast(addr.to_usize(), v.to_u32()) {
@@ -106,7 +106,7 @@ pub(crate) fn execute_sw<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>
             .map_err(StateError::from)?,
     }
     Ok(pc.wrapping_add(
-        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(4),
+        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(4),
     ))
 }
 
@@ -115,11 +115,11 @@ pub(crate) fn execute_sw<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>
 pub(crate) fn execute_sd<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as remu_isa::isa::RvIsa>::XLEN,
-) -> Result<<P::ISA as remu_isa::isa::RvIsa>::XLEN, remu_state::StateError> {
+    pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
+) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     let state = ctx.state_mut();
     let addr = state.reg.gpr.raw_read(decoded.rs1.into()).wrapping_add(
-        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_imm(decoded.imm),
+        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_imm(decoded.imm),
     );
     let v = state.reg.gpr.raw_read(decoded.rs2.into()).to_u64();
     match state.bus.write_64_fast(addr.to_usize(), v) {
@@ -130,6 +130,6 @@ pub(crate) fn execute_sd<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>
             .map_err(StateError::from)?,
     }
     Ok(pc.wrapping_add(
-        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::RvIsa>::XLEN::from_u64(4),
+        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(4),
     ))
 }

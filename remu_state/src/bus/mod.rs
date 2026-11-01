@@ -15,7 +15,7 @@ pub use memory::{
 pub use observer::{BusObserver, DifftestObserver, FastObserver, ObserverEvent};
 pub(crate) use parse::parse_usize_allow_hex_underscore;
 use remu_isa::AllUsize;
-use remu_isa::isa::RvIsa;
+use remu_isa::isa::IsaDef;
 use remu_state_mujoco::MotionHost;
 use remu_types::DynDiagError;
 
@@ -57,7 +57,7 @@ fn validate_layout(specs: &[MemRegionSpec], devices: &[(DeviceConfig, Box<dyn De
     }
 }
 
-pub struct Bus<I: RvIsa, O: BusObserver> {
+pub struct Bus<I: IsaDef, O: BusObserver> {
     memory: Memory,
     device: Box<[(DeviceConfig, Box<dyn DeviceAccess>)]>,
     /// Reset PC when a firmware image (`--firmware`) is loaded: its ELF entry.
@@ -74,7 +74,7 @@ pub struct Bus<I: RvIsa, O: BusObserver> {
     _marker: PhantomData<I>,
 }
 
-impl<I: RvIsa, O: BusObserver> Bus<I, O> {
+impl<I: IsaDef, O: BusObserver> Bus<I, O> {
     pub(crate) fn new(opt: BusOption, tracer: remu_types::TracerDyn, is_dut: bool) -> Self {
         let prefix = if is_dut { "[DUT]" } else { "[REF]" };
 
@@ -369,7 +369,7 @@ impl<I: RvIsa, O: BusObserver> Bus<I, O> {
     }
 }
 
-impl<I: RvIsa, O: BusObserver> Drop for Bus<I, O> {
+impl<I: IsaDef, O: BusObserver> Drop for Bus<I, O> {
     fn drop(&mut self) {
         // Tear down the window host when the bus is dropped: signal the render
         // thread to stop and join it, so the window closes with the bus. This

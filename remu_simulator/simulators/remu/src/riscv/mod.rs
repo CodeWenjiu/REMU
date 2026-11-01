@@ -1,8 +1,7 @@
 #![allow(non_snake_case)]
 
 use remu_isa::Xlen;
-use remu_isa::isa::RvIsa;
-use remu_isa::isa::extension_v::VExtensionConfig;
+use remu_isa::isa::IsaDef;
 use remu_state::{StateError, StatePolicy};
 
 remu_macro::mod_pub!(crate, opcode);
@@ -113,7 +112,7 @@ pub(crate) struct DecodedInst {
 /// RV64-only branch (and its callees) from RV32 monomorphizations entirely.
 #[inline(always)]
 pub(crate) const fn rv64<P: StatePolicy>() -> bool {
-    <<P::ISA as RvIsa>::XLEN as Xlen>::BITS == 64
+    <<P::ISA as IsaDef>::XLEN as Xlen>::BITS == 64
 }
 
 #[inline(always)]
@@ -150,7 +149,7 @@ pub(crate) fn decode<P: StatePolicy>(inst: u32) -> DecodedInst {
         MISC_MEM::OPCODE => MISC_MEM::decode::<P>(inst),
         SYSTEM::OPCODE => SYSTEM::decode::<P>(inst),
         OP_V::OPCODE => {
-            if <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB > 0 {
+            if P::ISA::VLENB > 0 {
                 OP_V::decode::<P>(inst)
             } else {
                 UNKNOWN::decode::<P>(inst)
@@ -164,8 +163,8 @@ pub(crate) fn decode<P: StatePolicy>(inst: u32) -> DecodedInst {
 pub(crate) fn execute<P: StatePolicy, C: crate::ExecuteContext<P>>(
     ctx: &mut C,
     decoded: &DecodedInst,
-    pc: <P::ISA as RvIsa>::XLEN,
-) -> Result<<P::ISA as RvIsa>::XLEN, StateError> {
+    pc: <P::ISA as IsaDef>::XLEN,
+) -> Result<<P::ISA as IsaDef>::XLEN, StateError> {
     match decoded.inst {
         Inst::Lui => LUI::execute(ctx, decoded, pc),
         Inst::Auipc => AUIPC::execute(ctx, decoded, pc),
@@ -223,7 +222,7 @@ pub(crate) fn execute<P: StatePolicy, C: crate::ExecuteContext<P>>(
         Inst::MiscMem(..) => MISC_MEM::execute(ctx, decoded, pc),
         Inst::System(..) => SYSTEM::execute(ctx, decoded, pc),
         Inst::V(..) => {
-            if <<P::ISA as RvIsa>::VConfig as VExtensionConfig>::VLENB > 0 {
+            if P::ISA::VLENB > 0 {
                 OP_V::execute(ctx, decoded, pc)
             } else {
                 unsafe { core::hint::unreachable_unchecked() }
@@ -255,7 +254,7 @@ pub(crate) fn execute<P: StatePolicy, C: crate::ExecuteContext<P>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use remu_isa::isa::extension_enum::{RV32I, RV64IM};
+    use remu_isa::isa::{RV32I, RV64IM};
     use remu_state::StateFastProfile;
 
     fn is_known<P: StatePolicy>(inst: u32) -> bool {

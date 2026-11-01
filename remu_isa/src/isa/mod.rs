@@ -1,63 +1,38 @@
-remu_macro::mod_pub!(reg, extension, extension_enum, extension_v, isa_kind);
+remu_macro::mod_prv!(isa);
+remu_macro::mod_pub!(reg, v);
 
-pub use isa_kind::IsaKind;
+pub use isa::{Isa, RV32I, RV32I_zve32x_zvl128b, RV32IM, RV32IM_zve32x_zvl128b, RV64I, RV64IM};
 
 use std::str::FromStr;
 
-use core::ops::{Deref, DerefMut, Index};
-
 use crate::Xlen;
-use crate::isa::extension_enum::Isa;
-use crate::isa::reg::CSRS_FOR_DIFFTEST_BASE;
 
-pub trait RvIsa: 'static + Copy {
+pub trait IsaDef: 'static + Copy {
     type XLEN: Xlen;
 
-    type PcState: Default
-        + Copy
-        + PartialEq
-        + std::fmt::Debug
-        + crate::isa::reg::RegDiff
-        + From<Self::XLEN>
-        + Deref<Target = Self::XLEN>
-        + DerefMut;
-    type GprState: Default
-        + Copy
-        + PartialEq
-        + std::fmt::Debug
-        + crate::isa::reg::RegAccess<Item = Self::XLEN>
-        + crate::isa::reg::RegDiff
-        + Index<usize, Output = Self::XLEN>;
     type FprState: Default
         + Copy
         + PartialEq
         + std::fmt::Debug
-        + crate::isa::reg::FprAccess
+        + crate::isa::reg::RegAccess<Item = u32>
         + crate::isa::reg::RegDiff;
 
-    /// V extension options. Use [`NoV`](crate::isa::extension_v::NoV) when disabled.
-    type VConfig: crate::isa::extension_v::VExtensionConfig;
+    /// V extension options. Use [`NoV`](crate::isa::v::NoV) when disabled.
+    type VConfig: crate::isa::v::VConfig;
 
-    /// Value-level identity of this ISA: the same attributes as the type-level
-    /// pieces above, for consumers that do not carry the ISA as a type.
-    const ISA: Isa;
+    /// VLEN/8 in bytes; 0 when V is disabled.
+    const VLENB: u32 = <Self::VConfig as crate::isa::v::VConfig>::VLENB;
 
-    const ISA_STR: &'static str = "rv32i";
     /// Low 32 bits of the `misa` CSR. The MXL field lives in bits [63:62] and
     /// is derived from [`XLEN`](Self::XLEN) (32 -> 01, 64 -> 10), never stored
     /// here — RV64's MXL does not fit in the low word.
-    const MISA: u32 = 0x4000_0100;
-    const HAS_M: bool = false;
+    const MISA: u32;
+    const HAS_M: bool;
+    /// Canonical ISA string used by nzea model selection (e.g. `riscv32im`).
+    const ISA_STR: &'static str;
+    /// Spike's ISA spelling (e.g. `rv32im`).
+    const SPIKE_ISA_STR: &'static str;
     const HAS_F: bool = false;
-
-    /// CSRs to compare in difftest, as segments: base segment(s) + optional extension segment(s).
-    /// Default: base only. Override when V is present (e.g. [`CSRS_FOR_DIFFTEST_V`](crate::isa::reg::CSRS_FOR_DIFFTEST_V)).
-    fn csrs_for_difftest() -> &'static [&'static [crate::isa::reg::Csr]]
-    where
-        Self: Sized,
-    {
-        &[CSRS_FOR_DIFFTEST_BASE]
-    }
 }
 
 /// Extension suffix (parsed from the part after the first `_` in the ISA string).
@@ -78,7 +53,7 @@ impl FromStr for ExtensionSpec {
         if s.is_empty() {
             return Ok(ExtensionSpec::None);
         }
-        match to_ascii_lowercase(s).as_str() {
+        match s.to_ascii_lowercase().as_str() {
             "zve32x_zvl128b" => Ok(ExtensionSpec::Zve32xZvl128b),
             _ => Err(format!("Unrecognized extension spec: '{}'", s)),
         }
@@ -138,7 +113,7 @@ impl FromStr for IsaSpec {
         // (`riscv32im-unknown-none-elf`); the vendor/os/abi part is ignored for
         // bare-metal simulation, exactly like before.
         let arch = prefix.split('-').next().unwrap_or(prefix);
-        let base = match to_ascii_lowercase(arch).as_str() {
+        let base = match arch.to_ascii_lowercase().as_str() {
             "riscv32i" => IsaBase::Rv32I,
             "riscv32im" => IsaBase::Rv32Im,
             "riscv64i" => IsaBase::Rv64I,
@@ -154,10 +129,6 @@ impl FromStr for IsaSpec {
 
         Ok(IsaSpec { base, extensions })
     }
-}
-
-fn to_ascii_lowercase(s: &str) -> String {
-    s.chars().map(|c| c.to_ascii_lowercase()).collect()
 }
 
 #[cfg(test)]
