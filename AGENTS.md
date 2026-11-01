@@ -5,7 +5,7 @@ This repository is a Rust workspace (Edition 2024, nightly toolchain) centered o
 
 - `remu_cli`, `remu_debugger`: interactive CLI and command handling.
 - `remu_simulator`: simulator abstraction and backends (`simulators/remu`, `simulators/spike`, `simulators/nzea`).
-- `remu_isa`: ISA type definitions (RvIsa trait, register types, Xlen, extension configs).
+- `remu_isa`: ISA type definitions (IsaDef trait, register types, Xlen, extension configs).
 - `remu_state`, `remu_types`, `remu_fmt`, `remu_macro`, `remu_logger`: shared state, utility types, formatting/parsing, macros, logging.
 - `remu_app/hal`: embedded platform stack — `remu_hal` plus its companion crates (`remu_hal_embedded`, `remu_hal_host`, `remu_hal_macros`, `remu_hal_rcore`, `remu_hal_slint`, `xtask`), used by app build/run flows.
 - `remu_app/libs`: app-side reusable libraries (e.g. `kinematics`).

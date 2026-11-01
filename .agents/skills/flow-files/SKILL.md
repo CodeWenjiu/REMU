@@ -63,13 +63,13 @@ The struct wraps sub-layer options via `#[command(flatten)]`.
 use std::marker::PhantomData;
 
 pub trait XxxPolicy {
-    type ISA: RvIsa;
+    type ISA: IsaDef;
     type Observer: BusObserver;
 }
 
 pub struct XxxProfile<ISA>(PhantomData<ISA>);
 
-impl<ISA: RvIsa> XxxPolicy for XxxProfile<ISA> {
+impl<ISA: IsaDef> XxxPolicy for XxxProfile<ISA> {
     type ISA = ISA;
     type Observer = SomeObserver;
 }
