@@ -136,21 +136,22 @@ fn hash_nzea_sources(target: &str, isa: &str) -> String {
 }
 
 fn hash_scala_files(hasher: &mut Sha256, dir: &Path) -> io::Result<()> {
-    let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .collect();
-    entries.sort();
+    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
     for entry in entries {
-        if entry
-            .file_name()
-            .is_some_and(|n| n == ".git" || n == "target")
-        {
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|n| n == ".git" || n == "target") {
             continue;
         }
-        if entry.is_dir() {
-            hash_scala_files(hasher, &entry)?;
-        } else if entry.extension().map_or(false, |e| e == "scala") {
-            hasher.update(&fs::read(&entry)?);
+        // `DirEntry::file_type` does not follow symlinks. `.direnv/flake-inputs`
+        // links into the Nix store; following it turns this walk into a
+        // multi-gigabyte traversal.
+        let file_type = entry.file_type()?;
+        let path = entry.path();
+        if file_type.is_dir() {
+            hash_scala_files(hasher, &path)?;
+        } else if file_type.is_file() && path.extension().is_some_and(|e| e == "scala") {
+            hasher.update(&fs::read(&path)?);
         }
     }
     Ok(())
@@ -461,4 +462,34 @@ fn run_silent(cmd: &mut Command, label: &str) -> Result<(), String> {
         "\n--- {label} stderr (last 20 lines) ---\n{stderr_tail}"
     );
     Err(format!("{label} failed"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_ignores_symlinked_directories() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!("remu-nzea-hash-{}", std::process::id()));
+        let root = base.join("root");
+        let outside = base.join("outside");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(root.join("src/a.scala"), b"class A").unwrap();
+        fs::write(outside.join("b.scala"), b"class B").unwrap();
+        symlink(&outside, root.join("link")).unwrap();
+
+        let mut before = Sha256::new();
+        hash_scala_files(&mut before, &root).unwrap();
+
+        fs::write(outside.join("b.scala"), b"class C").unwrap();
+        let mut after = Sha256::new();
+        hash_scala_files(&mut after, &root).unwrap();
+
+        assert_eq!(before.finalize(), after.finalize());
+        fs::remove_dir_all(&base).unwrap();
+    }
 }
