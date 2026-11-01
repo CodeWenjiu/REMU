@@ -5,7 +5,7 @@ use remu_debugger::DebuggerCommand;
 use winnow::prelude::*;
 use winnow::token::take_while;
 
-/// A highlighter using pest parser for validation.
+/// A highlighter for remu's command language.
 /// - Keywords (and, or, {, }) are yellow when structurally valid
 /// - Commands are green when valid in the graph
 /// - Everything invalid is red

@@ -20,13 +20,10 @@ use remu_types::{Platform, TracerDyn};
 use std::error::Error;
 use std::{cell::RefCell, rc::Rc};
 
-remu_macro::mod_prv!(boot, compeleter, highlighter, validator, prompt, tracer);
+remu_macro::mod_prv!(boot, reedline_support, tracer);
 
-use compeleter::RemuCompleter;
-use highlighter::RemuHighlighter;
-use prompt::get_prompt;
+use reedline_support::{RemuCompleter, RemuHighlighter, RemuValidator, get_prompt};
 use tracer::CLITracer;
-use validator::RemuValidator;
 
 fn get_editor(platform: Platform) -> Reedline {
     let history = Box::new(
