@@ -28,8 +28,8 @@ Status: **规则已生效（2026-09-14）** — 本文件是本目录的索引�
 | `core-baseline.md` | 设计与状态 | 基线现状与路线图（随实现同步） |
 | `stat-schema.md` | 设计与状态 | 性能数据规范（remu 侧交接；双方已实现） |
 | `branch-prediction.md` | 设计与状态 | BP 档位/结构/验收（M2a 已落地，RAS/TAGE 待续） |
-| `research-plan.md` | 设计与状态 | 研究方向、任务与验收、延迟参数出处表（草案，待三个开放问题定题） |
-| `latency-calibration.md` | 设计与状态 | A 线交付：参数出处、两层模型实测、敏感度扫描、`timeHz` 选项 |
+| `research-plan.md` | 设计与状态 | 研究方向、任务与验收、延迟参数出处表（草案，待开放问题定题） |
+| `latency-calibration.md` | 设计与状态 | A 线交付：参数出处、两层模型实测、敏感度扫描、`timeHz` 归属（已定 10 MHz） |
 | `baseline.md` | 设计与状态 | B2 初版：C2000 F28P65x 的速度/功耗/面积/集成度与出处，三个可比性缺口 |
 | `related-work.md` | 设计与状态 | B1 初版：§1 是主张 vs 先例的差距总表，§3 是分类详表 |
 | `ddr3-debug-postmortem.md` | 复盘/知识归档 | 只读历史 |

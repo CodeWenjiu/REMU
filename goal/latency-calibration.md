@@ -1,10 +1,10 @@
 # 延迟校准：参数出处与实测
 
-Status: **A1–A3 完成（2026-11-01；2026-11-05 随 UART/I2C 进入 RTL 更新）**；A4 待决策（改值会动仿真基线）。
-本文是 `research-plan.md` A 线的交付，随实现更新（不是历史记录）。
+Status: **A1–A4 完成（A1–A3：2026-11-01；A4：2026-11-09）**；A4 的后果是仿真基线从 25 MHz 改为 50 MHz，
+50 MHz 基线已重测（2026-11-09，§2）。本文是 `research-plan.md` A 线的交付，随实现更新（不是历史记录）。
 
-单位约定：未特别说明的"拍"= tile 时钟周期。仿真是 25 MHz（1 拍 = 40 ns），板卡是 100 MHz
-（1 拍 = 10 ns）。
+单位约定：未特别说明的"拍"= tile 时钟周期。仿真是 50 MHz（1 拍 = 20 ns；2026-11-09 前为
+25 MHz，文中标注 "@25 MHz" 的实测保持原值），板卡是 100 MHz（1 拍 = 10 ns）。
 
 ## 1. 延迟由谁来写（A2）
 
@@ -28,21 +28,21 @@ Status: **A1–A3 完成（2026-11-01；2026-11-05 随 UART/I2C 进入 RTL 更�
 端口只声明一个延迟（`Delay`）；它怎么应用（延迟应答、占位、流水）是端口模块自己的逻辑。原先 arm 的 I2C 帧
 已由 RTL 表达，所以“帧占线”这类逻辑现在都在设备里。
 
-### 实测证据（I2C 帧，2026-11-05）
+### 实测证据（I2C 帧，2026-11-09）
 
 `I2cMasterTest`（iverilog）量到的帧长：写 56 bit、读 66 bit；bit 周期 = `clockHz / bitHz`（1 MHz/100 kHz
 下是 10 拍），端口在整个帧内不接受新请求。
 
-2,000,000 指令的 `robot_arm` 运行（25 MHz，difftest 0 失配）里，三个窗口的计数器：
+2,000,000 指令的 `robot_arm` 运行（50 MHz，difftest 通过）里，三个窗口的计数器：
 
 | 窗口 | frames | busy | busy / frames | 推断 |
 |---|---:|---:|---:|---|
-| arm | 15 | 55,180 | 3,678.7 | 10 写 × 3,472 + 5 读 × 4,092 |
-| scan | 135 | 552,420 | 4,092 | 全部是读 |
-| motion | 4 | 16,368 | 4,092 | 全部是读 |
+| arm | 15 | 111,250 | 7,416.7 | 10 写 × 7,000 + 5 读 × 8,250 |
+| scan | 135 | 1,113,750 | 8,250 | 全部是读 |
+| motion | 4 | 33,000 | 8,250 | 全部是读 |
 
-`busy` 恰好是帧长的整数倍（写 56 × 62 = 3,472，读 66 × 62 = 4,092），说明计数器数的是 RTL 的帧，不是模型的
-估计。总量：I2C 线占 2M 指令的 624,968 / 3,846,833 = 16.2%，其中 scan 占 88%。
+`busy` 恰好是帧长的整数倍（写 56 × 125 = 7,000，读 66 × 125 = 8,250），说明计数器数的是 RTL 的帧，不是模型的
+估计。总量：I2C 线占 1,258,000 / 4,928,646 = 25.5%，其中 scan 占 88.5%。
 
 ### 声明方式：一种延迟（设计规则）
 
@@ -51,10 +51,10 @@ Status: **A1–A3 完成（2026-11-01；2026-11-05 随 UART/I2C 进入 RTL 更�
 端口怎么应用它（延迟应答、占位、流水）是端口模块的逻辑，不是这个数的属性。
 
 `SameDomain`（同域拍数）和 `Sum`（多段相加）已随这次简化删除：平台里已经没有“模拟器替身、且与总线同域”
-的设备（这类设备的内部逻辑都在 RTL 里），DDR 通路也改成了 C1 的实测单值。`Clint` 的 `timeHz` 仍是频率
-声明的一种，但它不是总线延迟。
+的设备（这类设备的内部逻辑都在 RTL 里），DDR 通路也改成了 C1 的实测单值。`timeHz` 是 CLINT 自己的频率
+事实（`DeviceKind.Clint(timeHz)`，值由 `PlatformDevices.TimeHz` 给出），不是总线延迟，也不是 tile 的参数（§4）。
 
-这条规则由 `Delay.at` 强制：25 MHz / 100 MHz 下的等时性由 `LiteBusTest` 钉住。
+这条规则由 `Delay.at` 强制：50 MHz / 100 MHz 下的等时性由 `LiteBusTest` 钉住。
 
 ## 2. 参数出处表（A1）
 
@@ -67,7 +67,7 @@ Status: **A1–A3 完成（2026-11-01；2026-11-05 随 UART/I2C 进入 RTL 更�
 | 设备 | RTL 的应答距离 | 出处 | 校准后 | 备注 |
 |---|---:|---|---|---|
 | CLINT | 1 拍 | `Clint.scala`：`req.ready := !busy` / `resp.valid := busy` | 无延迟（`None`） | 端口不建模型，模拟器的一级应答就是这一拍 |
-| UART | 3 拍 + 2,180 拍/字节 | `Uart.scala`：`resp.valid := busCycle === 3`；发送器每字节 `10 × (clockHz / lineHz + 1)` 拍 | 无延迟（`None`）：两种流建同一份 RTL | 设备内部行为还给设备；桥接流只把线的终点换成 DPI |
+| UART | 3 拍 + 2,180 拍/字节 @25 MHz | `Uart.scala`：`resp.valid := busCycle === 3`；发送器每字节 `10 × (clockHz / lineHz + 1)` 拍 | 无延迟（`None`）：两种流建同一份 RTL | 设备内部行为还给设备；桥接流只把线的终点换成 DPI |
 | I2C（arm/scan/motion） | 写 56 bit / 读 66 bit | `I2cMaster.scala` 的帧状态机 | 无延迟（`None`）：两种流建同一份 RTL | 每 bit `clockHz / bitHz` 拍，端口在整个帧内不放行 |
 | Finisher | 1 拍 | 单寄存器 `busy`（原三拍 `busCycle` 状态机已压掉，与 CLINT 同形） | 无延迟（`None`） | 端口不建模型 |
 | 片上 RAM | 3 拍 | `RamFabricSlave.scala:116`（同一 `busCycle` 模式） | 不适用 | 板上这个窗口被 512 MiB 的 DDR3 外部窗口覆盖（`Top.scala` 的 `Window = "ram"`），所以本项代表的是 DDR3，见下 |
@@ -78,15 +78,15 @@ Status: **A1–A3 完成（2026-11-01；2026-11-05 随 UART/I2C 进入 RTL 更�
 |---|---|---|---|---|---|
 | I2C 比特率 | 400,000 | `PlatformDevices.I2cHz` | 每条线的比特率 | **[S]** I2C Fast-mode 400 kbit/s（NXP UM10204 §3.1.3）；本仓 `doc/tms320f28p650dk.pdf` §1 特性同值 | 已校准 |
 | I2C 帧位数（写 / 读） | 56 / 66 | `I2cMaster.scala` | 寄存器指针 + 4 数据字节（读再加重复起始） | **[D]** 1 + 9 + 9 + 4×9 + 1 = 56；读再加 1 + 9 = 66 | 已校准（RTL 自己算） |
-| I2C 帧拍数 @25 MHz（写 / 读） | 3,472 / 4,092 | 同上 | 一帧占线时间 | **[R]** 25 MHz / 400 kHz = 62 拍/bit；实测 `I2cMasterTest` 与 2M 运行的 `busy/frames` 一致 | 已校准 |
+| I2C 帧拍数 @25 MHz（写 / 读） | 3,472 / 4,092 | 同上 | 一帧占线时间 | **[R]** 25 MHz / 400 kHz = 62 拍/bit；实测 `I2cMasterTest` 与 2M 运行的 `busy/frames` 一致 | 已校准（50 MHz 下 7,000 / 8,250，实测 busy/frames 一致） |
 | `RamFabricSlave.bridgeDelay` | `Delay(100 MHz, 23)` | `RamFabricSlave.scala` | 核心可见的整条 DDR 通路 | **[M]** 板上实测（C1，2026-11-04）：23 拍 × 10 ns = 230 ns 典型，54 拍最坏 | 已校准 |
-| UART 发送线 | `10 bit × (clockHz / lineHz + 1)` | `Uart.scala` | 一字节 8N1 的占线时间 | **[D]** 1 start + 8 data + 1 stop = 10 bit；25 MHz / 115200 = 217，计数器重装再倒数使每 bit 实际 218 拍 → 2,180 拍/字节 | 已校准（RTL 自己算，不进模型） |
+| UART 发送线 | `10 bit × (clockHz / lineHz + 1)` | `Uart.scala` | 一字节 8N1 的占线时间 | **[D]** 1 start + 8 data + 1 stop = 10 bit；25 MHz / 115200 = 217，计数器重装再倒数使每 bit 实际 218 拍 → 2,180 拍/字节 | 已校准（RTL 自己算，不进模型；50 MHz 下 4,350 拍/字节） |
 | finisher | 无延迟（`None`） | `SifiveTestFinisher.scala` | 退出钩子 | **[R]** RTL 1 拍（单寄存器）；端口不建模型 | 已校准（逐拍一致） |
 | CLINT | 无延迟（`None`） | `Clint.scala` | 寄存器访问 | **[R]** RTL 1 拍；端口不建模型，直接是模拟器的一级应答 | 已校准（逐拍一致） |
-| `PeripheralBridge.bridgeDelay` | `Delay(25 MHz, 1)` | `PeripheralBridge.scala` | 普通内存窗口的一次访问 | **[R]** 由窗口自己的两个速率推导（`PlatformDevices.PeripheralDeviceHz/Cycles`） | 已校准（25 MHz 下 1 拍） |
-| `clockHz`（仿真） | 25 MHz | `NzeaTileParameter.scala:75` | tile 时钟 | **[P]** 基线参数 | 已明确 |
+| `PeripheralBridge.bridgeDelay` | `Delay(25 MHz, 1)` | `PeripheralBridge.scala` | 普通内存窗口的一次访问 | **[R]** 由窗口自己的两个速率推导（`PlatformDevices.PeripheralDeviceHz/Cycles`） | 已校准（25 MHz 下 1 拍，50 MHz 下 2 拍） |
+| `clockHz`（仿真） | 50 MHz | `NzeaTileParameter.scala:73` | tile 时钟 | **[P]** 基线参数；50 MHz 是 `timeHz = 10 MHz` 的整除约束 | 已明确 |
 | `clockHz`（板卡） | 100 MHz | `nzea_fpga/src/Top.scala:103` ← `BootDdr.scala:82` | tile 时钟 | **[H]** `ClockOut(100.0, 0.0)` | 已明确 |
-| `timeHz` | 1 MHz | `NzeaTileParameter.scala:76`、`Top.scala:104` | mtime 计数率 | **[O]** 与软件 10 MHz 假定冲突 | OPEN → §4 |
+| `timeHz` | 10 MHz | `PlatformDevices.TimeHz`（`DeviceKind.Clint(timeHz)` 携带） | mtime 计数率 | **[S]** RISC-V 规范不规定频率、只要求恒定；remu HAL 的 `MTIME_TICK_HZ = 10_000_000` | 已校准（§4） |
 
 **三条结论：**
 
@@ -141,27 +141,28 @@ Status: **A1–A3 完成（2026-11-01；2026-11-05 随 UART/I2C 进入 RTL 更�
 **结论**：一次核心可见的 DDR 访问 = **23 拍 @100 MHz = 230 ns**（典型）；最坏 54 拍 = 540 ns（行冲突或刷新）；
 请求间隔 24 拍（= 23 + 1），即这个端口一次只挂一个事务。旧模型 `15 ns + 100 ns = 12 拍 @100 MHz`
 **低估约一倍**，且漏掉了 near 侧仲裁、跨时钟域和整突发适配的拍数。模型据此改为
-`Delay(100 MHz, 23)`：仿真 25 MHz 下取 `⌈23 × 25/100⌉ = 6` 拍（240 ns），板卡 100 MHz 下 23 拍（230 ns）。
+`Delay(100 MHz, 23)`：仿真 25 MHz 下取 `⌈23 × 25/100⌉ = 6` 拍、50 MHz 下 `⌈23 × 50/100⌉ = 12` 拍
+（两种仿真频率下都约 240 ns），板卡 100 MHz 下 23 拍（230 ns）。
 
 
-**校准后的仿真基线（2026-11-05，2,000,000 指令，tile，25 MHz，difftest 0 失配）**
+**校准后的仿真基线（2026-11-09，2,000,000 指令，tile，50 MHz，difftest 通过）**
 
 | 量 | 值 |
 |---|---:|
-| `middle_cycle` | 3,846,833 |
-| `ipc` | 0.5199 |
-| `ibus_stall` | 1,197,057 |
-| `icache_miss` / `dcache_miss` | 25,192 / 273 |
-| `arm` frames / busy | 15 / 55,180 |
-| `scan` frames / busy | 135 / 552,420 |
-| `motion` frames / busy | 4 / 16,368 |
+| `middle_cycle` | 4,928,646 |
+| `ipc` | 0.4058 |
+| `ibus_stall` | 2,278,796 |
+| `icache_miss` / `dcache_miss` | 25,161 / 273 |
+| `arm` frames / busy | 15 / 111,250 |
+| `scan` frames / busy | 135 / 1,113,750 |
+| `motion` frames / busy | 4 / 33,000 |
 | 分支预测准确率 | 57.59% |
 
 （桥接流的 `mtime` 取主机时间，逐次运行会有几十拍的差异；上表是一个样本。）
 
-与上一版（4,004,566，带抖动）比 −157,733（−3.9%）：这是删掉抖动的差，抖动是压测源，不是物理量。与
-2026-11-04 的 3,406,474 比 +440,359（+12.9%）：I2C 线 +624,968、旧 arm 表 −18,750、抖动 −158k，净 +440k。
-I2C 的 `busy` 不变（三个窗口共 624,968），因为 RTL 帧不受模型抖动影响。
+与 25 MHz 的 3,846,833 拍（IPC 0.5199）相比 +1,081,813（+28.1%），IPC −21.9%。增量主要来自：I2C 三个窗口的
+`busy` 增到 1,258,000 拍（帧拍数翻倍）、DDR 延迟按 50 MHz 换算为 12 拍（25 MHz 时 6 拍）、UART 每字节从
+2,180 变成 4,350 拍。
 
 证据（`pulse` 可直接打开，scope `dut`；大文件已随仓库跟踪，约 85 KB 一份）：
 
@@ -226,28 +227,25 @@ nix develop --command bash -c 'target/release/pulse_cli \
 
 ## 4. `timeHz`（A4）
 
-事实：
+决定（2026-11-09）：`timeHz` 是 CLINT 自己的事实，不是 tile 的参数。
 
-- RTL 的 `timeHz = 1 MHz`（`NzeaTileParameter.scala:76`，板卡 `Top.scala:104`）。
-- 软件（remu 侧 HAL）假定 `MTIME_TICK_HZ = 10_000_000`。
-- 桥接流下 CLINT 由 DPI 交给 remu 回答（主机墙钟），**RTL 的 mtime 在仿真里是死代码**：
-  波形里 `clint` 无访问、mtime 读数随主机时间变化。所以这个不一致**在仿真中不可观测**，只有上板才暴露。
-- 约束：`clockHz % timeHz == 0`（`ClintParameter` 的 `require`）。仿真 25 MHz、板卡 100 MHz。
+- 实现：`PlatformDevices.TimeHz = 10_000_000`，两个 flow 的设备清单都显式写成 `DeviceKind.Clint(TimeHz)`，
+  与 `Uart(lineHz)` / `I2c(addr, bitHz)` 同形；`ClintParameter.timeHz` 没有默认值，编译器强制每个调用点传参。
+- 约束：`clockHz % timeHz == 0`（`ClintParameter` 的 `require`）。仿真基线因此从 25 MHz 改为 50 MHz，
+  板卡 100 MHz 不变。
+- 软件：remu 侧 HAL 的 `MTIME_TICK_HZ = 10_000_000` 与 RTL 一致。
+- 仿真可观测性：桥接流下 CLINT 由 DPI 交给 remu 回答（主机墙钟），RTL 的 mtime 计数器在 verilator 流里
+  没有消费者，被 FIRRTL 的死代码消除删掉；所以 mtime 的不一致在仿真中不可观测，只有上板暴露。但时钟从
+  25 MHz 改到 50 MHz 会改变拍数（UART/I2C 在同一物理时间内翻倍；DDR 的 `Delay(100 MHz, 23)` 从 6 拍变
+  12 拍，物理时间不变），50 MHz 的基线已在 §2 末尾重测。
 
-三个选项：
-
-| # | `timeHz` | 仿真 `clockHz` | 板卡 `clockHz` | 后果 |
-|---|---|---|---|---|
-| 1 | 10 MHz | **50 MHz** | 100 MHz | 三方一致；但改动仿真基线：16 ms 预算变 800k 拍（当前超支 1.7×，不是 3.4×），每帧变 2,500 拍，此前所有基线数字需重测 |
-| 2 | 5 MHz | 25 MHz | 100 MHz | 可整除、不动基线；HAL 仍差 2×（板卡 tick 实际约 32 ms） |
-| 3 | 1 MHz（现状） | 25 MHz | 100 MHz | 板卡 tick = 160 ms，软件的 16 ms 节拍差 10×；要改 remu HAL（不在本仓） |
-
-推荐 **1**（平台自洽），但它是一次基线变更，需要先定；选项 2 是"不动基线的最小让步"。
+被否掉的选项：5 MHz（HAL 仍差 2×）、1 MHz（板卡 tick 差 10×）。理由：平台自洽优先于不动基线；基线本来就
+是可重测的量，而 mtime 与软件不一致是上板才暴露的真 bug。
 
 ## 5. 待定
 
 1. ~~`bitsPerFrame` 的口径~~ 已定：`I2cMaster` 按 32 位寄存器访问拆字节，写 56 bit、读 66 bit（§1/§2）。
-2. `timeHz` 选 §4 的哪个选项。
+2. ~~`timeHz` 选 §4 的哪个选项~~ 已定：10 MHz，归 CLINT（§4）。
 3. C2 的入口：外设窗口在合成流中不存在，需要先决定“在板上建一条真实的外设总线”（属于 D1 的
    DMA/批量候选）。在此之前，模拟器替身的硬件对照只能停留在 DDR3 那条侧面证据上。
 
