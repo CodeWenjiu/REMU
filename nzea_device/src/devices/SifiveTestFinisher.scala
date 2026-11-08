@@ -71,12 +71,7 @@ object SifiveTestFinisher
             parameter.flow,
             bridgeDelay(parameter),
             parameter.clockHz,
-            io.bus,
-            io.resetN.asBool,
-            parameter.addrWidth,
-            parameter.dataWidth,
-            parameter.userWidth,
-            parameter.idWidth
+            io.bus
         ):
             val finished = RegInit(false.B)
             val busy = RegInit(false.B)

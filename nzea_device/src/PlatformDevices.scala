@@ -46,6 +46,11 @@ object PlatformDevices:
       */
     val I2cHz: Int = 400_000
 
+    /** The CLINT's time base: the rate software's clock is built against. The RISC-V spec fixes no rate, only that it
+      * stays constant; the platform's device tree and the simulator's HAL both state 10 MHz.
+      */
+    val TimeHz: Int = 10_000_000
+
     /** The secondary bus behind the peripheral window: its device clock and the device clocks one access takes. A 25
       * MHz bus answering in one of its clocks is four tile cycles on the 100 MHz board — a slow peripheral bus, which
       * is the point of the window. The bridge flow's delay resolves the same facts (`Delay`).
@@ -67,7 +72,11 @@ object PlatformDevices:
                     DeviceKind.Uart(LineHz)
                 ),
                 DeviceSpec("finisher", AddrRange(BigInt("00100000", 16), BigInt("00000004", 16)), DeviceKind.Finisher),
-                DeviceSpec("clint", AddrRange(BigInt("02000000", 16), BigInt("0000c000", 16)), DeviceKind.Clint),
+                DeviceSpec(
+                    "clint",
+                    AddrRange(BigInt("02000000", 16), BigInt("0000c000", 16)),
+                    DeviceKind.Clint(TimeHz)
+                ),
                 // The display group is plain memory behind the bus: no wire, one access at the secondary bus's pace.
                 // The range covers remu's `display`/`mouse`/`keyboard` bases (0x88000000/0x88001000/0x88002000).
                 DeviceSpec(
@@ -108,7 +117,7 @@ object PlatformDevices:
                     DeviceKind.Uart(LineHz)
                 ),
                 DeviceSpec("finisher", AddrRange(BigInt("00100000", 16), BigInt("00000004", 16)), DeviceKind.Finisher),
-                DeviceSpec("clint", AddrRange(BigInt("02000000", 16), BigInt("0000c000", 16)), DeviceKind.Clint)
+                DeviceSpec("clint", AddrRange(BigInt("02000000", 16), BigInt("0000c000", 16)), DeviceKind.Clint(TimeHz))
             )
 
     /** The windows with side effects, as the commit trace's spelling (`base:size`, hex): what a design on this platform

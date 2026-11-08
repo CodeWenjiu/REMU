@@ -170,13 +170,14 @@ object NzeaTile extends Generator[NzeaTileParameter, NzeaTileLayers, NzeaTileIO,
                     d.range.base.toLong,
                     d.range.size.toLong,
                     parameter.clockHz,
-                    parameter.timeHz,
                     parameter.stats.child(d.name)
                 )
             )
             device.connect(clock, resetN, xbar.io.out(map, d.name))
             // The CLINT's counter is the one state a load may not clear: same clock, the platform's reset ([[ClintIO]]).
-            if d.kind == DeviceKind.Clint then device.io.field[Reset]("timeResetN") := timeResetN
+            d.kind match
+                case DeviceKind.Clint(_) => device.io.field[Reset]("timeResetN") := timeResetN
+                case _                   => ()
             d.kind.pins(parameter.flow) match
                 case Some(_) =>
                     val field = io.field[Bundle](d.name)

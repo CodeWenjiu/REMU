@@ -36,7 +36,7 @@ object DevicesElaborateTest extends TestSuite:
     )
 
     private lazy val clint = TestFlow.lower(
-        Clint.moduleName(ClintParameter(32, 32, 4, 1, 0x02000000L, 25000000, 1000000, RtlFlow.Yosys)),
+        Clint.moduleName(ClintParameter(32, 32, 4, 1, 0x02000000L, 25000000, RtlFlow.Yosys, 1000000)),
         cfg =>
             Clint.main(
                 Array(
@@ -537,7 +537,7 @@ object DevicesElaborateTest extends TestSuite:
                 DeviceKind.Uart(115200),
                 DeviceKind.I2c(0x10, 400_000),
                 DeviceKind.Finisher,
-                DeviceKind.Clint,
+                DeviceKind.Clint(10_000_000),
                 DeviceKind.PeripheralBridge(25_000_000, 1)
             )
             for kind <- kinds do assert(upickle.default.read[DeviceKind](upickle.default.write(kind)) == kind)

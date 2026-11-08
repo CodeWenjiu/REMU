@@ -101,7 +101,6 @@ object Top extends Generator[TopParameter, TopLayers, TopIO, TopProbe]:
         config = coreConfig,
         flow = RtlFlow.Yosys,
         clockHz = (BootDdr.ClockGrid.mhz * 1000000).toInt,
-        timeHz = 1000000,
         bypass = BypassLevel.Execute,
         bpu = Some(BpuConfig(BpuStrategy.Bimodal(64, 4), None)),
         lsqDepth = 4,

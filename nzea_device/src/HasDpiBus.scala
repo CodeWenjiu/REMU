@@ -35,12 +35,7 @@ trait HasDpiBus:
         flow: RtlFlow,
         delay: Option[Delay],
         clockHz: Int,
-        bus: Referable[LiteBusRW],
-        resetN: Referable[Bool],
-        addrWidth: Int,
-        dataWidth: Int,
-        userWidth: Int,
-        idWidth: Int
+        bus: Referable[LiteBusRW]
     )(hardware: => Unit)(using
         ClockScope,
         ResetScope,
@@ -53,10 +48,10 @@ trait HasDpiBus:
         InstanceContext
     ): Unit =
         if flow.bridges then
+            val resetN = summon[ResetScope].reset.asBool
             delay match
-                case Some(cost) =>
-                    delayedAnswer(cost.at(clockHz), bus, resetN, addrWidth, dataWidth, userWidth, idWidth)
-                case None => bridgeAnswer(bus, resetN, dataWidth, userWidth, idWidth)
+                case Some(cost) => delayedAnswer(cost.at(clockHz), bus, resetN)
+                case None       => bridgeAnswer(bus, resetN)
         else hardware
 
     /** The simulator's answer with nothing in front of it: the request fires, the answer is registered, and the master
@@ -64,10 +59,7 @@ trait HasDpiBus:
       */
     def bridgeAnswer(
         bus: Referable[LiteBusRW],
-        resetN: Referable[Bool],
-        dataWidth: Int,
-        userWidth: Int,
-        idWidth: Int
+        resetN: Referable[Bool]
     )(using
         ClockScope,
         ResetScope,
@@ -79,6 +71,11 @@ trait HasDpiBus:
         sourcecode.Name.Machine,
         InstanceContext
     ): Unit =
+        val tpe = bus.getType
+        val dataWidth = tpe.dataWidth
+        val userWidth = tpe.userWidth
+        val idWidth = tpe.idWidth
+
         val respValid = RegInit(false.B)
         val respData = Reg(UInt(dataWidth))
         val respUser = Reg(UInt(userWidth))
@@ -124,11 +121,7 @@ trait HasDpiBus:
     def delayedAnswer(
         latency: Int,
         bus: Referable[LiteBusRW],
-        resetN: Referable[Bool],
-        addrWidth: Int,
-        dataWidth: Int,
-        userWidth: Int,
-        idWidth: Int
+        resetN: Referable[Bool]
     )(using
         ClockScope,
         ResetScope,
@@ -140,12 +133,13 @@ trait HasDpiBus:
         sourcecode.Name.Machine,
         InstanceContext
     ): Unit =
-        val raw = Wire(new LiteBusRW(addrWidth, dataWidth, userWidth, idWidth))
+        val tpe = bus.getType
+        val raw = Wire(new LiteBusRW(tpe.addrWidth, tpe.dataWidth, tpe.userWidth, tpe.idWidth))
         // The instance's name is the waveform's handle; without the shadow the hub names it `_GEN_2`.
         val timed =
             given sourcecode.Name.Machine = sourcecode.Name.Machine("delay")
             LiteBusDelay.instantiate(
-                LiteBusDelayParameter(addrWidth, dataWidth, userWidth, idWidth, latency)
+                LiteBusDelayParameter(tpe.addrWidth, tpe.dataWidth, tpe.userWidth, tpe.idWidth, latency)
             )
         timed.io.clock := summon[ClockScope].clock
         timed.io.resetN := resetN.asReset
@@ -164,4 +158,4 @@ trait HasDpiBus:
         timed.io.out.resp.bits :<= raw.resp.bits
         raw.resp.ready := timed.io.out.resp.ready
 
-        bridgeAnswer(raw, resetN, dataWidth, userWidth, idWidth)
+        bridgeAnswer(raw, resetN)

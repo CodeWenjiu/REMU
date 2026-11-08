@@ -36,7 +36,6 @@ case class DeviceContext(
     base: Long,
     size: Long,
     clockHz: Int,
-    timeHz: Int,
     stats: StatScope
 )
 
@@ -49,7 +48,9 @@ enum DeviceKind:
     case Ram(ports: SyncRamPorts)
     case Uart(lineHz: Int)
     case Finisher
-    case Clint
+
+    /** The counter's own time base: the rate `mtime` advances at, whatever clock the device is fed. */
+    case Clint(timeHz: Int)
 
     /** One window on an I2C wire: the 7-bit address every frame carries and the wire's bit rate. */
     case I2c(slaveAddr: Int, bitHz: Int)
@@ -71,7 +72,7 @@ enum DeviceKind:
         case Ram(_)                 => if flow.bridges then None else Some(new RamPins)
         case Uart(_)                => if flow.bridges then None else Some(new UartPins)
         case Finisher               => if flow.bridges then None else Some(new FinisherPins)
-        case Clint                  => if flow.bridges then None else Some(new ClintPins)
+        case Clint(_)               => if flow.bridges then None else Some(new ClintPins)
         case I2c(_, _)              => if flow.bridges then None else Some(new I2cPins)
         case PeripheralBridge(_, _) => None
 
@@ -130,7 +131,7 @@ enum DeviceKind:
                     flow
                 )
             )
-        case Clint =>
+        case Clint(timeHz) =>
             // Fully qualified for the same reason as `Uart`.
             nzea_device.devices.Clint.instantiate(
                 ClintParameter(
@@ -140,8 +141,8 @@ enum DeviceKind:
                     ctx.idWidth,
                     ctx.base,
                     ctx.clockHz,
-                    ctx.timeHz,
-                    flow
+                    flow,
+                    timeHz
                 )
             )
         case I2c(slaveAddr, bitHz) =>
@@ -210,14 +211,14 @@ object DeviceKind:
                     case DeviceKind.Ram(ports)            => s"Ram:${ports.name}"
                     case DeviceKind.Uart(lineHz)          => s"Uart:$lineHz"
                     case DeviceKind.Finisher              => "Finisher"
-                    case DeviceKind.Clint                 => "Clint"
+                    case DeviceKind.Clint(timeHz)         => s"Clint:$timeHz"
                     case DeviceKind.I2c(slaveAddr, bitHz) => s"I2c:$slaveAddr:$bitHz"
                     case DeviceKind.PeripheralBridge(deviceHz, deviceCycles) =>
                         s"PeripheralBridge:$deviceHz:$deviceCycles"
                 },
                 {
-                    case "Finisher" => DeviceKind.Finisher
-                    case "Clint"    => DeviceKind.Clint
+                    case "Finisher"                  => DeviceKind.Finisher
+                    case s if s.startsWith("Clint:") => DeviceKind.Clint(s.stripPrefix("Clint:").toInt)
                     case s if s.startsWith("I2c:") =>
                         s.stripPrefix("I2c:").split(":") match
                             case Array(addr, hz) => DeviceKind.I2c(addr.toInt, hz.toInt)

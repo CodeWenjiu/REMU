@@ -73,12 +73,7 @@ object PeripheralBridge
             parameter.flow,
             bridgeDelay(parameter),
             parameter.clockHz,
-            io.bus,
-            io.resetN.asBool,
-            parameter.addrWidth,
-            parameter.dataWidth,
-            parameter.userWidth,
-            parameter.idWidth
+            io.bus
         ):
             // The window with real hardware behind it: the secondary bus paces an access by its own divided clock, so a
             // master sees the wire's time in the synthesis flow too — the same arithmetic the bridge flow's delay

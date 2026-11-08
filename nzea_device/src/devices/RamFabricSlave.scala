@@ -98,12 +98,7 @@ object RamFabricSlave
             parameter.flow,
             bridgeDelay(parameter),
             parameter.clockHz,
-            io.bus,
-            io.resetN.asBool,
-            parameter.addrWidth,
-            parameter.dataWidth,
-            parameter.userWidth,
-            parameter.idWidth
+            io.bus
         ):
             // The window is byte-addressed: the word index drops the word's byte offset from the byte index.
             val wordBytes = parameter.dataWidth / 8

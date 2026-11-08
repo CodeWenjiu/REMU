@@ -36,8 +36,8 @@ case class ClintParameter(
     idWidth: Int,
     base: Long,
     clockHz: Int,
-    timeHz: Int,
-    flow: RtlFlow
+    flow: RtlFlow,
+    timeHz: Int
 ) extends Parameter:
     require(addrWidth >= 1, s"addrWidth must be >= 1, got $addrWidth")
     require(dataWidth >= 32, s"dataWidth must be at least 32, got $dataWidth")
@@ -106,12 +106,7 @@ object Clint
             parameter.flow,
             bridgeDelay(parameter),
             parameter.clockHz,
-            io.bus,
-            io.resetN.asBool,
-            parameter.addrWidth,
-            parameter.dataWidth,
-            parameter.userWidth,
-            parameter.idWidth
+            io.bus
         ):
             val dw = parameter.dataWidth
             val busy = RegInit(false.B)
