@@ -1,66 +1,194 @@
 [
   {
     "schema": "nzea-bench/1",
-    "object": {
-      "name": "nzea-bench-tile",
-      "kind": "tile",
-      "source": "nzea@aceecce1+uncommitted,remu@204530e+uncommitted"
-    },
+    "object": { "name": "nzea-bench-tile", "kind": "tile", "source": "nzea@b62077b2,remu@996755d" },
     "mode": "host-observed",
     "difftest": "full",
     "workload": {
       "name": "robot_arm",
-      "elf_sha256": "16041c55d99ce95663f705b6799c5275621feca795df0cf0785f97e1feb89777",
+      "args": "",
+      "elf_sha256": "9b9c7fea29430b55fea71e06051780badb78a779d184181735c67aa42c39f3ef",
       "isa": "riscv32i",
       "build": "cargo release, riscv32i-unknown-none-elf, no libc"
     },
-    "platform": {
-      "clock_hz": 50000000,
-      "memory_latency_ns": 230,
-      "memory_bandwidth_bytes_per_ns": null,
-      "model": "c1-ddr-typical"
-    },
+    "platform": { "clock_hz": 50000000, "memory_latency_ns": 230, "memory_bandwidth_bytes_per_ns": null, "model": "c1-ddr-typical" },
     "measurement": {
       "steps": 3,
       "warmup_steps": 1,
-      "cycles_per_step": { "mean": 1812974, "median": null, "p99": null, "max": 1814650, "min": 1811772 },
+      "cycles_per_step": { "mean": 1801755, "median": null, "p99": null, "max": 1802124, "min": 1801540 },
       "jitter": null,
-      "deadline": { "rate_hz": 62.5, "miss_rate": 1.0, "overrun": 2.27 }
+      "deadline": { "rate_hz": 62.5, "miss_rate": 1.0, "overrun": 2.25 }
     },
     "attribution": { "fetch_wait": null, "data_wait": null, "compute": null },
     "bus": { "bytes_per_step": null, "transactions_per_step": null, "avg_wait_cycles": null },
-    "notes": "Validation run: four START/STOP pairs recorded, the device drops the first as warmup. The aggregate comes from the RTL BenchTimer device and is read through the stat schema. Three measured steps are below the contract's 16-step publication threshold."
+    "notes": "Deterministic run: the workload's time base is the step index at the nominal 16 ms period, so two runs produce identical timer aggregates."
   },
   {
     "schema": "nzea-bench/1",
-    "object": {
-      "name": "nzea-bench-core",
-      "kind": "core",
-      "source": "nzea@aceecce1+uncommitted,remu@204530e+uncommitted"
-    },
+    "object": { "name": "nzea-bench-core", "kind": "core", "source": "nzea@b62077b2,remu@996755d" },
     "mode": "host-observed",
     "difftest": "full",
     "workload": {
       "name": "robot_arm",
-      "elf_sha256": "16041c55d99ce95663f705b6799c5275621feca795df0cf0785f97e1feb89777",
+      "args": "",
+      "elf_sha256": "9b9c7fea29430b55fea71e06051780badb78a779d184181735c67aa42c39f3ef",
       "isa": "riscv32i",
       "build": "cargo release, riscv32i-unknown-none-elf, no libc"
     },
-    "platform": {
-      "clock_hz": 50000000,
-      "memory_latency_ns": 230,
-      "memory_bandwidth_bytes_per_ns": null,
-      "model": "c1-ddr-typical"
-    },
+    "platform": { "clock_hz": 50000000, "memory_latency_ns": 230, "memory_bandwidth_bytes_per_ns": null, "model": "c1-ddr-typical" },
     "measurement": {
       "steps": 3,
       "warmup_steps": 1,
-      "cycles_per_step": { "mean": 1441645, "median": null, "p99": null, "max": 1441940, "min": 1441345 },
+      "cycles_per_step": { "mean": 1437646, "median": null, "p99": null, "max": 1437681, "min": 1437627 },
       "jitter": null,
       "deadline": { "rate_hz": 62.5, "miss_rate": 1.0, "overrun": 1.80 }
     },
     "attribution": { "fetch_wait": null, "data_wait": null, "compute": null },
     "bus": { "bytes_per_step": null, "transactions_per_step": null, "avg_wait_cycles": null },
-    "notes": "Validation run with the same ELF as the tile object. The core object carries the calibrated memory path and the BenchTimer device, but no fabric and no workload devices; it is an upper bound for this workload. Three measured steps are below the contract's 16-step publication threshold."
+    "notes": "Same ELF as the tile object. The core object has the calibrated memory path and the step timer, but no sensor devices."
+  },
+  {
+    "schema": "nzea-bench/1",
+    "object": { "name": "nzea-bench-tile", "kind": "tile", "source": "nzea@b62077b2,remu@996755d" },
+    "mode": "host-observed",
+    "difftest": "full",
+    "workload": {
+      "name": "bench",
+      "args": "compute",
+      "elf_sha256": "db2d99202d7a0d9525779b7b6bfd6440924921691ff5d821750b7d3e72d8a602",
+      "isa": "riscv32i",
+      "build": "cargo release, riscv32i-unknown-none-elf, no libc"
+    },
+    "platform": { "clock_hz": 50000000, "memory_latency_ns": 230, "memory_bandwidth_bytes_per_ns": null, "model": "c1-ddr-typical" },
+    "measurement": {
+      "steps": 19,
+      "warmup_steps": 1,
+      "cycles_per_step": { "mean": 188447, "median": null, "p99": null, "max": 188448, "min": 188447 },
+      "jitter": null,
+      "deadline": null
+    },
+    "attribution": { "fetch_wait": null, "data_wait": null, "compute": null },
+    "bus": { "bytes_per_step": null, "transactions_per_step": null, "avg_wait_cycles": null },
+    "notes": "ALU-bound microbenchmark: 8192 LCG/xorshift rounds per step."
+  },
+  {
+    "schema": "nzea-bench/1",
+    "object": { "name": "nzea-bench-core", "kind": "core", "source": "nzea@b62077b2,remu@996755d" },
+    "mode": "host-observed",
+    "difftest": "full",
+    "workload": {
+      "name": "bench",
+      "args": "compute",
+      "elf_sha256": "db2d99202d7a0d9525779b7b6bfd6440924921691ff5d821750b7d3e72d8a602",
+      "isa": "riscv32i",
+      "build": "cargo release, riscv32i-unknown-none-elf, no libc"
+    },
+    "platform": { "clock_hz": 50000000, "memory_latency_ns": 230, "memory_bandwidth_bytes_per_ns": null, "model": "c1-ddr-typical" },
+    "measurement": {
+      "steps": 19,
+      "warmup_steps": 1,
+      "cycles_per_step": { "mean": 188477, "median": null, "p99": null, "max": 188477, "min": 188477 },
+      "jitter": null,
+      "deadline": null
+    },
+    "attribution": { "fetch_wait": null, "data_wait": null, "compute": null },
+    "bus": { "bytes_per_step": null, "transactions_per_step": null, "avg_wait_cycles": null },
+    "notes": "The same compute step on the core object: within 0.02% of the tile, as an ALU-bound workload should be."
+  },
+  {
+    "schema": "nzea-bench/1",
+    "object": { "name": "nzea-bench-tile", "kind": "tile", "source": "nzea@b62077b2,remu@996755d" },
+    "mode": "host-observed",
+    "difftest": "full",
+    "workload": {
+      "name": "bench",
+      "args": "stream",
+      "elf_sha256": "db2d99202d7a0d9525779b7b6bfd6440924921691ff5d821750b7d3e72d8a602",
+      "isa": "riscv32i",
+      "build": "cargo release, riscv32i-unknown-none-elf, no libc"
+    },
+    "platform": { "clock_hz": 50000000, "memory_latency_ns": 230, "memory_bandwidth_bytes_per_ns": null, "model": "c1-ddr-typical" },
+    "measurement": {
+      "steps": 160,
+      "warmup_steps": 1,
+      "cycles_per_step": { "mean": 68609, "median": null, "p99": null, "max": 68609, "min": 68609 },
+      "jitter": null,
+      "deadline": null
+    },
+    "attribution": { "fetch_wait": null, "data_wait": null, "compute": null },
+    "bus": { "bytes_per_step": null, "transactions_per_step": null, "avg_wait_cycles": null },
+    "notes": "Memory-bound microbenchmark: a volatile sweep of 4096 words (16 KiB) per step."
+  },
+  {
+    "schema": "nzea-bench/1",
+    "object": { "name": "nzea-bench-core", "kind": "core", "source": "nzea@b62077b2,remu@996755d" },
+    "mode": "host-observed",
+    "difftest": "full",
+    "workload": {
+      "name": "bench",
+      "args": "stream",
+      "elf_sha256": "db2d99202d7a0d9525779b7b6bfd6440924921691ff5d821750b7d3e72d8a602",
+      "isa": "riscv32i",
+      "build": "cargo release, riscv32i-unknown-none-elf, no libc"
+    },
+    "platform": { "clock_hz": 50000000, "memory_latency_ns": 230, "memory_bandwidth_bytes_per_ns": null, "model": "c1-ddr-typical" },
+    "measurement": {
+      "steps": 160,
+      "warmup_steps": 1,
+      "cycles_per_step": { "mean": 81966, "median": null, "p99": null, "max": 81966, "min": 81966 },
+      "jitter": null,
+      "deadline": null
+    },
+    "attribution": { "fetch_wait": null, "data_wait": null, "compute": null },
+    "bus": { "bytes_per_step": null, "transactions_per_step": null, "avg_wait_cycles": null },
+    "notes": "The same stream on the core object: 19.5% slower than the tile, whose fabric pipelines the misses."
+  },
+  {
+    "schema": "nzea-bench/1",
+    "object": { "name": "nzea-bench-tile", "kind": "tile", "source": "nzea@b62077b2,remu@996755d" },
+    "mode": "host-observed",
+    "difftest": "full",
+    "workload": {
+      "name": "bench",
+      "args": "null",
+      "elf_sha256": "db2d99202d7a0d9525779b7b6bfd6440924921691ff5d821750b7d3e72d8a602",
+      "isa": "riscv32i",
+      "build": "cargo release, riscv32i-unknown-none-elf, no libc"
+    },
+    "platform": { "clock_hz": 50000000, "memory_latency_ns": 230, "memory_bandwidth_bytes_per_ns": null, "model": "c1-ddr-typical" },
+    "measurement": {
+      "steps": 59707,
+      "warmup_steps": 1,
+      "cycles_per_step": { "mean": 2, "median": null, "p99": null, "max": 2, "min": 2 },
+      "jitter": null,
+      "deadline": null
+    },
+    "attribution": { "fetch_wait": null, "data_wait": null, "compute": null },
+    "bus": { "bytes_per_step": null, "transactions_per_step": null, "avg_wait_cycles": null },
+    "notes": "Fixed-overhead floor: one add between the two timer stores."
+  },
+  {
+    "schema": "nzea-bench/1",
+    "object": { "name": "nzea-bench-core", "kind": "core", "source": "nzea@b62077b2,remu@996755d" },
+    "mode": "host-observed",
+    "difftest": "full",
+    "workload": {
+      "name": "bench",
+      "args": "null",
+      "elf_sha256": "db2d99202d7a0d9525779b7b6bfd6440924921691ff5d821750b7d3e72d8a602",
+      "isa": "riscv32i",
+      "build": "cargo release, riscv32i-unknown-none-elf, no libc"
+    },
+    "platform": { "clock_hz": 50000000, "memory_latency_ns": 230, "memory_bandwidth_bytes_per_ns": null, "model": "c1-ddr-typical" },
+    "measurement": {
+      "steps": 59709,
+      "warmup_steps": 1,
+      "cycles_per_step": { "mean": 1, "median": null, "p99": null, "max": 1, "min": 1 },
+      "jitter": null,
+      "deadline": null
+    },
+    "attribution": { "fetch_wait": null, "data_wait": null, "compute": null },
+    "bus": { "bytes_per_step": null, "transactions_per_step": null, "avg_wait_cycles": null },
+    "notes": "The floor on the core object: one cycle between the two stores."
   }
 ]
