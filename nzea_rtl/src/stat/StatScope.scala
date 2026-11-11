@@ -77,10 +77,43 @@ final case class StatScope(path: Seq[String]):
       */
     def name: String = if path.isEmpty then "root" else path.mkString(".")
 
+    /** Declare a counter whose box is reset by the active-low signal the scope's caller holds. A top whose boundary
+      * reset is active-high has no `ResetScope` to hand down, so it states the inverted signal here instead.
+      */
+    def stat(local: String, region: StatRegion, doc: String, resetN: Referable[Bool])(using
+        ClockScope,
+        Arena,
+        Context,
+        Block,
+        sourcecode.File,
+        sourcecode.Line,
+        sourcecode.Name.Machine,
+        InstanceContext
+    ): StatHandle =
+        statWithReset(local, region, doc, resetN, StatBox.Width)
+
     /** Declare a counter, instantiate its box where the caller stands, and hand back the handle that drives it. */
     def stat(local: String, region: StatRegion, doc: String, width: Int = StatBox.Width)(using
         ClockScope,
         ResetScope,
+        Arena,
+        Context,
+        Block,
+        sourcecode.File,
+        sourcecode.Line,
+        sourcecode.Name.Machine,
+        InstanceContext
+    ): StatHandle =
+        statWithReset(local, region, doc, summon[ResetScope].reset.asBool, width)
+
+    private def statWithReset(
+        local: String,
+        region: StatRegion,
+        doc: String,
+        resetN: Referable[Bool],
+        width: Int
+    )(using
+        ClockScope,
         Arena,
         Context,
         Block,
@@ -94,7 +127,7 @@ final case class StatScope(path: Seq[String]):
         val counter = StatCounter(name, width, path.last, region, doc)
         val box = StatBoxModule.instantiate(StatBoxParameter(counter.name, counter.width))
         box.io.clock := summon[ClockScope].clock
-        box.io.resetN := summon[ResetScope].reset.asBool
+        box.io.resetN := resetN
         StatRegistry.declare(counter)
         new StatHandle(counter, box)
 

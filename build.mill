@@ -221,6 +221,26 @@ object nzea_tile extends ZaoziModule {
 
 }
 
+/** Benchmark tops: the design under test is one object behind a uniform boundary. The bench top owns the measurement
+  * plane — the cycle counter today, step markers next — so the tile and a foreign core compare under the same harness.
+  */
+object nzea_bench extends ZaoziModule {
+    override def moduleDeps = super.moduleDeps ++ Seq(nzea_rtl, nzea_tile, nzea_top)
+
+    object test extends ScalaTests with TestModule.Utest {
+        def mvnDeps = utestDeps
+
+        // Reuse nzea_rtl's elaborate -> firtool helper, and load libMLIR/libCIRCT through the FFM API.
+        override def moduleDeps = super.moduleDeps ++ Seq(nzea_rtl.test)
+
+        override def forkArgs = Task {
+            super.forkArgs() ++ zaoziJvmFlags
+        }
+
+    }
+
+}
+
 /** The FPGA layer: board tops — the board's own pins, clocking and IP — plus the Vivado flow's inputs (the project
   * generator and the scripts). A board top is a level like any other: it owns its parameter and its pins, and the
   * layers below it are instantiated inside it. The layer's RTL is shaped for synthesis (ports, no bridges), so it
@@ -245,5 +265,5 @@ object nzea_fpga extends ZaoziModule {
 
 /** Command line: the one place that turns flags into an elaboration (which module, which platform, where it goes). */
 object nzea_cli extends ZaoziModule {
-    override def moduleDeps = super.moduleDeps ++ Seq(nzea_tile, nzea_top, nzea_core, nzea_rtl, nzea_fpga)
+    override def moduleDeps = super.moduleDeps ++ Seq(nzea_bench, nzea_tile, nzea_top, nzea_core, nzea_rtl, nzea_fpga)
 }

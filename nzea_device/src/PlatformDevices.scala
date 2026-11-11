@@ -2,7 +2,7 @@ package nzea_device
 
 import mainargs.TokensReader
 import nzea_rtl.RtlFlow
-import nzea_rtl.bus.{AddrRange, SlaveKind}
+import nzea_rtl.bus.{AddrRange, Delay, SlaveKind}
 import nzea_rtl.bus.given
 import nzea_rtl.stdlib.SyncRamPorts
 
@@ -51,6 +51,26 @@ object PlatformDevices:
       */
     val TimeHz: Int = 10_000_000
 
+    /** The board's DDR path, measured at the core's port (C1, 2026-11-04): 23 cycles of the near clock's 100 MHz (230
+      * ns) typical, 54 (540 ns) at worst (row conflict or refresh). The path is the whole one a master sees: the
+      * near-side arbitration, the crossing, the whole-burst adapter, the DDR3 controller and the DRAM. The RAM window
+      * and a benchmark object's bridge state it here, so one number serves both.
+      *
+      * Evidence: `goal/measurements/c1-ddr-latency-*.vcd`, read through the `ddrLatLast`/`ddrLatMax`/`ddrGapLast`
+      * probes defined in `nzea_fpga/src/logic/DdrMemory.scala`; the arithmetic is in `goal/latency-calibration.md` §2.
+      */
+    val MemoryHz: Int = 100_000_000
+    val MemoryCycles: Int = 23
+
+    /** The benchmark step timer's window: a real device in both flows ([[nzea_device.devices.BenchTimer]]), so the same
+      * workload and the same measurement work on the board as in the bridge flow.
+      */
+    val BenchTimerBase: BigInt = BigInt("00200000", 16)
+    val BenchTimerSize: BigInt = BigInt("00000020", 16)
+
+    /** The memory path's latency in the bus's own cycles, rounded up once ([[Delay.at]]). */
+    def memoryLatency(clockHz: Int): Int = Delay(MemoryHz, MemoryCycles).at(clockHz)
+
     /** The secondary bus behind the peripheral window: its device clock and the device clocks one access takes. A 25
       * MHz bus answering in one of its clocks is four tile cycles on the 100 MHz board — a slow peripheral bus, which
       * is the point of the window. The bridge flow's delay resolves the same facts (`Delay`).
@@ -72,6 +92,11 @@ object PlatformDevices:
                     DeviceKind.Uart(LineHz)
                 ),
                 DeviceSpec("finisher", AddrRange(BigInt("00100000", 16), BigInt("00000004", 16)), DeviceKind.Finisher),
+                DeviceSpec(
+                    "bench_timer",
+                    AddrRange(BenchTimerBase, BenchTimerSize),
+                    DeviceKind.BenchTimer
+                ),
                 DeviceSpec(
                     "clint",
                     AddrRange(BigInt("02000000", 16), BigInt("0000c000", 16)),
@@ -117,6 +142,11 @@ object PlatformDevices:
                     DeviceKind.Uart(LineHz)
                 ),
                 DeviceSpec("finisher", AddrRange(BigInt("00100000", 16), BigInt("00000004", 16)), DeviceKind.Finisher),
+                DeviceSpec(
+                    "bench_timer",
+                    AddrRange(BenchTimerBase, BenchTimerSize),
+                    DeviceKind.BenchTimer
+                ),
                 DeviceSpec("clint", AddrRange(BigInt("02000000", 16), BigInt("0000c000", 16)), DeviceKind.Clint(TimeHz))
             )
 

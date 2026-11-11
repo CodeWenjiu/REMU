@@ -303,7 +303,7 @@ object DevicesElaborateTest extends TestSuite:
     )
 
     private lazy val busDpi = TestFlow.lower(
-        BusDpiDevice.moduleName(BusDpiDeviceParameter(32, 32, 4, 1)),
+        BusDpiDevice.moduleName(BusDpiDeviceParameter(32, 32, 4, 1, 1)),
         cfg =>
             BusDpiDevice.main(
                 Array(
@@ -316,6 +316,8 @@ object DevicesElaborateTest extends TestSuite:
                     "--userWidth",
                     "4",
                     "--idWidth",
+                    "1",
+                    "--latency",
                     "1"
                 )
             ),
@@ -323,7 +325,7 @@ object DevicesElaborateTest extends TestSuite:
     )
 
     private lazy val ibusDpi = TestFlow.lower(
-        IbusDpiDevice.moduleName(IbusDpiDeviceParameter(32, 32, 4, 1)),
+        IbusDpiDevice.moduleName(IbusDpiDeviceParameter(32, 32, 4, 1, 12)),
         cfg =>
             IbusDpiDevice.main(
                 Array(
@@ -336,7 +338,9 @@ object DevicesElaborateTest extends TestSuite:
                     "--userWidth",
                     "4",
                     "--idWidth",
-                    "1"
+                    "1",
+                    "--latency",
+                    "12"
                 )
             ),
         cfg => IbusDpiDevice.main(Array("design", cfg.toString))
@@ -538,7 +542,8 @@ object DevicesElaborateTest extends TestSuite:
                 DeviceKind.I2c(0x10, 400_000),
                 DeviceKind.Finisher,
                 DeviceKind.Clint(10_000_000),
-                DeviceKind.PeripheralBridge(25_000_000, 1)
+                DeviceKind.PeripheralBridge(25_000_000, 1),
+                DeviceKind.BenchTimer
             )
             for kind <- kinds do assert(upickle.default.read[DeviceKind](upickle.default.write(kind)) == kind)
             assert(

@@ -73,6 +73,7 @@ object NzeaTileElaborateTest extends TestSuite:
                 "RamFabricSlave",
                 "Uart",
                 "SifiveTestFinisher",
+                "BenchTimer",
                 "Clint",
                 "PeripheralBridge",
                 "Debugger"
@@ -100,7 +101,17 @@ object NzeaTileElaborateTest extends TestSuite:
         test("the device list is the fabric's slave inventory"):
             assert(
                 NzeaTileParameter.default.built
-                    .map(_.name) == Seq("ram", "uart16550", "finisher", "clint", "display", "arm", "scan", "motion")
+                    .map(_.name) == Seq(
+                    "ram",
+                    "uart16550",
+                    "finisher",
+                    "bench_timer",
+                    "clint",
+                    "display",
+                    "arm",
+                    "scan",
+                    "motion"
+                )
             )
             assert(
                 NzeaTile
@@ -109,6 +120,7 @@ object NzeaTileElaborateTest extends TestSuite:
                     .map(_.base) == Seq(
                     BigInt("10000000", 16),
                     BigInt("00100000", 16),
+                    BigInt("00200000", 16),
                     BigInt("02000000", 16),
                     BigInt("88000000", 16),
                     BigInt("8a000000", 16),
@@ -150,6 +162,7 @@ object NzeaTileElaborateTest extends TestSuite:
                     "ram",
                     "uart16550",
                     "finisher",
+                    "bench_timer",
                     "clint",
                     "display",
                     "arm",

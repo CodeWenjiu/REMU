@@ -1,0 +1,66 @@
+[
+  {
+    "schema": "nzea-bench/1",
+    "object": {
+      "name": "nzea-bench-tile",
+      "kind": "tile",
+      "source": "nzea@aceecce1+uncommitted,remu@204530e+uncommitted"
+    },
+    "mode": "host-observed",
+    "difftest": "full",
+    "workload": {
+      "name": "robot_arm",
+      "elf_sha256": "16041c55d99ce95663f705b6799c5275621feca795df0cf0785f97e1feb89777",
+      "isa": "riscv32i",
+      "build": "cargo release, riscv32i-unknown-none-elf, no libc"
+    },
+    "platform": {
+      "clock_hz": 50000000,
+      "memory_latency_ns": 230,
+      "memory_bandwidth_bytes_per_ns": null,
+      "model": "c1-ddr-typical"
+    },
+    "measurement": {
+      "steps": 3,
+      "warmup_steps": 1,
+      "cycles_per_step": { "mean": 1812974, "median": null, "p99": null, "max": 1814650, "min": 1811772 },
+      "jitter": null,
+      "deadline": { "rate_hz": 62.5, "miss_rate": 1.0, "overrun": 2.27 }
+    },
+    "attribution": { "fetch_wait": null, "data_wait": null, "compute": null },
+    "bus": { "bytes_per_step": null, "transactions_per_step": null, "avg_wait_cycles": null },
+    "notes": "Validation run: four START/STOP pairs recorded, the device drops the first as warmup. The aggregate comes from the RTL BenchTimer device and is read through the stat schema. Three measured steps are below the contract's 16-step publication threshold."
+  },
+  {
+    "schema": "nzea-bench/1",
+    "object": {
+      "name": "nzea-bench-core",
+      "kind": "core",
+      "source": "nzea@aceecce1+uncommitted,remu@204530e+uncommitted"
+    },
+    "mode": "host-observed",
+    "difftest": "full",
+    "workload": {
+      "name": "robot_arm",
+      "elf_sha256": "16041c55d99ce95663f705b6799c5275621feca795df0cf0785f97e1feb89777",
+      "isa": "riscv32i",
+      "build": "cargo release, riscv32i-unknown-none-elf, no libc"
+    },
+    "platform": {
+      "clock_hz": 50000000,
+      "memory_latency_ns": 230,
+      "memory_bandwidth_bytes_per_ns": null,
+      "model": "c1-ddr-typical"
+    },
+    "measurement": {
+      "steps": 3,
+      "warmup_steps": 1,
+      "cycles_per_step": { "mean": 1441645, "median": null, "p99": null, "max": 1441940, "min": 1441345 },
+      "jitter": null,
+      "deadline": { "rate_hz": 62.5, "miss_rate": 1.0, "overrun": 1.80 }
+    },
+    "attribution": { "fetch_wait": null, "data_wait": null, "compute": null },
+    "bus": { "bytes_per_step": null, "transactions_per_step": null, "avg_wait_cycles": null },
+    "notes": "Validation run with the same ELF as the tile object. The core object carries the calibrated memory path and the BenchTimer device, but no fabric and no workload devices; it is an upper bound for this workload. Three measured steps are below the contract's 16-step publication threshold."
+  }
+]

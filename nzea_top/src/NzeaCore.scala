@@ -13,7 +13,10 @@ import nzea_core.back.mem.{DbusUser, MemPath}
 import nzea_core.front.ifu.{IbusUser, Ifu}
 import nzea_core.isa.{CsrType, Gpr}
 import nzea_device.PlatformDevices
+import nzea_device.PlatformDevices
 import nzea_device.devices.{
+    BenchTimer,
+    BenchTimerParameter,
     BusDpiDevice,
     BusDpiDeviceParameter,
     Debugger,
@@ -84,10 +87,16 @@ object NzeaCore extends Generator[NzeaCoreParameter, NzeaCoreLayers, NzeaCoreIO,
 
         if parameter.flow.bridges then
             val ibus = IbusDpiDevice.instantiate(
-                IbusDpiDeviceParameter(c.width, c.width, IbusUser.userWidth(c.width), Ifu.busIdWidth)
+                IbusDpiDeviceParameter(
+                    c.width,
+                    c.width,
+                    IbusUser.userWidth(c.width),
+                    Ifu.busIdWidth,
+                    parameter.memoryLatency
+                )
             )
             val dbus = BusDpiDevice.instantiate(
-                BusDpiDeviceParameter(c.width, c.width, DbusUser.userWidth, MemPath.busIdWidth)
+                BusDpiDeviceParameter(c.width, c.width, DbusUser.userWidth, MemPath.busIdWidth, parameter.memoryLatency)
             )
             val debugger =
                 Debugger.instantiate(DebuggerParameter(c.width, Gpr.indexWidth, CsrType.addrWidth, parameter.flow))
@@ -99,9 +108,44 @@ object NzeaCore extends Generator[NzeaCoreParameter, NzeaCoreLayers, NzeaCoreIO,
             debugger.io.clock := io.clock
             debugger.io.resetN := resetN
 
+            // The step timer is the one device this top carries itself: everything else is the simulator's, but the
+            // harness's aggregates have to be real counters in both flows.
+            val timer = BenchTimer.instantiate(
+                BenchTimerParameter(
+                    c.width,
+                    c.width,
+                    DbusUser.userWidth,
+                    MemPath.busIdWidth,
+                    PlatformDevices.BenchTimerBase.toLong,
+                    PlatformDevices.BenchTimerSize.toLong,
+                    parameter.stats.child("bench_timer")
+                )
+            )
+            timer.io.clock := io.clock
+            timer.io.resetN := resetN
+
+            val timerLocal = subWrap(core.io.dbus.req.bits.addr, PlatformDevices.BenchTimerBase.U(c.width), c.width)
+            val timerSelect = timerLocal < PlatformDevices.BenchTimerSize.U(c.width)
+            val pendingTimer = Reg(Bool())
+            when(!resetN.asBool) { pendingTimer := false.B }
+            val reqFire = core.io.dbus.req.valid & core.io.dbus.req.ready
+
+            core.io.dbus.req.ready := timerSelect ? (timer.io.bus.req.ready, dbus.io.bus.req.ready)
+            timer.io.bus.req.valid := core.io.dbus.req.valid & timerSelect
+            timer.io.bus.req.bits :<= core.io.dbus.req.bits
+            dbus.io.bus.req.valid := core.io.dbus.req.valid & !timerSelect
+            dbus.io.bus.req.bits :<= core.io.dbus.req.bits
+            timer.io.bus.resp.ready := core.io.dbus.resp.ready
+            dbus.io.bus.resp.ready := core.io.dbus.resp.ready
+            core.io.dbus.resp.valid := pendingTimer ? (timer.io.bus.resp.valid, dbus.io.bus.resp.valid)
+            core.io.dbus.resp.bits.data := pendingTimer ? (timer.io.bus.resp.bits.data, dbus.io.bus.resp.bits.data)
+            core.io.dbus.resp.bits.user := pendingTimer ? (timer.io.bus.resp.bits.user, dbus.io.bus.resp.bits.user)
+            core.io.dbus.resp.bits.id := pendingTimer ? (timer.io.bus.resp.bits.id, dbus.io.bus.resp.bits.id)
+
+            when(reqFire) { pendingTimer := timerSelect }
+            when(core.io.dbus.resp.valid & core.io.dbus.resp.ready) { pendingTimer := false.B }
+
             ibus.io.bus :<>= core.io.ibus
-            dbus.io.bus :<>= core.io.dbus
-            // The debugger's trace is the shared commit-trace sideband, so the two connect as one bundle.
             debugger.io.trace :<>= core.io.commit_msg
         else
             io.ibus.get :<>= core.io.ibus

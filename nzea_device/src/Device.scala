@@ -7,6 +7,8 @@ import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_device.devices.{
+    BenchTimer,
+    BenchTimerParameter,
     ClintParameter,
     ClintPins,
     FinisherPins,
@@ -60,6 +62,9 @@ enum DeviceKind:
       */
     case PeripheralBridge(deviceHz: Int, deviceCycles: Int)
 
+    /** A step timer: a normal bus device whose aggregates are the harness's step statistics. */
+    case BenchTimer
+
     def slaveKind: SlaveKind = this match
         case Ram(_) => SlaveKind.Memory
         case _      => SlaveKind.Mmio
@@ -75,6 +80,7 @@ enum DeviceKind:
         case Clint(_)               => if flow.bridges then None else Some(new ClintPins)
         case I2c(_, _)              => if flow.bridges then None else Some(new I2cPins)
         case PeripheralBridge(_, _) => None
+        case BenchTimer             => None
 
     /** Whether the boundary is the level's input (a clock the level supplies) or its output (a flag the device shows).
       * Inputs flow down — `level :>= device.boundary` — outputs flow up.
@@ -176,6 +182,19 @@ enum DeviceKind:
                     flow
                 )
             )
+        case BenchTimer =>
+            // Fully qualified: inside the enum, `BenchTimer` is the case.
+            nzea_device.devices.BenchTimer.instantiate(
+                BenchTimerParameter(
+                    ctx.addrWidth,
+                    ctx.dataWidth,
+                    ctx.userWidth,
+                    ctx.idWidth,
+                    ctx.base,
+                    ctx.size,
+                    ctx.stats
+                )
+            )
 
     /** Drive the boundary of a device the level does not expose.
       *
@@ -215,9 +234,11 @@ object DeviceKind:
                     case DeviceKind.I2c(slaveAddr, bitHz) => s"I2c:$slaveAddr:$bitHz"
                     case DeviceKind.PeripheralBridge(deviceHz, deviceCycles) =>
                         s"PeripheralBridge:$deviceHz:$deviceCycles"
+                    case DeviceKind.BenchTimer => "BenchTimer"
                 },
                 {
                     case "Finisher"                  => DeviceKind.Finisher
+                    case "BenchTimer"                => DeviceKind.BenchTimer
                     case s if s.startsWith("Clint:") => DeviceKind.Clint(s.stripPrefix("Clint:").toInt)
                     case s if s.startsWith("I2c:") =>
                         s.stripPrefix("I2c:").split(":") match
