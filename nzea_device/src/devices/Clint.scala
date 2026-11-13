@@ -7,7 +7,6 @@ import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_device.{HasBridgeDelay, HasDpiBus}
 import nzea_rtl.RtlFlow
 import nzea_rtl.bus.LiteBusRW
 import nzea_rtl.stdlib.*
@@ -69,10 +68,7 @@ class ClintIO(parameter: ClintParameter) extends HWBundle(parameter):
 class ClintProbe(parameter: ClintParameter) extends DVBundle[ClintParameter, ClintLayers](parameter)
 
 @generator
-object Clint
-    extends Generator[ClintParameter, ClintLayers, ClintIO, ClintProbe]
-    with HasDpiBus
-    with HasBridgeDelay[ClintParameter]:
+object Clint extends Generator[ClintParameter, ClintLayers, ClintIO, ClintProbe]:
     override def moduleName(parameter: ClintParameter): String = "Clint"
 
     def architecture(parameter: ClintParameter) =
@@ -102,66 +98,59 @@ object Clint
 
         given ResetScope = ResetScope.syncActiveLow(io.resetN)
 
-        answerBus(
-            parameter.flow,
-            bridgeDelay(parameter),
-            parameter.clockHz,
-            io.bus
-        ):
-            val dw = parameter.dataWidth
-            val busy = RegInit(false.B)
-            val respUser = RegInit(0.U(parameter.userWidth))
-            val respId = RegInit(0.U(parameter.idWidth))
-            val respData = RegInit(0.U(dw))
+        val dw = parameter.dataWidth
+        val busy = RegInit(false.B)
+        val respUser = RegInit(0.U(parameter.userWidth))
+        val respId = RegInit(0.U(parameter.idWidth))
+        val respData = RegInit(0.U(dw))
 
-            io.bus.req.ready := !busy
-            io.bus.resp.valid := busy
-            io.bus.resp.bits.data := respData
-            io.bus.resp.bits.user := respUser
-            io.bus.resp.bits.id := respId
+        io.bus.req.ready := !busy
+        io.bus.resp.valid := busy
+        io.bus.resp.bits.data := respData
+        io.bus.resp.bits.user := respUser
+        io.bus.resp.bits.id := respId
 
-            val localAddr = subWrap(
-                io.bus.req.bits.addr,
-                BigInt(parameter.base).U(parameter.addrWidth),
-                parameter.addrWidth
+        val localAddr = subWrap(
+            io.bus.req.bits.addr,
+            BigInt(parameter.base).U(parameter.addrWidth),
+            parameter.addrWidth
+        )
+        val reqFire = io.bus.req.valid & io.bus.req.ready
+
+        // The values a guard writes are named outside it, so every operand lives in the module body and no node is
+        // created inside a region that a sibling region would have to reference. The registers are 32-bit; a wider
+        // bus access touches their low word, and a read zero-extends them to the bus width.
+        val cmpHi = Node(mtimecmp.asBits).bits(63, 32)
+        val cmpLo = Node(mtimecmp.asBits).bits(31, 0)
+        val mtimeHi = Node(mtime.asBits).bits(63, 32)
+        val mtimeLo = Node(mtime.asBits).bits(31, 0)
+        val wdataLo = Node(io.bus.req.bits.wdata.asBits).bits(31, 0)
+        val cmpWriteHi = (cmpHi ## wdataLo).asUInt
+        val cmpWriteLo = (wdataLo ## cmpLo).asUInt
+        val readData = muxLookup(localAddr, 0.U(dw))(
+            Seq(
+                BigInt(0x0000).U(parameter.addrWidth) -> 0.U(dw),
+                BigInt(0x4000).U(parameter.addrWidth) -> cmpLo.asBits.pad(dw).asUInt,
+                BigInt(0x4004).U(parameter.addrWidth) -> cmpHi.asBits.pad(dw).asUInt,
+                BigInt(0xbff8).U(parameter.addrWidth) -> mtimeLo.asBits.pad(dw).asUInt,
+                BigInt(0xbffc).U(parameter.addrWidth) -> mtimeHi.asBits.pad(dw).asUInt
             )
-            val reqFire = io.bus.req.valid & io.bus.req.ready
+        )
 
-            // The values a guard writes are named outside it, so every operand lives in the module body and no node is
-            // created inside a region that a sibling region would have to reference. The registers are 32-bit; a wider
-            // bus access touches their low word, and a read zero-extends them to the bus width.
-            val cmpHi = Node(mtimecmp.asBits).bits(63, 32)
-            val cmpLo = Node(mtimecmp.asBits).bits(31, 0)
-            val mtimeHi = Node(mtime.asBits).bits(63, 32)
-            val mtimeLo = Node(mtime.asBits).bits(31, 0)
-            val wdataLo = Node(io.bus.req.bits.wdata.asBits).bits(31, 0)
-            val cmpWriteHi = (cmpHi ## wdataLo).asUInt
-            val cmpWriteLo = (wdataLo ## cmpLo).asUInt
-            val readData = muxLookup(localAddr, 0.U(dw))(
-                Seq(
-                    BigInt(0x0000).U(parameter.addrWidth) -> 0.U(dw),
-                    BigInt(0x4000).U(parameter.addrWidth) -> cmpLo.asBits.pad(dw).asUInt,
-                    BigInt(0x4004).U(parameter.addrWidth) -> cmpHi.asBits.pad(dw).asUInt,
-                    BigInt(0xbff8).U(parameter.addrWidth) -> mtimeLo.asBits.pad(dw).asUInt,
-                    BigInt(0xbffc).U(parameter.addrWidth) -> mtimeHi.asBits.pad(dw).asUInt
-                )
-            )
-
-            when(reqFire) {
-                respUser := io.bus.req.bits.user
-                respId := io.bus.req.bits.id
-                busy := true.B
-                when(io.bus.req.bits.wen) {
-                    when(localAddr === BigInt(0x4000).U(parameter.addrWidth)) { mtimecmp := cmpWriteHi }
-                    when(localAddr === BigInt(0x4004).U(parameter.addrWidth)) { mtimecmp := cmpWriteLo }
-                }.otherwise {
-                    respData := readData
-                }
+        when(reqFire) {
+            respUser := io.bus.req.bits.user
+            respId := io.bus.req.bits.id
+            busy := true.B
+            when(io.bus.req.bits.wen) {
+                when(localAddr === BigInt(0x4000).U(parameter.addrWidth)) { mtimecmp := cmpWriteHi }
+                when(localAddr === BigInt(0x4004).U(parameter.addrWidth)) { mtimecmp := cmpWriteLo }
+            }.otherwise {
+                respData := readData
             }
+        }
 
-            when(io.bus.resp.valid & io.bus.resp.ready) { busy := false.B }
+        when(io.bus.resp.valid & io.bus.resp.ready) { busy := false.B }
 
-            io.boundary.timer_interrupt := (mtime >= mtimecmp) & (mtimecmp =/= 0.U(64))
-
-        // The hardware-only output: inert when the simulator answers the bus instead.
+        // The benchmark object has no pin for the interrupt: the bridge flow keeps it off its boundary.
         if parameter.flow.bridges then io.boundary.timer_interrupt := false.B
+        else io.boundary.timer_interrupt := (mtime >= mtimecmp) & (mtimecmp =/= 0.U(64))

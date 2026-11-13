@@ -68,9 +68,11 @@ object NzeaTile extends Generator[NzeaTileParameter, NzeaTileLayers, NzeaTileIO,
         val map = fabricMap(parameter)
         // The boundary is active-high (`NzeaCore`'s comment holds the why); the tree below is active-low.
         val resetN: Node[Reset] = (!io.field[Reset]("reset").asBool).asReset
-        // The counter's reset is the platform's own; a bridge-flow build has no separate one and hands it this reset.
-        val timeResetN: Node[Reset] =
-            if parameter.flow.bridges then resetN else (!io.field[Reset]("timeReset").asBool).asReset
+        // The counter's reset is the platform's own; a bridge-flow build has no separate one. It is tied off so a load
+        // resets the core, not the platform's clock: the counter's epoch is simulation time zero.
+        val timeResetN: Referable[Reset] =
+            if parameter.flow.bridges then true.B.asReset
+            else (!io.field[Reset]("timeReset").asBool).asReset
 
         val core = Core.instantiate(
             CoreParameter(

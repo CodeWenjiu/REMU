@@ -19,7 +19,7 @@ object NzeaCoreParameterTest extends TestSuite:
             Some(BpuConfig(BpuStrategy.Bimodal(128, 8), None)),
             4,
             StatScope.root,
-            12
+            50_000_000
         )
 
     val tests = Tests:
@@ -29,7 +29,7 @@ object NzeaCoreParameterTest extends TestSuite:
             assert(parameter.bypass.commit)
             assert(parameter.bpu.map(_.name) == Some("bimodal:128:8"))
             assert(parameter.lsqDepth == 4)
-            assert(parameter.memoryLatency == 12)
+            assert(parameter.clockHz == 50_000_000)
             assert(!parameter.flow.bridges)
 
         test("it round-trips through the config file"):

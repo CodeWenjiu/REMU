@@ -15,6 +15,7 @@ object PlatformDevicesTest extends TestSuite:
                     Seq(
                         "0x10000000:0x8",
                         "0x100000:0x4",
+                        "0x200000:0x20",
                         "0x2000000:0xc000",
                         "0x88000000:0x4000",
                         "0x8a000000:0x68",
@@ -23,5 +24,6 @@ object PlatformDevicesTest extends TestSuite:
                     )
             )
             assert(
-                PlatformDevices.mmioWindows(RtlFlow.Yosys) == Seq("0x10000000:0x8", "0x100000:0x4", "0x2000000:0xc000")
+                PlatformDevices.mmioWindows(RtlFlow.Yosys) ==
+                    Seq("0x10000000:0x8", "0x100000:0x4", "0x200000:0x20", "0x2000000:0xc000")
             )

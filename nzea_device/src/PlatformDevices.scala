@@ -51,6 +51,10 @@ object PlatformDevices:
       */
     val TimeHz: Int = 10_000_000
 
+    /** The CLINT's window: the platform time base's registers. */
+    val ClintBase: BigInt = BigInt("02000000", 16)
+    val ClintSize: BigInt = BigInt("0000c000", 16)
+
     /** The board's DDR path, measured at the core's port (C1, 2026-11-04): 23 cycles of the near clock's 100 MHz (230
       * ns) typical, 54 (540 ns) at worst (row conflict or refresh). The path is the whole one a master sees: the
       * near-side arbitration, the crossing, the whole-burst adapter, the DDR3 controller and the DRAM. The RAM window
@@ -99,7 +103,7 @@ object PlatformDevices:
                 ),
                 DeviceSpec(
                     "clint",
-                    AddrRange(BigInt("02000000", 16), BigInt("0000c000", 16)),
+                    AddrRange(ClintBase, ClintSize),
                     DeviceKind.Clint(TimeHz)
                 ),
                 // The display group is plain memory behind the bus: no wire, one access at the secondary bus's pace.
@@ -147,7 +151,7 @@ object PlatformDevices:
                     AddrRange(BenchTimerBase, BenchTimerSize),
                     DeviceKind.BenchTimer
                 ),
-                DeviceSpec("clint", AddrRange(BigInt("02000000", 16), BigInt("0000c000", 16)), DeviceKind.Clint(TimeHz))
+                DeviceSpec("clint", AddrRange(ClintBase, ClintSize), DeviceKind.Clint(TimeHz))
             )
 
     /** The windows with side effects, as the commit trace's spelling (`base:size`, hex): what a design on this platform

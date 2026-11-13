@@ -35,6 +35,34 @@ object DevicesElaborateTest extends TestSuite:
         cfg => SifiveTestFinisher.main(Array("design", cfg.toString))
     )
 
+    private lazy val clintBridged = TestFlow.lower(
+        Clint.moduleName(ClintParameter(32, 32, 4, 1, 0x02000000L, 25000000, RtlFlow.Verilator, 1000000)),
+        cfg =>
+            Clint.main(
+                Array(
+                    "config",
+                    cfg.toString,
+                    "--addrWidth",
+                    "32",
+                    "--dataWidth",
+                    "32",
+                    "--userWidth",
+                    "4",
+                    "--idWidth",
+                    "1",
+                    "--base",
+                    "33554432",
+                    "--clockHz",
+                    "25000000",
+                    "--timeHz",
+                    "1000000",
+                    "--flow",
+                    "verilator"
+                )
+            ),
+        cfg => Clint.main(Array("design", cfg.toString))
+    )
+
     private lazy val clint = TestFlow.lower(
         Clint.moduleName(ClintParameter(32, 32, 4, 1, 0x02000000L, 25000000, RtlFlow.Yosys, 1000000)),
         cfg =>
@@ -469,6 +497,11 @@ object DevicesElaborateTest extends TestSuite:
             assert(clint.contains("module Clint("))
             for port <- Seq("bus_req_valid", "bus_resp_valid", "timer_interrupt")
             do assert(clint.contains(port))
+
+        test("the CLINT answers from its own counter in the bridge flow"):
+            assert(clintBridged.contains("module Clint("))
+            assert(!clintBridged.contains("bus_read") && !clintBridged.contains("bus_write"))
+            assert(clintBridged.contains("timeResetN"))
 
         test("the RAM is a bus slave"):
             assert(ram.contains("module RamFabricSlave("))

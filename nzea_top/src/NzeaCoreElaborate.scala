@@ -43,7 +43,7 @@ object NzeaCoreElaborate:
             parameter.bypass.name,
             "--stats",
             parameter.stats.name,
-            "--memory-latency",
-            parameter.memoryLatency.toString
+            "--clockHz",
+            parameter.clockHz.toString
         ) ++ parameter.bpu.toSeq.flatMap(bpu => Seq("--bpu", bpu.name))
             ++ Seq("--lsqDepth", parameter.lsqDepth.toString)
