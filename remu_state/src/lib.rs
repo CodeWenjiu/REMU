@@ -21,7 +21,23 @@ pub struct State<P: StatePolicy> {
 
 impl<P: StatePolicy> State<P> {
     pub fn new(opt: StateOption, tracer: remu_types::TracerDyn, is_dut: bool) -> Self {
-        let bus = Bus::new(opt.bus, tracer.clone(), is_dut);
+        Self::new_with_externally_implemented_devices(opt, tracer, is_dut, &[])
+    }
+
+    /// Like [`State::new`], but omits devices whose implementation lives outside
+    /// the simulator (for example, in the RTL) from the DUT bus.
+    pub fn new_with_externally_implemented_devices(
+        opt: StateOption,
+        tracer: remu_types::TracerDyn,
+        is_dut: bool,
+        externally_implemented_devices: &[crate::bus::DeviceKind],
+    ) -> Self {
+        let bus = Bus::new(
+            opt.bus,
+            tracer.clone(),
+            is_dut,
+            externally_implemented_devices,
+        );
         // A loaded firmware image owns the reset vector: start there and let it
         // hand over to the program, instead of jumping straight to `--init-pc`.
         let mut reg_opt = opt.reg;

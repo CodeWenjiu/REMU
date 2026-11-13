@@ -75,7 +75,12 @@ pub struct Bus<I: IsaDef, O: BusObserver> {
 }
 
 impl<I: IsaDef, O: BusObserver> Bus<I, O> {
-    pub(crate) fn new(opt: BusOption, tracer: remu_types::TracerDyn, is_dut: bool) -> Self {
+    pub(crate) fn new(
+        opt: BusOption,
+        tracer: remu_types::TracerDyn,
+        is_dut: bool,
+        externally_implemented_devices: &[DeviceKind],
+    ) -> Self {
         let prefix = if is_dut { "[DUT]" } else { "[REF]" };
 
         // 1. Instantiate devices first (they may declare extra memory regions).
@@ -84,6 +89,7 @@ impl<I: IsaDef, O: BusObserver> Bus<I, O> {
         let dev_configs: Vec<(usize, DeviceKind)> = if is_dut {
             opt.resolve_devices()
                 .iter()
+                .filter(|config| !externally_implemented_devices.contains(&config.kind))
                 .map(|config| (config.start, config.kind))
                 .collect()
         } else {

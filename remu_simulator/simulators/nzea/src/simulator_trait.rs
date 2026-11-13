@@ -15,7 +15,7 @@ use remu_simulator::{
     SimulatorPolicy, StatCmd, StatEntry, StatGroup, from_state_error,
 };
 
-use remu_state::bus::{BusError, ObserverEvent};
+use remu_state::bus::{BusError, DeviceKind, ObserverEvent};
 
 use crate::NzeaApi;
 use crate::NzeaIsa;
@@ -142,7 +142,13 @@ where
             model_key
         );
 
-        let state = State::new(opt.state.clone(), tracer.clone(), IS_DUT);
+        // The design answers the CLINT window itself.
+        let state = State::new_with_externally_implemented_devices(
+            opt.state.clone(),
+            tracer.clone(),
+            IS_DUT,
+            &[DeviceKind::Clint],
+        );
         let watchdog = Watchdog::from_spec(watchdog_spec, Arc::clone(&interrupt))
             .unwrap_or_else(|e| panic!("invalid --sim-opt for nzea: {e}"));
         // The RTL's stats declaration is written by the same dump that produced
