@@ -121,7 +121,7 @@ object BenchTimer extends Generator[BenchTimerParameter, BenchTimerLayers, Bench
         val index = Node(offset.asBits).bits(4, 2).asUInt
         val readFull = muxTree(
             index,
-            Seq(steps, last, maxCycles, minCycles, sum, 0.U(wide), 0.U(wide), 0.U(wide))
+            Seq(0.U(wide), 0.U(wide), steps, last, maxCycles, minCycles, sum, 0.U(wide))
         )
         val readData = Node(readFull.asBits).bits(width - 1, 0).asUInt
 
