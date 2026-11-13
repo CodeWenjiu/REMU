@@ -29,6 +29,8 @@
 
 `CommitTrace` 携带 `next_pc`、`rd_index`、`rd_value`、`is_mmio`、`csr_valid`、`csr_addr`、`csr_data`。程序访问的所有窗口（RAM、定时器、UART、设备）都通过这两条总线回答；桥接流里对象没有别的端口。
 
+nzea 侧的对象就是普通 dump：`--target core` 或 `--target tile`。core 顶层的总线替身固定一拍回答，平台存储路径只存在于 tile；没有单独的 bench target 或 bench top。
+
 没有中断输入。需要定时器或外部中断的负载不在 v0.1 范围内；有中断的核把中断线接 0。
 
 ### 合法对象规则
@@ -62,7 +64,7 @@
 2. **自检。** 程序验证自己的结果（校验和或退出码）。没有通过的运行不算结果。
 3. **Warmup。** 丢弃第一步（冷 cache、冷分支历史）。一次运行至少测 16 步；报告的 `steps` 是实际测量的步数。
 4. **确定性。** 同一对象的第二次运行必须复现同样的拍数。结果记录是否检查过这一点。
-5. **时间基准是步数，不是墙钟。** 负载用步数 × 标称周期得到自己的模拟时间（`robot_arm` 的 `tick × TICK_MS`），不得在测量区间内读 `mtime`；桥接流的 `mtime` 仍是主机墙钟，读它会把主机速度带进结果。两次相同运行必须给出相同的拍数。
+5. **时间基准是步数，不是墙钟。** 负载用步数 × 标称周期得到自己的模拟时间（`robot_arm` 的 `tick × TICK_MS`）；测量区间内不读任何时钟，包括 `mtime` 和 `HostTime`。两次相同运行必须给出相同的拍数。
 
 ## 5. 平台模型
 
@@ -71,7 +73,8 @@
 | 字段 | 含义 |
 |---|---|
 | `clock_hz` | 运行期间对象的时钟 |
-| `memory_latency_ns` | 存储路径的延迟，绝对时间 |
+| `bench_cycle` | 仿真器报告的对象时钟拍数，与对象同一时钟、同一起点 |
+| `memory_latency_ns` | 存储路径的延迟，绝对时间；core 顶层一拍回答记为 0 |
 | `memory_bandwidth_bytes_per_ns` | **待定**；没有强制模型时为 `null` |
 | `model` | 模型的名称（`c1-ddr-typical`、`ideal` 等） |
 
@@ -88,7 +91,7 @@
 ```json
 {
   "schema": "nzea-bench/1",
-  "object": { "name": "nzea-bench-tile", "kind": "tile", "source": "git:abc123" },
+  "object": { "name": "nzea-tile", "kind": "tile", "source": "git:abc123" },
   "mode": "host-observed",
   "difftest": "full",
   "workload": {
@@ -100,6 +103,7 @@
   },
   "platform": {
     "clock_hz": 50000000,
+    "bench_cycle": 0,
     "memory_latency_ns": 230,
     "memory_bandwidth_bytes_per_ns": null,
     "model": "c1-ddr-typical"
@@ -118,6 +122,8 @@
 ```
 
 `mode` 在 harness 读取设计内部计数器时为 `host-observed`，在程序自己读出计数器并上报时为 `on-platform`。`difftest` 在每条退休指令都与参考模型比较时为 `full`，否则为 `none`。**待定：** on-platform 的 ABI 尚未定义。
+
+`platform.bench_cycle` 是仿真器自己的对象时钟计数（`cycle_count`），与设计内的 `stat_*_bench_timer_*` 同一时钟、同一起点；RTL 不再生成 `stat_bench_cycle`。
 
 `deadline` 只对有标称控制周期的负载（目前 `robot_arm`）有意义；微基准填 `null`。
 
