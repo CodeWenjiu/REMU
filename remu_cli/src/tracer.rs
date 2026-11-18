@@ -6,7 +6,7 @@ use remu_isa::isa::{
     IsaSpec,
     reg::{Fpr, Gpr},
 };
-use remu_types::{AllUsize, DynDiagError, StatSection, Tracer};
+use remu_types::{AllUsize, DynDiagError, StatGroup, Tracer};
 use tabled::{
     Table, Tabled,
     settings::{Color, Style, object::Columns},
@@ -349,8 +349,14 @@ impl Tracer for CLITracer {
         println!("{table}");
     }
 
-    fn stat_print(&self, sections: &[StatSection]) {
-        if sections.is_empty() {
+    fn stat_output(&self, groups: &[StatGroup]) {
+        self.stat_table(groups);
+    }
+}
+
+impl CLITracer {
+    fn stat_table(&self, groups: &[StatGroup]) {
+        if groups.is_empty() {
             println!("{}", "no statistics".yellow());
             return;
         }
@@ -359,25 +365,25 @@ impl Tracer for CLITracer {
             name: String,
             value: String,
         }
-        for section in sections {
-            if section.rows.is_empty() {
+        for group in groups {
+            if group.entries.is_empty() {
                 continue;
             }
             // Title: `name — doc`; either half may be absent.
-            let title = match (section.name.is_empty(), section.doc.is_empty()) {
+            let title = match (group.name.is_empty(), group.doc.is_empty()) {
                 (true, _) => None,
-                (false, true) => Some(section.name.clone()),
-                (false, false) => Some(format!("{} — {}", section.name, section.doc)),
+                (false, true) => Some(group.name.clone()),
+                (false, false) => Some(format!("{} — {}", group.name, group.doc)),
             };
             if let Some(title) = title {
                 println!("{}", title.cyan().bold());
             }
-            let rows: Vec<StatRow> = section
-                .rows
+            let rows: Vec<StatRow> = group
+                .entries
                 .iter()
-                .map(|(name, value)| StatRow {
-                    name: name.clone(),
-                    value: value.clone(),
+                .map(|entry| StatRow {
+                    name: entry.name(),
+                    value: entry.format(),
                 })
                 .collect();
             let mut table = Table::new(rows);
@@ -387,9 +393,7 @@ impl Tracer for CLITracer {
             println!("{table}");
         }
     }
-}
 
-impl CLITracer {
     fn deal_error(&self, error: Box<dyn DynDiagError>) {
         println!("{}: {}", "error".red(), error)
     }

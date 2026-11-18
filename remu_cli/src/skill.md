@@ -203,6 +203,7 @@ remu_cli --elf app.elf --isa riscv32im --platform nzea --batch \
 | `func trace instruction on/off` | Toggle instruction tracing |
 | `func trace wave-form on/off` | Toggle waveform tracing |
 | `stat [print\|raw\|<name\|region>]` | Print statistics: everything (`print`, default), raw counters only (`raw`), or one counter/derived entry (its dependency counters included) or a region, by name |
+| `stat json <PATH> [print\|raw\|<name\|region>]` | Write the same selection to a versioned JSON file instead of printing a table |
 | `breakpoint set ADDR` | Set breakpoint |
 | `breakpoint del ADDR` | Delete breakpoint |
 | `quit` | Exit |

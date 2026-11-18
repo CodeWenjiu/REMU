@@ -15,8 +15,7 @@ pub use flow::option::DebuggerOption;
 
 pub use remu_harness::ErrorStyle;
 use remu_harness::Harness;
-use remu_harness::StatCmd;
-pub use remu_harness::{PlatformConfig, RunOutcome};
+pub use remu_harness::{PlatformConfig, RunOutcome, StatArgs, StatOutput};
 pub use remu_types::ExitCode;
 use remu_types::TracerDyn;
 
@@ -154,9 +153,9 @@ impl<C: PlatformConfig> Debugger<C> {
                     Ok(RunOutcome::Done)
                 }
             },
-            Command::Stat { query } => self
+            Command::Stat(args) => self
                 .harness
-                .stat_exec(&StatCmd::from_query(query.as_deref()))
+                .stat_exec(args)
                 .map_err(DebuggerError::CommandExec)
                 .map(|()| RunOutcome::Done),
             Command::Quit => Err(DebuggerError::ExitRequested),
@@ -201,5 +200,27 @@ mod tests {
     fn unknown_command_is_a_real_failure() {
         let e = DebuggerCommand::try_parse_from(["remu_debugger", "frobnicate"]).unwrap_err();
         assert!(!is_display_request(&e), "{e}");
+    }
+
+    #[test]
+    fn stat_json_output_keeps_the_query_separate() {
+        let parsed = DebuggerCommand::try_parse_from([
+            "remu_debugger",
+            "stat",
+            "json",
+            "target/stats.json",
+            "raw",
+        ])
+        .unwrap();
+        match parsed.command {
+            Command::Stat(StatArgs {
+                output: Some(StatOutput::Json { path, query }),
+                query: None,
+            }) => {
+                assert_eq!(path, std::path::PathBuf::from("target/stats.json"));
+                assert_eq!(query.as_deref(), Some("raw"));
+            }
+            other => panic!("expected stat json, got {other:?}"),
+        }
     }
 }

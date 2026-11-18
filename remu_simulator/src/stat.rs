@@ -4,51 +4,9 @@
 //! they are ordered/classified; the layers above only render what it returns.
 //! For nzea that declaration is the RTL's stats schema (`*.stats.toml`).
 
-use remu_types::StatKind;
+use std::path::PathBuf;
 
-#[derive(Debug, Clone)]
-pub enum StatEntry {
-    /// Raw statistic: a platform counter (e.g. nzea RTL VPI signal), displayed
-    /// with its platform-given name.
-    Named { name: String, value: String },
-    /// Derived statistic: computed from raw counters (e.g. IPC, mispredict rate).
-    Derived { name: String, value: String },
-}
-
-impl StatEntry {
-    pub fn name(&self) -> String {
-        match self {
-            Self::Named { name, .. } | Self::Derived { name, .. } => name.clone(),
-        }
-    }
-
-    pub fn format(&self) -> String {
-        match self {
-            Self::Named { value, .. } | Self::Derived { value, .. } => value.clone(),
-        }
-    }
-
-    /// Whether this entry is a raw counter or a derived value.
-    pub fn kind(&self) -> StatKind {
-        match self {
-            Self::Named { .. } => StatKind::Raw,
-            Self::Derived { .. } => StatKind::Derived,
-        }
-    }
-}
-
-/// One group of entries as the platform classifies them (e.g. one schema
-/// region): the layers above render one titled display block per group, in the
-/// order given, and reclassify nothing.
-#[derive(Debug, Clone)]
-pub struct StatGroup {
-    /// Group name (e.g. a declaration's region name); empty when the platform
-    /// declares no groups.
-    pub name: String,
-    /// One-line help for the group (e.g. a region doc); may be empty.
-    pub doc: String,
-    pub entries: Vec<StatEntry>,
-}
+pub use remu_types::{StatEntry, StatGroup};
 
 /// The `stat` command: what to select out of the platform's declaration. Like
 /// [`StateCmd`](remu_state::StateCmd), it is handed to the platform as-is; the
@@ -76,4 +34,30 @@ impl StatCmd {
             Some(q) => StatCmd::Query(q.to_string()),
         }
     }
+}
+
+/// Parsed `stat` command: what to select and where to send it.
+#[derive(Debug, clap::Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct StatArgs {
+    #[command(subcommand)]
+    pub output: Option<StatOutput>,
+
+    /// What to select: `print` (everything, default), `raw` (counters only),
+    /// or a counter / derived entry / region name from the platform's
+    /// declaration (nzea: the RTL's stats schema).
+    pub query: Option<String>,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum StatOutput {
+    /// Write the selected statistics as JSON to PATH.
+    Json {
+        #[arg(value_name = "PATH")]
+        path: PathBuf,
+
+        /// What to select: `print` (everything, default), `raw` (counters only),
+        /// or a counter / derived entry / region name.
+        query: Option<String>,
+    },
 }

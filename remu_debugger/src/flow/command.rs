@@ -1,7 +1,7 @@
 use clap::{CommandFactory, builder::styling};
 use petgraph::graph::{Graph, NodeIndex};
 use remu_fmt::parse_prefixed_uint;
-use remu_harness::{FuncCmd, StateCmd};
+use remu_harness::{FuncCmd, StatArgs, StateCmd};
 
 fn populate_graph(cmd: &clap::Command, graph: &mut Graph<String, ()>, parent: NodeIndex) {
     let mut has_children = false;
@@ -85,12 +85,7 @@ pub enum Command {
     },
 
     /// Stat Command: platform-declared statistics.
-    Stat {
-        /// What to print: `print` (everything, default), `raw` (counters only),
-        /// or a counter / derived entry / region name from the platform's
-        /// declaration (nzea: the RTL's stats schema).
-        query: Option<String>,
-    },
+    Stat(StatArgs),
 
     /// Quit the debugger
     Quit,

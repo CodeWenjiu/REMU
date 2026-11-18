@@ -1,12 +1,13 @@
 remu_macro::mod_pub!(prelude);
 remu_macro::mod_pub!(crate, flow);
-remu_macro::mod_prv!(error, func, run_state, isa_dispatch);
+remu_macro::mod_prv!(error, func, run_state, isa_dispatch, stat_json);
 
 pub use error::{ErrorStyle, HarnessError};
 pub use flow::{HarnessOption, HarnessPolicy};
 pub use isa_dispatch::RemuIsaKind;
 pub use remu_simulator::{
-    FuncCmd, PlatformConfig, SimulatorCore, SimulatorDut, SimulatorOption, SimulatorRef, StatCmd,
+    FuncCmd, PlatformConfig, SimulatorCore, SimulatorDut, SimulatorOption, SimulatorRef, StatArgs,
+    StatCmd, StatOutput,
 };
 pub use remu_simulator_nzea::SimulatorNzea;
 pub use remu_simulator_remu::SimulatorRemu;
@@ -19,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use remu_simulator::{DifftestMismatchList, SimulatorError, SimulatorInnerError, TraceCmd};
 use remu_state::bus::ObserverEvent;
-use remu_types::{StatSection, TraceKind, TracerDyn};
+use remu_types::{StatGroup, TraceKind, TracerDyn};
 
 pub struct Harness<C: PlatformConfig> {
     dut_model: <C as PlatformConfig>::Dut,
@@ -122,21 +123,27 @@ impl<C: PlatformConfig> Harness<C> {
         self.dut_model.print_breakpoints();
     }
 
-    pub fn stat_exec(&mut self, subcmd: &StatCmd) -> Result<(), HarnessError> {
-        let groups = self
-            .dut_model
+    fn stat_groups(&self, subcmd: &StatCmd) -> Result<Vec<StatGroup>, HarnessError> {
+        self.dut_model
             .platform_stats(subcmd)
-            .map_err(HarnessError::Stat)?;
-        let sections: Vec<StatSection> = groups
-            .iter()
-            .map(|g| StatSection {
-                name: g.name.clone(),
-                doc: g.doc.clone(),
-                rows: g.entries.iter().map(|e| (e.name(), e.format())).collect(),
-            })
-            .collect();
-        self.tracer.borrow().stat_print(&sections);
-        Ok(())
+            .map_err(HarnessError::Stat)
+    }
+
+    pub fn stat_exec(&mut self, args: &StatArgs) -> Result<(), HarnessError> {
+        let (subcmd, json) = match &args.output {
+            Some(StatOutput::Json { path, query }) => {
+                (StatCmd::from_query(query.as_deref()), Some(path.as_path()))
+            }
+            None => (StatCmd::from_query(args.query.as_deref()), None),
+        };
+        let groups = self.stat_groups(&subcmd)?;
+        match json {
+            Some(path) => stat_json::write(path, &groups).map_err(HarnessError::Stat),
+            None => {
+                self.tracer.borrow().stat_output(&groups);
+                Ok(())
+            }
+        }
     }
 
     pub fn run_steps(&mut self, max_steps: Option<usize>) -> Result<RunOutcome, HarnessError> {

@@ -498,13 +498,20 @@ where
         // Derived values: evaluated once, in file order (references only point
         // upwards, so a single pass resolves every entry).
         let values = schema.eval_derived(&counters.raw);
-        let counter_entry = |i: usize| StatEntry::Named {
+        let counter_entry = |i: usize| StatEntry::Counter {
             name: schema.counters[i].name.clone(),
-            value: counters.raw[&schema.counters[i].name].to_string(),
+            value: counters.raw[&schema.counters[i].name],
         };
         let derived_entry = |i: usize| StatEntry::Derived {
             name: schema.derived[i].name.clone(),
-            value: schema.derived[i].render(&values[i]),
+            value: values[i]
+                .as_ref()
+                .ok()
+                .copied()
+                .filter(|value| value.is_finite()),
+            unit: schema.derived[i].unit.clone(),
+            digits: schema.derived[i].digits,
+            display: schema.derived[i].render(&values[i]),
         };
 
         // The schema owns selection, grouping and order (`plan`); remu renders
