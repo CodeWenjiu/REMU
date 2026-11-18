@@ -1,0 +1,9 @@
+schema = "nzea-subject/1"
+name = "template"
+top = "TemplateSubject"
+filelist = "filelist.f"
+stats = "TemplateSubject.stats.toml"
+clock_hz = 50000000
+memory_latency_ns = 230
+difftest = "none"
+notes = ""

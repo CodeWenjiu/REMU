@@ -1,0 +1,265 @@
+schema = 2
+design = "TemplateSubject"
+
+[[region]]
+name = "bus"
+doc = "Off-chip bus residency"
+
+[[counter]]
+name = "stat_bench_timer_steps"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "control steps the timer recorded"
+
+[[counter]]
+name = "stat_bench_timer_last"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "last control step, in cycles"
+
+[[counter]]
+name = "stat_bench_timer_max"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "longest control step, in cycles"
+
+[[counter]]
+name = "stat_bench_timer_min"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "shortest control step, in cycles"
+
+[[counter]]
+name = "stat_bench_timer_sum"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "sum of the recorded control steps, in cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_00"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 1 to 1 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_01"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 2 to 3 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_02"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 4 to 7 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_03"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 8 to 15 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_04"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 16 to 31 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_05"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 32 to 63 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_06"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 64 to 127 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_07"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 128 to 255 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_08"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 256 to 511 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_09"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 512 to 1023 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_10"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 1024 to 2047 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_11"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 2048 to 4095 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_12"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 4096 to 8191 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_13"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 8192 to 16383 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_14"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 16384 to 32767 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_15"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 32768 to 65535 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_16"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 65536 to 131071 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_17"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 131072 to 262143 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_18"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 262144 to 524287 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_19"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 524288 to 1048575 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_20"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 1048576 to 2097151 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_21"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 2097152 to 4194303 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_22"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 4194304 to 8388607 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_23"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 8388608 to 16777215 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_24"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 16777216 to 33554431 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_25"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 33554432 to 67108863 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_26"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 67108864 to 134217727 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_27"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 134217728 to 268435455 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_28"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 268435456 to 536870911 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_29"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 536870912 to 1073741823 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_30"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 1073741824 to 2147483647 cycles"
+
+[[counter]]
+name = "stat_bench_timer_bucket_31"
+width = 64
+source = "bench_timer"
+region = "bus"
+doc = "measured steps of 2147483648 cycles or more"
