@@ -2,13 +2,13 @@
 
 本文定义外部 RTL 如何接进测量框架。一个 subject 是一个现成的设计加上一层薄壳，满足同一组边界条件后，用同一份负载、同一个 `BenchTimer`、同一套结果格式参与横向比较。
 
-状态：草案。框架侧的 `subject` 校验入口和 remu 的 `rtl` 后端尚未实现，本文先固定目录和字段。
+状态：草案。`just subject <name>` 已经能装配目录并构建出 Verilator 模型（`subjects/ibex` 是第一个），运行侧（remu 加载 subject）尚未实现。
 
 ## 1. 与 core / tile 的区别
 
-`core`、`tile`、`fpga` 是 nzea 自己生成 RTL 的层级（zaozi → MLIR → firtool）。`subject` 不生成 RTL：设计来自外部仓库，nzea 只校验边界并整理成 remu 能加载的目录。
+`core`、`tile`、`fpga` 是 nzea 自己生成 RTL 的层级（zaozi → MLIR → firtool）。`subject` 不生成被测设计：设计来自外部仓库，nzea 只提供边界 RTL、校验目录并整理成运行侧能加载的目录。
 
-因此 `subject` 不继承 `NzeaCoreParameter` 或 `NzeaTileParameter` 的字段。它自己的字段只有顶层、时钟、存储模型和统计 schema。
+因此 `subject` 不继承 `NzeaCoreParameter` 或 `NzeaTileParameter` 的字段。它自己的字段只有顶层、复位 PC、时钟、存储模型和统计 schema。
 
 ## 2. 目录
 
@@ -18,17 +18,20 @@ subjects/
     subject.toml
     filelist.f
     shim.sv
-    <Top>.stats.toml
+    <Name>Subject.stats.toml
+    <checkout>/           外部仓库的 clone，不入库
 ```
 
 `_template/` 是字段和文件形状的模板，不是可运行的对象。
 
 | 文件 | 职责 |
 |------|------|
-| `subject.toml` | 对象的元数据：顶层、时钟、存储模型、schema 路径 |
+| `subject.toml` | 对象的元数据：顶层、复位 PC、时钟、存储模型、schema 路径、外部仓库的出处 |
 | `filelist.f` | RTL 源文件，一行一个，顺序即编译顺序；相对本目录 |
-| `shim.sv` | 边界适配：外部核的原生接口 → LiteBus，并实例化 `BenchTimer` |
-| `<Top>.stats.toml` | 统计声明（schema v2），`design` 必须等于 `top` |
+| `shim.sv` | 边界适配：外部核的原生接口 → 两条 LiteBus，并实例化 `BenchTimer` |
+| `<Name>Subject.stats.toml` | 统计声明（schema v2），`design` 等于 `top` |
+
+`filelist.f` 里以 `.sv` 结尾的条目参与编译，`.svh` 结尾的只复制到装配目录（它们是 `` `include `` 文件，单独编译会报错）。
 
 ## 3. `subject.toml`
 
@@ -39,9 +42,15 @@ top = "IbexSubject"
 filelist = "filelist.f"
 stats = "IbexSubject.stats.toml"
 clock_hz = 50000000
-memory_latency_ns = 230
+memory_latency_ns = 20
 difftest = "none"
+entry = 2147483776
 notes = ""
+
+[source]
+repo = "https://github.com/lowRISC/ibex"
+commit = "3d524f19ee8e464b3fb0e29c77dc9ff45934815a"
+checkout = "ibex"
 ```
 
 | 字段 | 类型 | 含义 |
@@ -54,34 +63,45 @@ notes = ""
 | `clock_hz` | integer | 驱动时钟；结果里的 `platform.clock_hz` |
 | `memory_latency_ns` | integer，可省略 | 存储路径的绝对延迟声明；省略表示未知，结果里为 `null` |
 | `difftest` | string | 外部对象固定 `"none"` |
+| `entry` | integer | 复位后第一条指令的地址 |
 | `notes` | string，可省略 | 自由文本，写进结果 |
+| `source.repo` / `source.commit` / `source.checkout` | string | 外部仓库的出处，以及它在 subject 目录下的 clone 名 |
+
+`entry` 是负载的入口，也就是平台约定的 `0x8000_0000`。被测设计的复位向量如果不在那里（Ibex 复位到 `boot_addr + 0x80`），偏差由 shim 吸收，负载链接到这个入口。
 
 `memory_latency_ns` 省略时，这个对象只能和同样省略的对象比较；声明了就要和 RTL 的实际路径一致，不能拿一个数去凑另一张表。
 
 ## 4. 边界
 
-`shim.sv` 的顶层端口就是对象边界，和 `nzea_bench/README.md` 第 2 节一致：
+`shim.sv` 的顶层端口只有两个，和 core / tile 的仿真顶层同一形状，因此同一个 Verilator 封装能加载三者：
 
-| 端口组 | 方向 | 形状 |
-|--------|------|------|
+| 端口 | 方向 | 含义 |
+|------|------|------|
 | `clock` | 输入 | 一根时钟 |
-| `resetN` | 输入 | 低有效，同步释放 |
-| `ibus_*` | 主 | LiteBusRO：addr、user、id；响应 data、user、id |
-| `dbus_*` | 主 | LiteBusRW：addr、wdata、wen、wstrb、user、id；响应 data、user、id |
+| `reset` | 输入 | 高有效，复位期间总线不接请求 |
+
+对象内部有一条取指总线和一条数据总线，都是 LiteBus（地址与数据 32 位，user 4 位，id 1 位）：
+
+| 总线 | 形状 |
+|------|------|
+| 取指 | `LiteBusRO`：addr、user、id；响应 data、user、id |
+| 访存 | `LiteBusRW`：addr、wdata、wen、wstrb、user、id；响应 data、user、id |
+
+这两条总线不引出顶层：它们接在 `IbusDpiDevice` 和 `BusDpiDevice` 上，由仿真器的 `bus_read` / `bus_write` 回答——和编译器给 core / tile 生成的替身是同一份 RTL、同样的宽度。回答是固定一拍：请求下一拍 rvalid，和 core 顶层的总线替身一致，因此 core / tile / 外部对象在存储模型上可以直接并列。
 
 不要求 `commit_msg`：外部对象不参与 difftest。
 
 shim 自己完成三件事：
 
-1. 把外部核的取指和访存接到上面的 LiteBus 端口；
-2. 实例化 `BenchTimer`（`nzea_device` 生成的 `BenchTimer.sv`，窗口 `0x0020_0000`）；
-3. 把 `BenchTimer` 的窗口从核的 dbus 上分流，其余地址交给外部总线。
+1. 把外部核的取指和访存接到上面两条总线上；
+2. 实例化 `BenchTimer`（窗口 `0x0020_0000`）；
+3. 把 `BenchTimer` 的窗口从数据总线上分流，其余地址交给 `BusDpiDevice`。
 
 `BenchTimer` 属于对象，不属于 harness。核内部不要观察 START/STOP；marker 只是两次普通存储。
 
 ## 5. 统计
 
-`<Top>.stats.toml` 使用 nzea 的 schema v2。最低要求是 `BenchTimer` 的 37 个计数器：
+`<Name>Subject.stats.toml` 使用 nzea 的 schema v2。最低要求是 `BenchTimer` 的 37 个计数器：
 
 - `stat_bench_timer_steps`、`_last`、`_max`、`_min`、`_sum`；
 - `stat_bench_timer_bucket_00` 到 `_31`。
@@ -95,29 +115,27 @@ shim 自己完成三件事：
 - 每个 counter 的 `source` 是声明它的模块名（小写标识符），`region` 是显示分组；
 - `width` 不超过 64。
 
-## 6. 校验（待实现）
+## 6. 装配与验证
 
-`just subject <name> --outDir <dir>` 将检查：
+`just subject <name>` 生成 `build/subject/<name>`：
 
-1. `subject.toml` 能解析，`schema` 是 `nzea-subject/1`；
-2. `filelist.f` 里的文件都存在，`top` 在其中定义；
-3. 顶层端口覆盖第 4 节的四组；
-4. `stats` 文件存在，`design == top`，37 个 `bench_timer` 计数器齐全且宽度合法；
-5. `difftest` 是 `"none"`。
+1. 跑 `just dump --target subject`，得到边界 RTL（`IbusDpiDevice`、`BusDpiDevice`、`BenchTimer` 和 37 个计数盒子）；
+2. 把 `filelist.f` 列出的文件和边界 RTL 一起平铺进该目录（重名即报错）；
+3. 写一份只含裸文件名的 `filelist.f`，外加该对象的 `<Name>Subject.stats.toml`。
 
-通过后把目录原样交给 remu：
+产物用 Verilator 构建，顶层取 `subject.toml` 的 `top`：
 
 ```sh
-remu_cli --platform rtl --sim-opt subject=subjects/ibex --elf app.elf ...
+verilator --cc --build --vpi -Wno-fatal --top-module IbexSubject --Mdir obj -f filelist.f
 ```
 
-`--platform rtl` 是待实现的模型提供者：它复用 nzea 后端的 Verilator 构建、DPI 和 `stat` 读取，只把 `just dump` 换成读 subject 目录。
+外部仓库自己的 lint 警告（Ibex 的 `PINCONNECTEMPTY`、`UNOPTFLAT`）按上游的 waiver 处理，这里只要没有 `%Error`。
 
 ## 7. 可比性
 
 一个 subject 的结果和 `core` / `tile` 同表，需要：
 
-- 同一 `workload.elf_sha256` 与 `isa`；
+- 同一份负载源码，和同一 `isa`；
 - 同一 `platform.clock_hz`，或按绝对时间换算；
 - 同一 `platform.memory_latency_ns` 与 `model`；
 - `difftest = "none"` 与其它 `none` 比，`full` 的单独成表。

@@ -7,12 +7,22 @@ init:
 
 # 模拟器调用的是 `just dump --target core --isa riscv32im [--outDir <dir>]`，所以 flag 直接透传给 CLI（默认值在那边）；
 # 不给 --outDir 时布局是 build/<target>/<platform>/<isa> —— 板级则是 build/fpga/<board>/<isa>，
-# 即 Vivado 工作根所在的目录。`--target` 选层：core / tile / fpga。
+# 即 Vivado 工作根所在的目录。`--target` 选层：core / tile / fpga，另有 `subject` 只生成外部对象要摆的边界 RTL。
 
 # 把一个设计生成 Verilog。
 [group('build')]
 dump *ARGS:
     @mill --no-server nzea_cli.runMain nzea_cli.Main {{ ARGS }}
+
+# 把 subjects/<name> 整理成一个自包含目录。
+[group('build')]
+subject name:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{ justfile_directory() }}"
+    mill --no-server nzea_cli.runMain nzea_cli.Main --target subject --outDir build/subject-rtl
+    bash subjects/assemble.sh {{ name }} build/subject-rtl build/subject/{{ name }}
+    echo "assembled subjects/{{ name }} into $(pwd)/build/subject/{{ name }}"
 
 # 编译并放映周报：默认当天，也可给日期或 .typ 路径。
 [group('report')]

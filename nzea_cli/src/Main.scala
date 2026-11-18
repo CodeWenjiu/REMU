@@ -16,9 +16,9 @@ import nzea_top.{NzeaCore, NzeaCoreElaborate, NzeaCoreParameter, TopConfig, TopC
   * (`TopConfigArgs` → `CoreConfigArgs`, beside the baseline in `nzea_top`), and mainargs flattens the groups — the
   * flags stay `--isa` / `--defaultPc` — and accepts both spellings of a field name (`--defaultPc` and `--default-pc`).
   */
-@main(name = "nzea dump", doc = "Elaborate one design to Verilog. The core, tile and fpga targets are ported.")
+@main(name = "nzea dump", doc = "Elaborate one design to Verilog. The core, tile, subject and fpga targets are ported.")
 case class CliArgs(
-    @arg(doc = "which level to elaborate") target: String = "core",
+    @arg(doc = "which level to elaborate: core, tile, subject or fpga") target: String = "core",
     @arg(doc = "the platform the RTL is shaped for; an fpga build's platform is its --board") platform: String =
         "yosys",
     config: TopConfigArgs,
@@ -103,10 +103,11 @@ object Main:
         // Generating a level is that level's top's concern (`NzeaCoreElaborate` / `NzeaTileElaborate` / `FpgaElaborate`);
         // what stays here is the CLI's: lowering the linked circuit and writing the bodies that travel with the RTL.
         cli.target match
-            case "core" => dumpCore(cli.coreParameter, outDir)
-            case "tile" => dumpTile(cli.tileParameter, outDir)
-            case "fpga" => dumpFpga(cli, outDir)
-            case other  => require(false, s"unknown --target '$other' (ported: core, tile, fpga)")
+            case "core"    => dumpCore(cli.coreParameter, outDir)
+            case "tile"    => dumpTile(cli.tileParameter, outDir)
+            case "subject" => dumpSubject(cli.clockHz, outDir)
+            case "fpga"    => dumpFpga(cli, outDir)
+            case other     => require(false, s"unknown --target '$other' (ported: core, tile, subject, fpga)")
 
     private def dumpCore(parameter: NzeaCoreParameter, outDir: os.Path): Unit =
         NzeaCoreElaborate.withLinked(parameter): circuit =>
@@ -121,6 +122,13 @@ object Main:
             emitCounters(outDir, parameter.flow, NzeaTile.moduleName(parameter))
             DumpRegistry.emitAll(outDir)
         println(s"elaborated tile:${parameter.config.isa.name} into $outDir")
+
+    /** The subject level: not a design of this repository's, but the RTL every external design is measured behind
+      * ([[SubjectRtl]]). What a subject adds is its own design and the adapter to that boundary.
+      */
+    private def dumpSubject(clockHz: Int, outDir: os.Path): Unit =
+        SubjectRtl.emit(outDir, clockHz)
+        println(s"elaborated subject RTL into $outDir (clock $clockHz Hz)")
 
     /** The FPGA level: a board top, always shaped for synthesis — a board build is not a flow's choice, so `--flow`
       * does not reach it. Every part that is used registers its own artifacts as it is instantiated ([[DumpRegistry]]),

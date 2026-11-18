@@ -22,6 +22,9 @@ __pycache__
 # Side worktree holding the frozen pre-migration core (tag legacy-baseline)
 .oracle
 
+# The external checkouts subjects/<name>/filelist.f reads (subjects/<name>/<source.checkout>)
+subjects/*/ibex
+
 # Agent scratch
 /.sisyphus
 /.deepseek
