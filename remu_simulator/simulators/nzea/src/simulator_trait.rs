@@ -22,7 +22,7 @@ use crate::NzeaIsa;
 use crate::Watchdog;
 use crate::stat_schema::StatSchema;
 use crate::{CommitMsg, clear_nzea, set_nzea};
-use crate::{ensure_nzea_loaded, get_nzea_fns};
+use crate::{NzeaBuild, ensure_nzea_loaded, get_nzea_fns};
 use remu_isa::WordOps;
 use remu_isa::Xlen;
 use remu_isa::isa::IsaDef;
@@ -111,7 +111,7 @@ where
             .backend_args()
             .unwrap_or_else(|e| panic!("invalid --sim-opt: {e}"));
         backend_args
-            .assert_known_keys(&["action", "target", "watchdog"])
+            .assert_known_keys(&["action", "target", "watchdog", "icache", "dcache"])
             .unwrap_or_else(|e| panic!("invalid --sim-opt for nzea: {e}"));
         let target = backend_args
             .get("target")
@@ -121,20 +121,27 @@ where
             })
             .unwrap_or_default();
         let watchdog_spec = backend_args.get("watchdog");
-
-        let model_key = format!("{}:{}", target.as_str(), <P::ISA as IsaDef>::ISA_STR);
-        let model_c = CString::new(model_key.as_str()).expect("nzea model key contains null");
+        let build = NzeaBuild::new(
+            backend_args.get("icache").map(str::to_owned),
+            backend_args.get("dcache").map(str::to_owned),
+        );
+        if target == crate::NzeaTarget::Core && !build.is_baseline() {
+            panic!("invalid --sim-opt for nzea: icache/dcache need target=tile");
+        }
 
         let isa_str = <P::ISA as IsaDef>::ISA_STR;
         let xlen_bits = <<P::ISA as IsaDef>::XLEN as Xlen>::BITS;
-        if let Err(e) = ensure_nzea_loaded(&target, isa_str, xlen_bits) {
+        let model_key = build.model_key(target.as_str(), isa_str);
+        let model_c = CString::new(model_key.as_str()).expect("nzea model key contains null");
+
+        if let Err(e) = ensure_nzea_loaded(&target, isa_str, xlen_bits, &build) {
             panic!(
                 "nzea .so load failed for {}:{}: {e}",
                 target.as_str(),
                 isa_str
             );
         }
-        let fns = get_nzea_fns(target.as_str(), isa_str);
+        let fns = get_nzea_fns(target.as_str(), isa_str, &build);
         let sim_ptr = unsafe { fns.create(model_c.as_ptr() as *const i8) };
         assert!(
             !sim_ptr.is_null(),
@@ -154,7 +161,7 @@ where
         // The RTL's stats declaration is written by the same dump that produced
         // the model, next to `filelist.f`. Load it once here (handoff R1).
         let schema = StatSchema::load(
-            &crate::verilog_dir(target.as_str(), isa_str),
+            &crate::verilog_dir(target.as_str(), isa_str, build.slug()),
             target.top_module(),
         );
         Self {

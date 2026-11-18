@@ -27,6 +27,57 @@ use crate::NzeaTarget;
 use crate::dpi::NZEA_DPI_OPS;
 use crate::nzea_ffi::NzeaApi;
 
+/// The RTL-affecting build choices: one cache geometry per side, or none.
+/// `slug` names the build's own cache directory; empty means the target's
+/// baseline, which keeps the pre-existing directory layout.
+#[derive(Clone, Default)]
+pub(crate) struct NzeaBuild {
+    slug: String,
+    icache: Option<String>,
+    dcache: Option<String>,
+}
+
+impl NzeaBuild {
+    pub(crate) fn new(icache: Option<String>, dcache: Option<String>) -> Self {
+        let slug = if icache.is_none() && dcache.is_none() {
+            String::new()
+        } else {
+            let side = |value: &Option<String>| {
+                value
+                    .as_deref()
+                    .map(|s| {
+                        s.chars()
+                            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                            .collect::<String>()
+                    })
+                    .unwrap_or_else(|| "default".to_string())
+            };
+            format!("icache-{}-dcache-{}", side(&icache), side(&dcache))
+        };
+        Self {
+            slug,
+            icache,
+            dcache,
+        }
+    }
+
+    pub(crate) fn slug(&self) -> &str {
+        &self.slug
+    }
+
+    pub(crate) fn is_baseline(&self) -> bool {
+        self.slug.is_empty()
+    }
+
+    pub(crate) fn model_key(&self, target: &str, isa: &str) -> String {
+        if self.slug.is_empty() {
+            format!("{target}:{isa}")
+        } else {
+            format!("{target}:{isa}:{}", self.slug)
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Paths
 // ---------------------------------------------------------------------------
@@ -70,40 +121,41 @@ pub(crate) fn nzea_just(args: &[&OsStr]) -> Command {
     cmd
 }
 
-fn so_dir(target: &str, isa: &str) -> PathBuf {
-    find_workspace_root()
+fn so_dir(target: &str, isa: &str, slug: &str) -> PathBuf {
+    let base = find_workspace_root()
         .join("target")
         .join("remu-so")
         .join("nzea")
         .join(target)
-        .join(isa)
+        .join(isa);
+    if slug.is_empty() { base } else { base.join(slug) }
 }
 
-fn so_path(target: &str, isa: &str) -> PathBuf {
-    so_dir(target, isa).join("libnzea.so")
+fn so_path(target: &str, isa: &str, slug: &str) -> PathBuf {
+    so_dir(target, isa, slug).join("libnzea.so")
 }
 
-fn stamp_path(target: &str, isa: &str) -> PathBuf {
-    so_dir(target, isa).join("libnzea.stamp")
+fn stamp_path(target: &str, isa: &str, slug: &str) -> PathBuf {
+    so_dir(target, isa, slug).join("libnzea.stamp")
 }
 
-pub(crate) fn verilog_dir(target: &str, isa: &str) -> PathBuf {
-    so_dir(target, isa).join(format!("nzea-verilog/{target}/{isa}"))
+pub(crate) fn verilog_dir(target: &str, isa: &str, slug: &str) -> PathBuf {
+    so_dir(target, isa, slug).join(format!("nzea-verilog/{target}/{isa}"))
 }
 
-fn build_dir(target: &str, isa: &str) -> PathBuf {
-    so_dir(target, isa).join("verilator_build")
+fn build_dir(target: &str, isa: &str, slug: &str) -> PathBuf {
+    so_dir(target, isa, slug).join("verilator_build")
 }
 
-fn wrapper_obj(target: &str, isa: &str) -> PathBuf {
-    so_dir(target, isa).join("nzea_wrapper.o")
+fn wrapper_obj(target: &str, isa: &str, slug: &str) -> PathBuf {
+    so_dir(target, isa, slug).join("nzea_wrapper.o")
 }
 
 // ---------------------------------------------------------------------------
 // Source hash (per combination)
 // ---------------------------------------------------------------------------
 
-fn hash_nzea_sources(target: &str, isa: &str) -> String {
+fn hash_nzea_sources(target: &str, isa: &str, slug: &str) -> String {
     let mut hasher = Sha256::new();
     let nzea = nzea_dir();
 
@@ -127,6 +179,7 @@ fn hash_nzea_sources(target: &str, isa: &str) -> String {
     // Include target and isa in the hash (different ISAs produce different Verilog)
     hasher.update(target.as_bytes());
     hasher.update(isa.as_bytes());
+    hasher.update(slug.as_bytes());
 
     hasher
         .finalize()
@@ -161,13 +214,27 @@ fn hash_scala_files(hasher: &mut Sha256, dir: &Path) -> io::Result<()> {
 // Build libnzea.so for one (target, isa)
 // ---------------------------------------------------------------------------
 
-fn build_nzea_so(target: &NzeaTarget, isa_str: &str, xlen: u32) -> Result<(), String> {
+fn build_nzea_so(
+    target: &NzeaTarget,
+    isa_str: &str,
+    xlen: u32,
+    build: &NzeaBuild,
+) -> Result<(), String> {
     let t = target.as_str();
+    let slug = build.slug();
     let top_module = target.top_module();
     let nzea = nzea_dir();
-    let so_d = so_dir(t, isa_str);
-    let vlog = verilog_dir(t, isa_str);
-    let v_build = build_dir(t, isa_str);
+    let so_d = so_dir(t, isa_str, slug);
+    let vlog = verilog_dir(t, isa_str, slug);
+    let v_build = build_dir(t, isa_str, slug);
+    let prefix = format!(
+        "VTop_{t}_{isa_str}{}",
+        if slug.is_empty() {
+            String::new()
+        } else {
+            format!("_{}", slug.replace('-', "_"))
+        }
+    );
 
     fs::create_dir_all(&so_d).map_err(|e| format!("mkdir: {e}"))?;
 
@@ -189,6 +256,12 @@ fn build_nzea_so(target: &NzeaTarget, isa_str: &str, xlen: u32) -> Result<(), St
         OsStr::new("--outDir"),
         vlog.as_os_str(),
     ]);
+
+    for (flag, value) in [("--icache", &build.icache), ("--dcache", &build.dcache)] {
+        if let Some(value) = value {
+            dump.args([flag, value]);
+        }
+    }
 
     run_silent(&mut dump, &format!("just dump {t}:{isa_str}"))?;
     spinner.inc(format!("building model {t}:{isa_str}..."));
@@ -224,7 +297,6 @@ fn build_nzea_so(target: &NzeaTarget, isa_str: &str, xlen: u32) -> Result<(), St
     let files = append_memory_inits(&vlog, &verilog_rel, sv_files);
     let files_arg = files.join(" ");
     let makeflags = format!("CC=\"{ccache_cc}\" CXX=\"{ccache_cxx}\"");
-    let prefix = format!("VTop_{t}_{isa_str}");
     let cmd = format!(
         "cd '{}' && verilator --cc --build --vpi --trace-fst -MAKEFLAGS '{makeflags}' -CFLAGS -fPIC --Mdir {} --top-module {top_module} --prefix {prefix} {files_arg}",
         so_d.display(),
@@ -241,11 +313,10 @@ fn build_nzea_so(target: &NzeaTarget, isa_str: &str, xlen: u32) -> Result<(), St
 
     // --- Step 3: compile wrapper ---
     let wrapper_cc = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("c_src/nzea_wrapper.cpp");
-    let wrapper_o = wrapper_obj(t, isa_str);
+    let wrapper_o = wrapper_obj(t, isa_str, slug);
     let v_include = find_verilator_include()?;
 
     let mut wcmd = Command::new("g++");
-    let prefix = format!("VTop_{t}_{isa_str}");
     wcmd.arg("-std=c++17")
         .arg("-O2")
         .arg("-fPIC")
@@ -263,14 +334,17 @@ fn build_nzea_so(target: &NzeaTarget, isa_str: &str, xlen: u32) -> Result<(), St
         .arg("-Wno-sign-compare")
         .arg(format!("-DNZEA_MODEL_H=\"{prefix}.h\""))
         .arg(format!("-DNZEA_MODEL_TYPE={prefix}"))
-        .arg(format!("-DNZEA_MODEL_KEY=\"{t}:{isa_str}\""))
+        .arg(format!(
+            "-DNZEA_MODEL_KEY=\"{}\"",
+            build.model_key(t, isa_str)
+        ))
         .arg(format!("-DNZEA_XLEN={xlen}"));
 
     run_silent(&mut wcmd, &format!("wrapper compile {t}:{isa_str}"))?;
     spinner.inc(format!("linking {t}:{isa_str}..."));
 
     // --- Step 4: link .so ---
-    let so = so_path(t, isa_str);
+    let so = so_path(t, isa_str, slug);
     let so_tmp = so.with_extension("so.tmp");
     let mut cmd = Command::new("g++");
     cmd.arg("-shared").arg("-fPIC").arg("-o").arg(&so_tmp);
@@ -287,8 +361,8 @@ fn build_nzea_so(target: &NzeaTarget, isa_str: &str, xlen: u32) -> Result<(), St
     fs::rename(&so_tmp, &so).map_err(|e| format!("rename: {e}"))?;
 
     // Write stamp
-    let hash = hash_nzea_sources(t, isa_str);
-    fs::write(stamp_path(t, isa_str), &hash).map_err(|e| format!("write stamp: {e}"))?;
+    let hash = hash_nzea_sources(t, isa_str, slug);
+    fs::write(stamp_path(t, isa_str, slug), &hash).map_err(|e| format!("write stamp: {e}"))?;
 
     spinner.done();
     Ok(())
@@ -305,8 +379,9 @@ pub(crate) fn ensure_nzea_loaded(
     target: &NzeaTarget,
     isa_str: &str,
     xlen: u32,
+    build: &NzeaBuild,
 ) -> Result<(), String> {
-    let key = format!("{}:{}", target.as_str(), isa_str);
+    let key = build.model_key(target.as_str(), isa_str);
     let mut cache = NZEA_CACHE.lock().map_err(|e| format!("lock: {e}"))?;
     if cache.is_none() {
         *cache = Some(HashMap::new());
@@ -315,16 +390,17 @@ pub(crate) fn ensure_nzea_loaded(
 
     if !map.contains_key(&key) {
         let t = target.as_str();
-        let so = so_path(t, isa_str);
-        let stamp = stamp_path(t, isa_str);
+        let slug = build.slug();
+        let so = so_path(t, isa_str, slug);
+        let stamp = stamp_path(t, isa_str, slug);
 
         let fresh = so.exists() && stamp.exists() && {
             let stored = fs::read_to_string(&stamp).unwrap_or_default();
-            stored == hash_nzea_sources(t, isa_str)
+            stored == hash_nzea_sources(t, isa_str, slug)
         };
 
         if !fresh {
-            build_nzea_so(target, isa_str, xlen)?;
+            build_nzea_so(target, isa_str, xlen, build)?;
         }
 
         let cont: Container<NzeaApi> =
@@ -340,8 +416,12 @@ pub(crate) fn ensure_nzea_loaded(
 
 /// Get the cached function table for a combination.
 /// Panics if `ensure_nzea_loaded` wasn't called first.
-pub(crate) fn get_nzea_fns(target: &str, isa_str: &str) -> &'static Container<NzeaApi> {
-    let key = format!("{}:{}", target, isa_str);
+pub(crate) fn get_nzea_fns(
+    target: &str,
+    isa_str: &str,
+    build: &NzeaBuild,
+) -> &'static Container<NzeaApi> {
+    let key = build.model_key(target, isa_str);
     let cache = NZEA_CACHE.lock().expect("nzea cache lock");
     let map = cache.as_ref().expect("nzea cache not initialized");
     // Safety: entries are boxed (a rehash cannot move them) and the map is
