@@ -195,6 +195,24 @@ object BenchTimerSimTest extends TestSuite:
            |      errors = errors + 1;
            |    end
            |
+           |    // 5 and 7 cycles land in the 4..7 bucket, 3 cycles in 2..3; the warmup's 2 cycles is not counted.
+           |    if (dut.bucket00.stat_bench_timer_bucket_00 !== 0) begin
+           |      $display("bucket 00: want 0, got %0d", dut.bucket00.stat_bench_timer_bucket_00);
+           |      errors = errors + 1;
+           |    end
+           |    if (dut.bucket01.stat_bench_timer_bucket_01 !== 1) begin
+           |      $display("bucket 01: want 1, got %0d", dut.bucket01.stat_bench_timer_bucket_01);
+           |      errors = errors + 1;
+           |    end
+           |    if (dut.bucket02.stat_bench_timer_bucket_02 !== 2) begin
+           |      $display("bucket 02: want 2, got %0d", dut.bucket02.stat_bench_timer_bucket_02);
+           |      errors = errors + 1;
+           |    end
+           |    if (dut.bucket03.stat_bench_timer_bucket_03 !== 0) begin
+           |      $display("bucket 03: want 0, got %0d", dut.bucket03.stat_bench_timer_bucket_03);
+           |      errors = errors + 1;
+           |    end
+           |
            |    if (errors == 0) $display("BENCH_TIMER: PASS");
            |    else $display("BENCH_TIMER: FAIL (%0d errors)", errors);
            |    $finish;

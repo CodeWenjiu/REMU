@@ -107,6 +107,7 @@ remu 侧已有未提交的 simulator 改动；本文件只列 nzea 侧已定的�
 
 - `bench_cycle`：仿真器报告的对象时钟拍数。
 - `stat_bench_timer_{steps,last,max,min,sum}`：timer。
+- `stat_bench_timer_bucket_NN`：每步区间的 32 桶对数直方图。
 - `stat_core_*`：core 的计数器。
 - `stat_icache_*` / `stat_dcache_*` / `stat_arm_*` 等：tile 的设备计数器。
 

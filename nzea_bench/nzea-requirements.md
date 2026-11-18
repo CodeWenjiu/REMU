@@ -74,6 +74,7 @@ dump：core 顶层的总线替身固定一拍回答，平台存储路径只存�
 
 - core：`stat_core_*`、`stat_bench_timer_*`
 - tile：`stat_core_*`、`stat_bench_timer_*`、`stat_icache_*`、`stat_arm_*` 等
+- `stat_bench_timer_bucket_NN`：每步区间的 32 桶对数直方图（`NN` 为 00–31，桶内为 `[2^NN, 2^(NN+1))` 拍）
 - 仿真器另外报告 `bench_cycle`（`cycle_count`），与对象同一时钟、同一起点。
 
 ## 4. 验收

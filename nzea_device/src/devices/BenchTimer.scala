@@ -29,9 +29,14 @@ import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
   * It is real hardware in both flows and asks the simulator for nothing: the aggregates are declared as ordinary
   * `stat_*` counters, so a host reads them exactly as it reads any other counter. There is no DPI call.
   *
+  * The per-step distribution is a 32-bucket logarithmic histogram: bucket `i` counts the measured steps whose interval
+  * lies in `[2^i, 2^(i+1))` cycles, and the last bucket also holds everything at or above `2^31`. Each bucket is an
+  * ordinary counter named `stat_..._bucket_NN`, so a host reads the whole distribution the same way it reads the
+  * aggregates; a median or p99 is then computed off the counters, at the resolution the buckets give.
+  *
   * The interval is the number of cycles between the two stores as the device sees them. Both stores travel the same bus
   * path, so their equal latency cancels; `last` is one more than the register's value because the start cycle itself
-  * counts. The first pair after reset is warmup and is dropped from the aggregates.
+  * counts. The first pair after reset is warmup and is dropped from the aggregates and the histogram.
   */
 case class BenchTimerParameter(
     addrWidth: Int,
@@ -64,6 +69,13 @@ class BenchTimerProbe(parameter: BenchTimerParameter) extends DVBundle[BenchTime
 object BenchTimer extends Generator[BenchTimerParameter, BenchTimerLayers, BenchTimerIO, BenchTimerProbe]:
     override def moduleName(parameter: BenchTimerParameter): String = "BenchTimer"
 
+    val Buckets: Int = 32
+
+    private def bucketDoc(index: Int): String =
+        val lower = BigInt(1) << index
+        if index == Buckets - 1 then s"measured steps of $lower cycles or more"
+        else s"measured steps of $lower to ${(BigInt(1) << (index + 1)) - 1} cycles"
+
     def architecture(parameter: BenchTimerParameter) =
         val io = summon[Interface[BenchTimerIO]]
         given ClockScope = ClockScope.posedge(io.clock)
@@ -90,6 +102,10 @@ object BenchTimer extends Generator[BenchTimerParameter, BenchTimerLayers, Bench
         val fire = io.bus.req.valid & io.bus.req.ready
         val offset = subWrap(io.bus.req.bits.addr, BigInt(parameter.base).U(parameter.addrWidth), parameter.addrWidth)
         val isWrite = io.bus.req.bits.wen
+        val interval = addWrap(count, 1.U(wide), wide)
+        val measured = fire & isWrite & (offset === 4.U(parameter.addrWidth)) & !warm
+        val bucket = (0 until Buckets).foldLeft[Referable[UInt]](0.U(5)): (acc, index) =>
+            (interval >= (BigInt(1) << index).U(wide)) ? (index.U(5), acc)
 
         when(running) {
             count := addWrap(count, 1.U(wide), wide)
@@ -101,7 +117,6 @@ object BenchTimer extends Generator[BenchTimerParameter, BenchTimerLayers, Bench
                 count := 0.U(wide)
             }.otherwise {
                 when(offset === 4.U(parameter.addrWidth)) {
-                    val interval = addWrap(count, 1.U(wide), wide)
                     running := false.B
                     // The first interval after reset is warmup (cold caches, cold branch history); it is dropped
                     // here so the aggregates are the same distribution a host would keep.
@@ -151,3 +166,71 @@ object BenchTimer extends Generator[BenchTimerParameter, BenchTimerLayers, Bench
         minStat.set(true.B, minCycles)
         val sumStat = parameter.stats.stat("sum", BusRegions.Bus, "sum of the recorded control steps, in cycles")
         sumStat.set(true.B, sum)
+
+        val bucket00 = parameter.stats.stat("bucket_00", BusRegions.Bus, bucketDoc(0))
+        val bucket01 = parameter.stats.stat("bucket_01", BusRegions.Bus, bucketDoc(1))
+        val bucket02 = parameter.stats.stat("bucket_02", BusRegions.Bus, bucketDoc(2))
+        val bucket03 = parameter.stats.stat("bucket_03", BusRegions.Bus, bucketDoc(3))
+        val bucket04 = parameter.stats.stat("bucket_04", BusRegions.Bus, bucketDoc(4))
+        val bucket05 = parameter.stats.stat("bucket_05", BusRegions.Bus, bucketDoc(5))
+        val bucket06 = parameter.stats.stat("bucket_06", BusRegions.Bus, bucketDoc(6))
+        val bucket07 = parameter.stats.stat("bucket_07", BusRegions.Bus, bucketDoc(7))
+        val bucket08 = parameter.stats.stat("bucket_08", BusRegions.Bus, bucketDoc(8))
+        val bucket09 = parameter.stats.stat("bucket_09", BusRegions.Bus, bucketDoc(9))
+        val bucket10 = parameter.stats.stat("bucket_10", BusRegions.Bus, bucketDoc(10))
+        val bucket11 = parameter.stats.stat("bucket_11", BusRegions.Bus, bucketDoc(11))
+        val bucket12 = parameter.stats.stat("bucket_12", BusRegions.Bus, bucketDoc(12))
+        val bucket13 = parameter.stats.stat("bucket_13", BusRegions.Bus, bucketDoc(13))
+        val bucket14 = parameter.stats.stat("bucket_14", BusRegions.Bus, bucketDoc(14))
+        val bucket15 = parameter.stats.stat("bucket_15", BusRegions.Bus, bucketDoc(15))
+        val bucket16 = parameter.stats.stat("bucket_16", BusRegions.Bus, bucketDoc(16))
+        val bucket17 = parameter.stats.stat("bucket_17", BusRegions.Bus, bucketDoc(17))
+        val bucket18 = parameter.stats.stat("bucket_18", BusRegions.Bus, bucketDoc(18))
+        val bucket19 = parameter.stats.stat("bucket_19", BusRegions.Bus, bucketDoc(19))
+        val bucket20 = parameter.stats.stat("bucket_20", BusRegions.Bus, bucketDoc(20))
+        val bucket21 = parameter.stats.stat("bucket_21", BusRegions.Bus, bucketDoc(21))
+        val bucket22 = parameter.stats.stat("bucket_22", BusRegions.Bus, bucketDoc(22))
+        val bucket23 = parameter.stats.stat("bucket_23", BusRegions.Bus, bucketDoc(23))
+        val bucket24 = parameter.stats.stat("bucket_24", BusRegions.Bus, bucketDoc(24))
+        val bucket25 = parameter.stats.stat("bucket_25", BusRegions.Bus, bucketDoc(25))
+        val bucket26 = parameter.stats.stat("bucket_26", BusRegions.Bus, bucketDoc(26))
+        val bucket27 = parameter.stats.stat("bucket_27", BusRegions.Bus, bucketDoc(27))
+        val bucket28 = parameter.stats.stat("bucket_28", BusRegions.Bus, bucketDoc(28))
+        val bucket29 = parameter.stats.stat("bucket_29", BusRegions.Bus, bucketDoc(29))
+        val bucket30 = parameter.stats.stat("bucket_30", BusRegions.Bus, bucketDoc(30))
+        val bucket31 = parameter.stats.stat("bucket_31", BusRegions.Bus, bucketDoc(31))
+        Seq(
+            bucket00,
+            bucket01,
+            bucket02,
+            bucket03,
+            bucket04,
+            bucket05,
+            bucket06,
+            bucket07,
+            bucket08,
+            bucket09,
+            bucket10,
+            bucket11,
+            bucket12,
+            bucket13,
+            bucket14,
+            bucket15,
+            bucket16,
+            bucket17,
+            bucket18,
+            bucket19,
+            bucket20,
+            bucket21,
+            bucket22,
+            bucket23,
+            bucket24,
+            bucket25,
+            bucket26,
+            bucket27,
+            bucket28,
+            bucket29,
+            bucket30,
+            bucket31
+        ).zipWithIndex.foreach: (handle, index) =>
+            handle.set(measured & (bucket === index.U(5)), addWrap(handle.value, 1.U(wide), wide))
