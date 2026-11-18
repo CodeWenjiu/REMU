@@ -169,12 +169,19 @@ or pass multiple pairs space-separated.
 | Key | Values | Example |
 |-----|--------|---------|
 | `target` | `core`, `tile` (default: `tile`) | `--sim-opt target=tile` |
+| `icache` | a cache geometry, or `none` (tile only) | `--sim-opt icache=none` |
+| `dcache` | a cache geometry, or `none` (tile only) | `--sim-opt dcache=none` |
 | `watchdog` | `5`, `3x10`, `3x0.5`, `test`, `off` | `--sim-opt watchdog=3x10` |
 
 ```sh
 --sim-opt target=core watchdog=5            # multiple pairs in one --sim-opt
 --sim-opt target=core --sim-opt watchdog=5  # or repeat --sim-opt
 ```
+
+`icache` / `dcache` are the dump flags of the tile (`none`, or a geometry);
+leaving them out keeps nzea's baseline (both caches built). Each combination
+has its own model cache directory, so a cached and an uncached tile can be
+alternated. `target=core` rejects them.
 
 > **RTL (nzea) runs: benchmark sizing & watchdog**
 >
@@ -207,6 +214,10 @@ remu_cli --elf app.elf --isa riscv32im --platform nzea --batch \
 remu_cli --elf app.elf --isa riscv32im --platform nzea --batch \
   --startup '{' step 10000 '}' and '{' func trace wave-form on '}' and '{' continue '}' and '{' stat print '}' --sim-opt watchdog=5
 
+# Write the same statistics as JSON to a file (no UART output mixed in):
+remu_cli --elf app.elf --isa riscv32im --platform nzea --batch \
+  --startup '{' step 10000 '}' and '{' stat json target/stats.json '}' --sim-opt watchdog=5
+
 # Watchdog with custom misses × interval (2 × 0.5s = 1s timeout):
 remu_cli --elf app.elf --isa riscv32im --platform nzea --batch \
   --startup '{' continue '}' --sim-opt watchdog=2x0.5
@@ -225,6 +236,7 @@ remu_cli --elf app.elf --isa riscv32im --platform nzea --batch \
 | `func trace instruction on/off` | Toggle instruction tracing |
 | `func trace wave-form on/off` | Toggle waveform tracing |
 | `stat [print\|raw\|<name\|region>]` | Print statistics: everything (`print`, default), raw counters only (`raw`), or one counter/derived entry (its dependency counters included) or a region, by name |
+| `stat json PATH [print\|raw\|<name\|region>]` | Write the same selection to `PATH` as a `remu-stat/1` JSON document |
 | `breakpoint set ADDR` | Set breakpoint |
 | `breakpoint del ADDR` | Delete breakpoint |
 | `quit` | Exit |
@@ -242,6 +254,15 @@ regions, the derived expressions and their formatting; remu hardcodes nothing.
 An unknown name fails with the available names/regions; a build without a
 schema fails with a clear error (no fallback numbers); an unavailable derived
 value prints `n/a (reason)` instead of a fabricated number.
+
+`stat json PATH` writes the same selection to a file instead of the terminal,
+as pretty-printed JSON with `"schema": "remu-stat/1"`: one object per region,
+and one typed entry per statistic. A counter is
+`{"kind":"counter","name":…,"value":42}`; a derived value is
+`{"kind":"derived","name":…,"value":0.5,"unit":"","digits":4,"display":"0.5000"}`,
+with `value: null` when the expression has no finite result and `display`
+keeping the exact printable form. A path (not stdout) is the destination
+because stdout also carries the program's own UART prints.
 
 ### Exit Codes
 
