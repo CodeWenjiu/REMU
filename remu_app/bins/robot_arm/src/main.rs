@@ -22,7 +22,7 @@ use kinematics::prelude::{Avoiding, Chain, Task, Vec3};
 use libm::{roundf, sinf, sqrtf};
 use remu_hal::{
     MOTION_BLOCKED, MOTION_MAX_POINTS, MOTION_REACHED, MOTION_RUNNING, MOTION_UNREACHABLE,
-    MTIME_TICK_HZ, SCAN_RAYS_MAX, armview_alive, commit, exit_success, read_angle_incr,
+    MTIME_TICK_HZ, SCAN_RAYS_MAX, armview_alive, bench_start, bench_stop, commit, exit_success, read_angle_incr,
     read_angle_min, read_motion, read_mtime, read_n_rays, read_nq, read_nu, read_origin_x,
     read_origin_y, read_origin_z, read_range, read_range_max, read_timestep, set_steps, set_target,
     write_motion_ack, write_motion_status,
@@ -156,6 +156,7 @@ impl Controller {
         let ms = read_mtime().wrapping_sub(self.t0) * 1000 / MTIME_TICK_HZ;
         let t = ms as f32 / 1000.0;
 
+        bench_start();
         self.motion.poll();
         if self.motion.active() {
             self.target = self.motion.advance(self.target);
@@ -177,6 +178,7 @@ impl Controller {
         self.motion.report(residual.pos, residual.gap);
 
         self.publish(t);
+        bench_stop();
         self.telemetry(t, residual.pos, residual.gap);
         self.tick = self.tick.wrapping_add(1);
         self.wait(ms);

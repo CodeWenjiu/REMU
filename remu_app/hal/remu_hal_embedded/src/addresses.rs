@@ -24,3 +24,6 @@ pub(crate) const KEYBOARD_BASE: usize = 0x8800_2000;
 /// SiFive test finisher base address (default: sifive_test_finisher@0x0010_0000).
 #[cfg(not(platform_spike))]
 pub(crate) const SIFIVE_TEST_FINISHER_BASE: usize = 0x0010_0000;
+
+/// Benchmark step timer base address (nzea: bench_timer@0x0020_0000).
+pub(crate) const BENCH_TIMER_BASE: usize = 0x0020_0000;

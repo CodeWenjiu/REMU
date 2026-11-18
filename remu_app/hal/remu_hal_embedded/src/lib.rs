@@ -15,7 +15,7 @@ extern crate alloc;
 extern crate panic_halt;
 
 remu_macro::mod_prv!(
-    addresses, app_args, arm, cpu, display, heap, scan, motion, time, trap, uart, exit
+    addresses, app_args, arm, bench, cpu, display, heap, scan, motion, time, trap, uart, exit
 );
 
 pub use alloc::{boxed::Box, string::String, vec::Vec};
@@ -24,6 +24,7 @@ pub use arm::{
     ARM_QPOS_MAX, ARM_TARGETS_MAX, armview_alive, commit, read_commits, read_nq, read_nu,
     read_qpos, read_time, read_timestep, set_steps, set_target,
 };
+pub use bench::{bench_start, bench_stop};
 pub use display::{
     DisplaySize, FB_BASE, FB_HEIGHT, FB_WIDTH, KeyState, MouseState, display_alive, fb_base,
     frame_done, put_pixel, read_disp_h, read_disp_size, read_disp_w, read_key, read_key_buttons,

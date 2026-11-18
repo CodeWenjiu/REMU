@@ -116,12 +116,18 @@ pub use remu_hal_macros::entry;
 #[cfg(target_os = "none")]
 pub use remu_hal_embedded::{MTIME_TICK_HZ, app_args, exit_failure, exit_success, read_mtime};
 
+#[cfg(target_os = "none")]
+pub use remu_hal_embedded::{bench_start, bench_stop};
+
 /// Bare-metal entry delegate used by [`entry`]'s cfg-guarded embedded copy.
 #[cfg(target_os = "none")]
 pub use remu_hal_embedded::entry as rt_entry;
 
 #[cfg(any(unix, windows))]
 pub use remu_hal_host::{MTIME_TICK_HZ, read_mtime};
+
+#[cfg(any(unix, windows))]
+pub use remu_hal_host::{bench_start, bench_stop};
 
 /// rcore arm (U-mode user programs): the same API, served by syscalls. No
 /// display/input devices until the kernel grows those syscalls.

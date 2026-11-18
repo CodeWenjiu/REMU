@@ -16,13 +16,14 @@
 //! only on `remu_hal`.
 
 remu_macro::mod_prv!(
-    arm, display, exit, keyboard, mouse, scan, motion, time, window, world
+    arm, bench, display, exit, keyboard, mouse, scan, motion, time, window, world
 );
 
 pub use arm::{
     ARM_QPOS_MAX, ARM_TARGETS_MAX, armview_alive, commit, read_commits, read_nq, read_nu,
     read_qpos, read_time, read_timestep, set_steps, set_target,
 };
+pub use bench::{bench_start, bench_stop};
 pub use display::{
     DisplaySize, FB_HEIGHT, FB_WIDTH, display_alive, fb_base, frame_done, put_pixel, read_disp_h,
     read_disp_size, read_disp_w,
