@@ -82,7 +82,7 @@ impl NzeaBuild {
 // Paths
 // ---------------------------------------------------------------------------
 
-fn nzea_dir() -> PathBuf {
+pub(crate) fn nzea_dir() -> PathBuf {
     let ws = find_workspace_root();
     env::var("NZEA_DIR")
         .map(PathBuf::from)
@@ -155,7 +155,7 @@ fn wrapper_obj(target: &str, isa: &str, slug: &str) -> PathBuf {
 // Source hash (per combination)
 // ---------------------------------------------------------------------------
 
-fn hash_nzea_sources(target: &str, isa: &str, slug: &str) -> String {
+fn hash_nzea_sources(target: &NzeaTarget, isa: &str, slug: &str) -> String {
     let mut hasher = Sha256::new();
     let nzea = nzea_dir();
 
@@ -176,8 +176,14 @@ fn hash_nzea_sources(target: &str, isa: &str, slug: &str) -> String {
         }
     }
 
+    // A subject's RTL is not generated from the Scala tree: its own description
+    // and adapter are what this build is made of.
+    if let Some(dir) = target.subject_dir() {
+        hash_dir_files(&mut hasher, &dir).ok();
+    }
+
     // Include target and isa in the hash (different ISAs produce different Verilog)
-    hasher.update(target.as_bytes());
+    hasher.update(target.as_str().as_bytes());
     hasher.update(isa.as_bytes());
     hasher.update(slug.as_bytes());
 
@@ -204,6 +210,28 @@ fn hash_scala_files(hasher: &mut Sha256, dir: &Path) -> io::Result<()> {
         if file_type.is_dir() {
             hash_scala_files(hasher, &path)?;
         } else if file_type.is_file() && path.extension().is_some_and(|e| e == "scala") {
+            hasher.update(&fs::read(&path)?);
+        }
+    }
+    Ok(())
+}
+
+/// Hash the files a subject is described by (its TOML, file list, adapter and
+/// stats declaration). The external checkout is pinned by `subject.toml`'s
+/// commit instead of being read file by file.
+fn hash_dir_files(hasher: &mut Sha256, dir: &Path) -> io::Result<()> {
+    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let hashable = path
+            .extension()
+            .is_some_and(|e| e == "toml" || e == "f" || e == "sv" || e == "svh");
+        if hashable {
+            hasher.update(path.file_name().unwrap_or_default().as_encoded_bytes());
             hasher.update(&fs::read(&path)?);
         }
     }
@@ -247,23 +275,42 @@ fn build_nzea_so(
         return Err("build failed".into());
     }
 
-    let mut dump = nzea_just(&[
-        OsStr::new("dump"),
-        OsStr::new("--target"),
-        OsStr::new(t),
-        OsStr::new("--isa"),
-        OsStr::new(isa_str),
-        OsStr::new("--outDir"),
-        vlog.as_os_str(),
-    ]);
+    match target.subject() {
+        Some(subject) => {
+            if subject.isa != isa_str {
+                return Err(format!(
+                    "subject {} is built for {}, not {isa_str}",
+                    subject.name, subject.isa
+                ));
+            }
+            // `just subject` assembles the adapter and the shared boundary RTL
+            // into `build/subject/<name>`; the build keeps a copy, so this
+            // target's Verilog sits beside its .so like any other target's.
+            let mut assemble = nzea_just(&[OsStr::new("subject"), OsStr::new(&subject.name)]);
+            run_silent(&mut assemble, &format!("just subject {}", subject.name))?;
+            let assembled = nzea.join("build").join("subject").join(&subject.name);
+            copy_tree(&assembled, &vlog)?;
+        }
+        None => {
+            let mut dump = nzea_just(&[
+                OsStr::new("dump"),
+                OsStr::new("--target"),
+                OsStr::new(t),
+                OsStr::new("--isa"),
+                OsStr::new(isa_str),
+                OsStr::new("--outDir"),
+                vlog.as_os_str(),
+            ]);
 
-    for (flag, value) in [("--icache", &build.icache), ("--dcache", &build.dcache)] {
-        if let Some(value) = value {
-            dump.args([flag, value]);
+            for (flag, value) in [("--icache", &build.icache), ("--dcache", &build.dcache)] {
+                if let Some(value) = value {
+                    dump.args([flag, value]);
+                }
+            }
+
+            run_silent(&mut dump, &format!("just dump {t}:{isa_str}"))?;
         }
     }
-
-    run_silent(&mut dump, &format!("just dump {t}:{isa_str}"))?;
     spinner.inc(format!("building model {t}:{isa_str}..."));
 
     // --- Step 2: verilator --cc --build ---
@@ -297,10 +344,21 @@ fn build_nzea_so(
     let files = append_memory_inits(&vlog, &verilog_rel, sv_files);
     let files_arg = files.join(" ");
     let makeflags = format!("CC=\"{ccache_cc}\" CXX=\"{ccache_cxx}\"");
+    // An external design keeps its own lint waivers (or none): its warnings are
+    // the upstream's, so only errors stop this build. Its hand-written state is
+    // also not all reset, and Verilator would otherwise give every uninitialised
+    // variable a fresh random value per run — the same input would then produce
+    // a different cycle count each time.
+    let warnings = if target.subject().is_some() {
+        " -Wno-fatal --x-initial 0"
+    } else {
+        ""
+    };
     let cmd = format!(
-        "cd '{}' && verilator --cc --build --vpi --trace-fst -MAKEFLAGS '{makeflags}' -CFLAGS -fPIC --Mdir {} --top-module {top_module} --prefix {prefix} {files_arg}",
+        "cd '{}' && verilator --cc --build --vpi --trace-fst -MAKEFLAGS '{makeflags}' -CFLAGS -fPIC --Mdir {} -I{} --top-module {top_module} --prefix {prefix}{warnings} {files_arg}",
         so_d.display(),
-        v_build.display()
+        v_build.display(),
+        vlog.display()
     );
 
     let mut vcmd = Command::new("sh");
@@ -361,7 +419,7 @@ fn build_nzea_so(
     fs::rename(&so_tmp, &so).map_err(|e| format!("rename: {e}"))?;
 
     // Write stamp
-    let hash = hash_nzea_sources(t, isa_str, slug);
+    let hash = hash_nzea_sources(target, isa_str, slug);
     fs::write(stamp_path(t, isa_str, slug), &hash).map_err(|e| format!("write stamp: {e}"))?;
 
     spinner.done();
@@ -396,7 +454,7 @@ pub(crate) fn ensure_nzea_loaded(
 
         let fresh = so.exists() && stamp.exists() && {
             let stored = fs::read_to_string(&stamp).unwrap_or_default();
-            stored == hash_nzea_sources(t, isa_str, slug)
+            stored == hash_nzea_sources(target, isa_str, slug)
         };
 
         if !fresh {
@@ -462,6 +520,24 @@ impl StepSpinner {
         let _ = writeln!(io::stderr(), "{}", msg.into());
         self.handle.stop();
     }
+}
+
+/// Replace `dst` with a copy of `src` (one flat directory, as assembled).
+fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    if dst.exists() {
+        fs::remove_dir_all(dst).map_err(|e| format!("rm {}: {e}", dst.display()))?;
+    }
+    fs::create_dir_all(dst).map_err(|e| format!("mkdir {}: {e}", dst.display()))?;
+    let entries = fs::read_dir(src).map_err(|e| format!("read {}: {e}", src.display()))?;
+    for entry in entries.flatten() {
+        let from = entry.path();
+        if from.is_file() {
+            let to = dst.join(entry.file_name());
+            fs::copy(&from, &to)
+                .map_err(|e| format!("copy {} -> {}: {e}", from.display(), to.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn append_memory_inits(verilog_dir: &Path, prefix: &str, mut files: Vec<String>) -> Vec<String> {

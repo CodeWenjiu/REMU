@@ -90,6 +90,10 @@ where
     pending_bus_error: Option<Box<BusError>>,
     /// Total clock cycles executed (each cycle() = one clock).
     cycle_count: u64,
+    /// A design that streams no commits — an external subject — is stepped by
+    /// the clock: one `step` is one cycle, and the watchdog feeds on cycles
+    /// instead of on retired instructions.
+    free_running: bool,
     /// The RTL's stats declaration (`<Design>.stats.toml` next to `filelist.f`),
     /// loaded once per model build/load. `Ok(None)` = this build exposes no
     /// stats; `Err` = the file is present but unusable. Both are reported when
@@ -125,7 +129,7 @@ where
             backend_args.get("icache").map(str::to_owned),
             backend_args.get("dcache").map(str::to_owned),
         );
-        if target == crate::NzeaTarget::Core && !build.is_baseline() {
+        if !matches!(target, crate::NzeaTarget::Tile) && !build.is_baseline() {
             panic!("invalid --sim-opt for nzea: icache/dcache need target=tile");
         }
 
@@ -149,7 +153,9 @@ where
             model_key
         );
 
-        // The design answers the CLINT window itself.
+        // The design answers the CLINT window itself, external designs
+        // included: the platform's time base is RTL everywhere, so a program's
+        // second does not depend on the host's clock.
         let state = State::new_with_externally_implemented_devices(
             opt.state.clone(),
             tracer.clone(),
@@ -178,6 +184,7 @@ where
             breakpoint_apply_next: false,
             pending_exit_code: None,
             pending_bus_error: None,
+            free_running: target.subject().is_some(),
             cycle_count: 0,
             schema,
         }
@@ -221,6 +228,24 @@ where
         // a local in Harness::new; it is then moved into the Harness struct and the old address
         // becomes invalid. In step_once, self is the final location, so we must set it again.
         set_nzea(self as *mut Self);
+        if self.free_running {
+            self.cycle::<TRACE>();
+            if let Some(ec) = self.pending_exit_code.take() {
+                return Err(SimulatorInnerError::ProgramExit(ec));
+            }
+            if let Some(e) = self.pending_bus_error.take() {
+                return Err(from_state_error(StateError::BusError(e)));
+            }
+            if let Some(ref wd) = self.watchdog {
+                wd.feed(self.cycle_count);
+            }
+            if self.cycle_count.is_multiple_of(1024)
+                && let Some(err) = self.take_stop()
+            {
+                return Err(err);
+            }
+            return Ok(());
+        }
         let mut cycle_count: u64 = 0;
         while self.commit_buffer.is_empty() {
             if let Some(ec) = self.pending_exit_code.take() {
