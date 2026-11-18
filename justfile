@@ -104,7 +104,7 @@ wave path:
 # 板子的 Vivado 工程、比特流与 ILA 抓取。
 mod fpga 'nzea_fpga/justfile'
 
-# ---- board tools (probe/) ----
+# ---- board tools (crates/probe/) ----
 # 工具箱只和已编程的板子打交道，不依赖核心源码。两个 recipe 都是纯透传：
 # 子命令与它们的默认值住在工具自己的 `--help` 里，这里不再存第二份。
 

@@ -13,4 +13,4 @@ name = "asm2hex"
 path = "src/lib.rs"
 
 [dependencies]
-clap = { workspace = true }
+clap.workspace = true

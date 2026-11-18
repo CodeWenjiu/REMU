@@ -314,7 +314,7 @@ ls -l /dev/serial/by-id/
 # → usb-1a86_USB_Serial-if00-port0 -> ../../ttyUSB1
 ```
 
-The `probe` crate (`probe/cli`, binary `target/release/probe` in the repo's Cargo workspace, reached as
+The `probe` crate (`crates/probe/cli`, binary `target/release/probe` in the repo's Cargo workspace, reached as
 `just probe <cmd>`) is the host tool for the whole loop, and the board now carries both its ends — the loader (RX)
 and the tile's 16550 (TX), one line, both told 115200:
 
@@ -339,7 +339,7 @@ What the program may assume (the contract is the tool's, not documented anywhere
 overrun the byte time (87 µs); with caches enabled it could — poll LSR.THRE before that day.
 
 Note: `probe` and `pulse` are members of one repo-level Cargo workspace (`Cargo.toml` at the repo root, members
-under `probe/` and `pulse/`); `linkedProjects` in `.zed/settings.json` lists that single manifest, and it disables
+under `crates/probe/` and `crates/pulse/`); `linkedProjects` in `.zed/settings.json` lists that single manifest, and it disables
 rust-analyzer auto-discovery — a *new, separate* Rust workspace would have to be added there or rust-analyzer will
 silently not load it.
 

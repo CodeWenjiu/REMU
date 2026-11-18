@@ -11,7 +11,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 winnow = { workspace = true }
 wellen = { workspace = true }
-clap = { workspace = true, features = [ "derive", "color", "env" ] }
+clap.workspace = true
 tabled = { workspace = true }
 
 [lints]

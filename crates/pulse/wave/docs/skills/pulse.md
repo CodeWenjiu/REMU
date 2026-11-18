@@ -199,7 +199,7 @@ constantly false.
 Stdlib functions may be used inside `.pulse` event files too (e.g.
 `bp.pulse` defines `fetch_continue = fetch_fire ->1 1`). Adding a template
 function is a one-line entry in
-`pulse/wave/src/cmd/property/expr/std.pulse`; value-level built-ins (like
+`crates/pulse/wave/src/cmd/property/expr/std.pulse`; value-level built-ins (like
 `change` and `is_x`) live in `stdlib.rs` as a named whitelist + evaluator
 branch — only add those when the template language cannot express the
 semantics (value history needs `read_value` across cycles, which templates

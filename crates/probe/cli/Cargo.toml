@@ -9,8 +9,8 @@ name = "probe"
 path = "src/main.rs"
 
 [dependencies]
-clap = { workspace = true }
+clap.workspace = true
 libc = { workspace = true }
 object = { workspace = true }
 nzea_macro = { workspace = true }
-asm2hex = { path = "../asm2hex" }
+asm2hex.workspace = true
