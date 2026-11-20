@@ -1,3 +1,6 @@
+#![cfg_attr(any(target_os = "none", target_os = "rcore"), no_std, no_main)]
+#![allow(unexpected_cfgs)]
+
 // `hello_world` — one `main`, every platform.
 //
 // Output goes through the unified `remu_hal::println!`, which each platform

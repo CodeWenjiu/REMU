@@ -1,3 +1,6 @@
+#![cfg_attr(any(target_os = "none", target_os = "rcore"), no_std, no_main)]
+#![allow(unexpected_cfgs)]
+
 // A minimal Slint UI demo running on remu (embedded) and host.
 //
 // Demonstrates keyboard (global key-pressed callback) and mouse

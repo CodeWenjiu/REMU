@@ -1,3 +1,6 @@
+#![cfg_attr(any(target_os = "none", target_os = "rcore"), no_std, no_main)]
+#![allow(unexpected_cfgs)]
+
 // A NES emulator running on remu, driven by the vendored `runes_core`, with a
 // Slint launcher menu for selecting embedded ROMs.
 //

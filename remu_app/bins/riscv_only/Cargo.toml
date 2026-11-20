@@ -12,9 +12,5 @@ remu_hal = { path = "../../hal/remu_hal" }
 [package.metadata.remu]
 isas = ["riscv32i", "riscv32im", "riscv32imac", "riscv64im"]
 
-[[bin]]
-name = "remu_app_riscv_only"
-path = "../../hal/remu_hal_embedded/templates/app_entry.rs"
-
 [lints]
 workspace = true

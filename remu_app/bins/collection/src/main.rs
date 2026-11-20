@@ -1,3 +1,6 @@
+#![cfg_attr(any(target_os = "none", target_os = "rcore"), no_std, no_main)]
+#![allow(unexpected_cfgs)]
+
 use remu_hal::{Box, String, Vec, exit_success};
 
 #[remu_hal::entry]

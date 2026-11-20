@@ -1,3 +1,6 @@
+#![cfg_attr(any(target_os = "none", target_os = "rcore"), no_std, no_main)]
+#![allow(unexpected_cfgs)]
+
 // Panda controller: drives a Franka Emika Panda (7 joint servos + 1
 // gripper channel) through the arm device registers. The host loads the
 // Menagerie scene declared by `[package.metadata.remu] env.REMU_ARM_MODEL`;
@@ -22,10 +25,10 @@ use kinematics::prelude::{Avoiding, Chain, Task, Vec3};
 use libm::{roundf, sinf, sqrtf};
 use remu_hal::{
     MOTION_BLOCKED, MOTION_MAX_POINTS, MOTION_REACHED, MOTION_RUNNING, MOTION_UNREACHABLE,
-    MTIME_TICK_HZ, SCAN_RAYS_MAX, armview_alive, bench_start, bench_stop, commit, exit_success, read_angle_incr,
-    read_angle_min, read_motion, read_mtime, read_n_rays, read_nq, read_nu, read_origin_x,
-    read_origin_y, read_origin_z, read_range, read_range_max, read_timestep, set_steps, set_target,
-    write_motion_ack, write_motion_status,
+    MTIME_TICK_HZ, SCAN_RAYS_MAX, armview_alive, bench_start, bench_stop, commit, exit_success,
+    read_angle_incr, read_angle_min, read_motion, read_mtime, read_n_rays, read_nq, read_nu,
+    read_origin_x, read_origin_y, read_origin_z, read_range, read_range_max, read_timestep,
+    set_steps, set_target, write_motion_ack, write_motion_status,
 };
 
 /// Arm chain length, generated from the model (`mjcf`); the gripper rides the

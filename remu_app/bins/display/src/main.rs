@@ -1,3 +1,6 @@
+#![cfg_attr(any(target_os = "none", target_os = "rcore"), no_std, no_main)]
+#![allow(unexpected_cfgs)]
+
 // AM video test 的 Rust 移植：N×N 彩色螺旋刷动画。
 //
 // 参考 https://github.com/NJU-ProjectN/am-kernels/blob/master/tests/am-tests/src/tests/video.c

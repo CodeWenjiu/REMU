@@ -17,10 +17,6 @@ mjcf = { path = "mjcf" }
 [lints]
 workspace = true
 
-[[bin]]
-name = "remu_app_robot_arm"
-path = "../../hal/remu_hal_embedded/templates/app_entry.rs"
-
 [package.metadata.remu]
 # MJCF scene loaded by the arm view; the MuJoCo crate wraps it with its
 # compiler/meshdir template. `mjcf` generates the app's kinematics from this

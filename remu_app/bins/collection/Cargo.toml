@@ -8,7 +8,3 @@ remu_hal = { path = "../../hal/remu_hal" }
 
 [lints]
 workspace = true
-
-[[bin]]
-name = "remu_app_collection"
-path = "../../hal/remu_hal_embedded/templates/app_entry.rs"

@@ -1,3 +1,6 @@
+#![cfg_attr(any(target_os = "none", target_os = "rcore"), no_std, no_main)]
+#![allow(unexpected_cfgs)]
+
 // 60 个发光点沿轨道运行的 shader（来自 glslsandbox）。
 //
 // 每个点围绕中心做螺旋运动：x 相位 `θ·t`、y 相位 `θ−t`，颜色随时间
