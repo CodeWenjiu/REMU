@@ -76,6 +76,10 @@ pub(crate) struct SpikeApi {
     #[dlopen2_name = "spike_difftest_sync_regs_to_spike"]
     sync_regs_to_spike: unsafe extern "C" fn(ctx: SpikeDifftestCtx, regs: *const DifftestRegs),
 
+    /// Set the device-driven interrupt lines (MSIP/MTIP/MEIP) in Spike's `mip`.
+    #[dlopen2_name = "spike_difftest_set_mip"]
+    set_mip: unsafe extern "C" fn(ctx: SpikeDifftestCtx, bits: u32),
+
     #[dlopen2_name = "spike_difftest_get_vlenb"]
     get_vlenb: unsafe extern "C" fn(ctx: SpikeDifftestCtx) -> usize,
 

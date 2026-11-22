@@ -1,5 +1,5 @@
-use remu_isa::isa::v::VConfig;
 use remu_isa::isa::reg::{Csr as CsrKind, PrivMode, VectorCsrState};
+use remu_isa::isa::v::VConfig;
 
 #[derive(Clone)]
 pub struct Csr<C: VConfig> {
@@ -13,6 +13,10 @@ pub struct Csr<C: VConfig> {
     pub mcause: u32,
     pub mtval: u32,
     pub mip: u32,
+
+    /// Interrupt lines raised by devices (CLINT and friends). Kept apart from
+    /// `mip` so a software `csrw mip` cannot erase them; merged on read.
+    pub device_irq: u32,
 
     // Supervisor Trap Setup / Handling (ch2: U/S-mode switching).
     // `sstatus` is a *view* of `mstatus` (its low bits); we store the same
@@ -46,6 +50,7 @@ impl<C: VConfig> Default for Csr<C> {
             mcause: 0,
             mtval: 0,
             mip: 0,
+            device_irq: 0,
             sstatus: 0,
             sie: 0,
             stvec: 0,
@@ -269,7 +274,7 @@ impl<C: VConfig> Csr<C> {
             CsrKind::Mepc => self.mepc,
             CsrKind::Mcause => self.mcause,
             CsrKind::Mtval => self.mtval,
-            CsrKind::Mip => self.mip,
+            CsrKind::Mip => self.mip | self.device_irq,
             CsrKind::Sstatus => self.sstatus_read(),
             CsrKind::Sie => self.mie & 0x222, // S-mode view of mie (SSIE/STIE/SEIE)
             CsrKind::Stvec => self.stvec,
@@ -277,7 +282,7 @@ impl<C: VConfig> Csr<C> {
             CsrKind::Sepc => self.sepc,
             CsrKind::Scause => self.scause,
             CsrKind::Stval => self.stval,
-            CsrKind::Sip => self.mip & 0x222, // S-mode view of mip
+            CsrKind::Sip => (self.mip | self.device_irq) & 0x222, // S-mode view of mip
             CsrKind::Vstart => self.vector.vstart(),
             CsrKind::Vxsat => self.vector.vxsat() & 1,
             CsrKind::Vxrm => self.vector.vxrm() & 3,
@@ -301,7 +306,11 @@ impl<C: VConfig> Csr<C> {
             CsrKind::Mepc => self.mepc = value,
             CsrKind::Mcause => self.mcause = value,
             CsrKind::Mtval => self.mtval = value,
-            CsrKind::Mip => self.mip = value,
+            CsrKind::Mip => {
+                // MTIP/MSIP/MEIP are driven by devices; only SSIP is writable.
+                let mask = remu_isa::isa::reg::irq::MIP_SOFTWARE_WRITABLE;
+                self.mip = (self.mip & !mask) | (value & mask);
+            }
             CsrKind::Sstatus => self.sstatus_write(value),
             CsrKind::Sie => self.mie = (self.mie & !0x222) | (value & 0x222),
             CsrKind::Stvec => self.stvec = value,

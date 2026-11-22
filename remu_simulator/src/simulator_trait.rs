@@ -21,8 +21,8 @@ pub trait SimulatorCore<P: StatePolicy> {
     /// Callback when a trace option is toggled via func. Upper layer calls this after applying the change.
     /// Default: no-op. Simulators (e.g. nzea) may open waveform file on first Wavetrace enable.
     #[inline(always)]
-    fn on_trace_change(&mut self, _kind: TraceKind, _enabled: bool) {
-        let _ = (_kind, _enabled);
+    fn on_trace_change(&mut self, kind: TraceKind, enabled: bool) {
+        let _ = (kind, enabled);
     }
 
     fn state(&self) -> &State<P>;
@@ -57,8 +57,25 @@ pub trait SimulatorCore<P: StatePolicy> {
     }
 
     #[inline(always)]
-    fn sync_regs_from(&mut self, _reg: &RiscvReg<P::ISA>) {
+    fn sync_regs_from(&mut self, reg: &RiscvReg<P::ISA>) {
         // Default: no-op. Ref simulators (remu, spike) override to sync regs from DUT.
+        let _ = reg;
+    }
+
+    /// Inject the device-driven interrupt lines sampled by the DUT.
+    ///
+    /// A reference model has no devices of its own, so the DUT is the only
+    /// source of pending bits: it decides *when* a line is asserted, and every
+    /// ref must observe the same bitmap at the same instruction. Injecting the
+    /// bitmap (instead of the DUT's trap state) keeps the ref responsible for
+    /// priority, cause encoding and the `mstatus` transition.
+    ///
+    /// Called every step; implementations that pay a real cost per call (e.g. an
+    /// FFI hop) drop values identical to the previous one themselves.
+    /// Default: no-op.
+    #[inline(always)]
+    fn sync_irq(&mut self, device_bits: u32) {
+        let _ = device_bits;
     }
 
     #[inline(always)]
@@ -113,7 +130,8 @@ pub trait SimulatorDut: SimulatorCore<<Self as SimulatorDut>::Policy> {
     /// grouping/order are applied by the platform implementation; `Err` carries
     /// a user-facing message (unknown query, missing schema, build mismatch).
     #[inline(always)]
-    fn platform_stats(&self, _cmd: &StatCmd) -> Result<Vec<StatGroup>, String> {
+    fn platform_stats(&self, cmd: &StatCmd) -> Result<Vec<StatGroup>, String> {
+        let _ = cmd;
         Ok(vec![])
     }
 }

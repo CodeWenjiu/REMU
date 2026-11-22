@@ -36,6 +36,34 @@ impl Mcause {
     }
 }
 
+/// Interrupt line positions as they appear in `mie` / `mip` (RISC-V privileged).
+pub mod irq {
+    pub const SSIP: u32 = 1 << 1;
+    pub const MSIP: u32 = 1 << 3;
+    pub const STIP: u32 = 1 << 5;
+    pub const MTIP: u32 = 1 << 7;
+    pub const SEIP: u32 = 1 << 9;
+    pub const MEIP: u32 = 1 << 11;
+
+    /// Machine-level lines a platform can raise today.
+    pub const MACHINE: u32 = MSIP | MTIP | MEIP;
+
+    /// Bits software may write through `mip`; the rest are device-driven.
+    pub const MIP_SOFTWARE_WRITABLE: u32 = SSIP;
+}
+
+/// Interrupt cause for a pending bit (`1 << irq`), or `None` if the line has no
+/// machine-level cause in this implementation.
+#[inline(always)]
+pub fn irq_cause(bit: u32) -> Option<Mcause> {
+    match bit {
+        irq::MSIP => Some(Mcause::MachineSoftwareInterrupt),
+        irq::MTIP => Some(Mcause::MachineTimerInterrupt),
+        irq::MEIP => Some(Mcause::MachineExternalInterrupt),
+        _ => None,
+    }
+}
+
 #[derive(Debug, PartialEq, Clone, Copy, Eq, EnumString, Display, FromRepr)]
 #[repr(u16)]
 #[strum(ascii_case_insensitive)]

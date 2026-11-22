@@ -99,6 +99,30 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorRemu<P, IS_DUT> {
         crate::riscv::execute(self, decoded, pc)
     }
 
+    /// Ask the devices which lines they assert, latch the answer, and take a
+    /// pending interrupt, if any, at the current instruction boundary. Returns
+    /// whether a trap was entered.
+    ///
+    /// The fast path samples once per batch (the loop body stays untouched);
+    /// the difftest path samples before every instruction, because a reference
+    /// model checks every step and would otherwise observe a pending window one
+    /// batch earlier or later than the DUT.
+    #[inline(always)]
+    fn poll_irq(&mut self) -> bool {
+        if IS_DUT {
+            let device_bits = self.state.bus.irq_pending();
+            self.state.irq_sample(device_bits);
+        }
+        let pc = *self.state.reg.pc;
+        match self.state.take_pending_irq(pc) {
+            Some(target) => {
+                *self.state.reg.pc = target;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Execute one instruction at `pc`, returning the next PC without touching
     /// `state.reg.pc` (the caller decides when to sync). `data_ptr` is the
     /// I-cache backing pointer, taken once by the caller so LLVM can keep it
@@ -179,12 +203,22 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorCore<P> for SimulatorRemu<
     }
 
     #[inline(always)]
+    fn sync_irq(&mut self, device_bits: u32) {
+        self.state.irq_sample(device_bits);
+    }
+
+    #[inline(always)]
     fn take_observer_events(&mut self) -> Vec<remu_state::bus::ObserverEvent> {
         SimulatorCore::state_mut(self).bus.take_observer_events()
     }
 
     #[inline(always)]
     fn step_once<const TRACE: u64>(&mut self) -> Result<(), SimulatorInnerError> {
+        // Trap entry retires nothing; a reference model's `step` returns the
+        // same way, so both sides stay on the handler's first instruction.
+        if self.poll_irq() {
+            return Ok(());
+        }
         let pc = *self.state.reg.pc;
         // Safety: the I-cache is never moved or dropped while `self` is alive.
         let data_ptr = unsafe { (*&raw mut self.icache).as_mut_ptr() };
@@ -206,6 +240,7 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorCore<P> for SimulatorRemu<
             i += 1;
         }
         *self.state.reg.pc = pc;
+        self.poll_irq();
         Ok(())
     }
 
@@ -356,8 +391,8 @@ mod tests {
 
     use remu_isa::WordOps;
     use remu_isa::Xlen;
-    use remu_isa::isa::RV32IM_zve32x_zvl128b;
     use remu_isa::isa::IsaDef;
+    use remu_isa::isa::RV32IM_zve32x_zvl128b;
     use remu_isa::isa::reg::{RegAccess, VectorCsrState, VrState};
 
     use crate::ExecuteContext;
@@ -432,6 +467,138 @@ mod tests {
                 false,
             ),
         }
+    }
+
+    #[test]
+    fn clint_timer_interrupt_reaches_the_core() {
+        use remu_isa::isa::reg::irq;
+        use remu_state::bus::BusOption;
+
+        let tracer: remu_types::TracerDyn = Rc::new(RefCell::new(NoTracer));
+        let mut state = remu_state::State::<P>::new(
+            remu_state::StateOption {
+                bus: BusOption {
+                    mem_base: None,
+                    mem_addon: Vec::new(),
+                    dev_base: None,
+                    dev_addon: Vec::new(),
+                    mem: Vec::new(),
+                    // No explicit device list: the built-in set (uart16550,
+                    // sifive_test_finisher, clint) applies.
+                    devices: Vec::new(),
+                    elf: None,
+                    firmware: None,
+                    app: None,
+                    app_args: None,
+                },
+                reg: remu_state::reg::RegOption {
+                    init_pc: 0x8000_0000,
+                },
+            },
+            tracer,
+            true,
+        );
+
+        state.reg.csr.mtvec = 0x8000_1000;
+        state.reg.csr.mie = irq::MTIP;
+        state.reg.csr.set_mstatus_mie(true);
+
+        // A deadline in the past: the comparator line is asserted right away.
+        state.bus.write_64(0x0200_4000, 0).unwrap();
+        let lines = state.bus.irq_pending();
+        assert_eq!(lines & irq::MTIP, irq::MTIP, "CLINT raises MTIP");
+
+        state.irq_sample(lines);
+        let target = state
+            .take_pending_irq(x(0x8000_0200))
+            .expect("timer interrupt taken");
+
+        assert_eq!(target, x(0x8000_1000));
+        assert_eq!(state.reg.csr.mcause, 0x8000_0007);
+        assert_eq!(state.reg.csr.mepc, 0x8000_0200);
+    }
+
+    fn sim_with_pending_irq() -> super::SimulatorRemu<P, true> {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        use remu_isa::isa::reg::irq;
+        use remu_simulator::SimulatorCore;
+
+        let tracer: remu_types::TracerDyn = Rc::new(RefCell::new(NoTracer));
+        let opt = remu_simulator::SimulatorOption {
+            state: remu_state::StateOption {
+                bus: remu_state::bus::BusOption {
+                    mem_base: None,
+                    mem_addon: Vec::new(),
+                    dev_base: None,
+                    dev_addon: Vec::new(),
+                    mem: Vec::new(),
+                    devices: Vec::new(),
+                    elf: None,
+                    firmware: None,
+                    app: None,
+                    app_args: None,
+                },
+                reg: remu_state::reg::RegOption {
+                    init_pc: 0x8000_0000,
+                },
+            },
+            sim_opt: Vec::new(),
+        };
+        let mut sim =
+            super::SimulatorRemu::<P, true>::new(opt, tracer, Arc::new(AtomicBool::new(false)));
+
+        {
+            let state = SimulatorCore::state_mut(&mut sim);
+            // 0x8000_0000: `jal x0, 0` (spin), 0x8000_0100: `nop` (handler).
+            state.bus.write_32(0x8000_0000, 0x0000_006F).unwrap();
+            state.bus.write_32(0x8000_0100, 0x0000_0013).unwrap();
+            state.reg.csr.mtvec = 0x8000_0100;
+            state.reg.csr.mie = irq::MTIP;
+            state.reg.csr.set_mstatus_mie(true);
+            // A deadline in the past: MTIP is asserted at the first sample.
+            state.bus.write_64(0x0200_4000, 0).unwrap();
+        }
+        sim
+    }
+
+    #[test]
+    fn polling_takes_the_trap_at_the_boundary() {
+        use remu_simulator::SimulatorCore;
+
+        let mut sim = sim_with_pending_irq();
+
+        // Fast path: the batch retires `max` instructions, then the trap is
+        // taken at the boundary, so mepc is the first instruction not executed.
+        sim.run_batch::<0>(4).unwrap();
+        assert_eq!(*sim.state().reg.pc, x(0x8000_0100));
+        assert_eq!(sim.state().reg.csr.mcause, 0x8000_0007);
+        assert_eq!(sim.state().reg.csr.mepc, 0x8000_0000);
+
+        // MIE was cleared on entry, so the still-asserted line does not fire
+        // again; the handler's first instruction executes normally.
+        sim.step_once::<0>().unwrap();
+        assert_eq!(*sim.state().reg.pc, x(0x8000_0104));
+        assert_eq!(sim.state().reg.csr.mepc, 0x8000_0000);
+    }
+
+    #[test]
+    fn step_once_enters_trap_without_retiring() {
+        use remu_simulator::SimulatorCore;
+
+        let mut sim = sim_with_pending_irq();
+
+        // A reference model's `step` returns as soon as it takes the trap; the
+        // DUT must not execute the handler's first instruction in that step.
+        sim.step_once::<0>().unwrap();
+        assert_eq!(*sim.state().reg.pc, x(0x8000_0100));
+        assert_eq!(sim.state().reg.csr.mcause, 0x8000_0007);
+        assert_eq!(sim.state().reg.csr.mepc, 0x8000_0000);
+
+        // MIE was cleared on entry, so the next step runs the handler.
+        sim.step_once::<0>().unwrap();
+        assert_eq!(*sim.state().reg.pc, x(0x8000_0104));
     }
 
     /// Adapters must derive the next PC from the `pc` argument.

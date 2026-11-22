@@ -58,6 +58,12 @@ impl<C: PlatformConfig> Harness<C> {
             .step_once::<TRACE>()
             .map_err(SimulatorError::Dut)?;
         if <C::Ref as SimulatorRef<C::Policy>>::ENABLE {
+            // Interrupts are external inputs: the DUT owns the device pending
+            // bits, the ref only observes them. Push the sampled bitmap before
+            // the ref steps so both take the same trap at the same instruction.
+            // Duplicate values are dropped by the sink.
+            let irq = self.dut_model.state().irq_device_bits();
+            self.ref_model.sync_irq(irq);
             let events = self.dut_model.take_observer_events();
             let need_sync = events
                 .iter()
@@ -147,7 +153,7 @@ impl<C: PlatformConfig> Harness<C> {
     }
 
     pub fn run_steps(&mut self, max_steps: Option<usize>) -> Result<RunOutcome, HarnessError> {
-        const BATCH: usize = 4096;
+        const BATCH: usize = 1024;
         if self.run_state == RunState::Exit {
             return Ok(RunOutcome::Done);
         }

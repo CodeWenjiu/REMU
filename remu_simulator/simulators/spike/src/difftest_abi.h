@@ -102,6 +102,16 @@ void spike_difftest_sync_regs_to_spike(spike_difftest_ctx_t* ctx,
                                        const difftest_regs_t* regs);
 
 /**
+ * Set the device-driven interrupt lines (MSIP/MTIP/MEIP) in Spike's `mip`.
+ *
+ * The DUT owns the peripherals, so it decides when a line is asserted; the
+ * Spike reference has no devices of its own and must observe the same bitmap.
+ * Software-written `mip` bits are not touched: both sides produce those by
+ * executing the same CSR instruction.
+ */
+void spike_difftest_set_mip(spike_difftest_ctx_t* ctx, uint32_t bits);
+
+/**
  * Bytes per vector register (VLEN/8). 0 when no V extension.
  */
 size_t spike_difftest_get_vlenb(spike_difftest_ctx_t* ctx);

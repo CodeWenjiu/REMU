@@ -30,6 +30,9 @@ pub struct SimulatorSpike<P: SimulatorPolicy> {
     ctx: Option<SpikeDifftestCtx>,
     tracer: TracerDyn,
     bus_option: BusOption,
+    /// Last interrupt bitmap pushed into Spike. Identical values are dropped
+    /// here so the caller does not have to track them.
+    last_irq: u32,
     _marker: PhantomData<P>,
 }
 
@@ -58,6 +61,7 @@ impl<P: SimulatorPolicy> SimulatorCore<P> for SimulatorSpike<P> {
                 ctx: None,
                 tracer,
                 bus_option,
+                last_irq: 0,
                 _marker: PhantomData,
             };
         }
@@ -72,6 +76,7 @@ impl<P: SimulatorPolicy> SimulatorCore<P> for SimulatorSpike<P> {
                     ctx: None,
                     tracer,
                     bus_option,
+                    last_irq: 0,
                     _marker: PhantomData,
                 };
             }
@@ -112,9 +117,7 @@ impl<P: SimulatorPolicy> SimulatorCore<P> for SimulatorSpike<P> {
                     spike_fns.copy_mem(ctx.unwrap(), base, ptr, size);
                 }
             }
-            let expected_vlenb =
-                P::ISA::VLENB
-                    as usize;
+            let expected_vlenb = P::ISA::VLENB as usize;
             let spike_vlenb = unsafe { spike_fns.get_vlenb(ctx.unwrap()) };
             assert!(
                 spike_vlenb == expected_vlenb,
@@ -130,6 +133,7 @@ impl<P: SimulatorPolicy> SimulatorCore<P> for SimulatorSpike<P> {
             ctx,
             tracer,
             bus_option,
+            last_irq: 0,
             _marker: PhantomData,
         }
     }
@@ -165,15 +169,24 @@ impl<P: SimulatorPolicy> SimulatorCore<P> for SimulatorSpike<P> {
             unsafe { fns.sync_regs_to_spike(ctx, &regs) };
         }
 
-        let vlenb =
-            P::ISA::VLENB
-                as usize;
+        let vlenb = P::ISA::VLENB as usize;
         if vlenb > 0 {
             if let Some(ctx) = self.ctx {
                 let bytes = reg.vr.raw_bytes();
                 unsafe { fns.sync_vr_to_spike(ctx, bytes.as_ptr(), bytes.len()) };
             }
         }
+    }
+
+    fn sync_irq(&mut self, device_bits: u32) {
+        let Some(ctx) = self.ctx else {
+            return;
+        };
+        if device_bits == self.last_irq {
+            return;
+        }
+        self.last_irq = device_bits;
+        unsafe { get_spike_fns().set_mip(ctx, device_bits) };
     }
 
     fn regs_diff(&self, dut_reg: &RiscvReg<P::ISA>) -> Vec<DifftestMismatchItem> {
@@ -257,9 +270,7 @@ impl<P: SimulatorPolicy> SimulatorCore<P> for SimulatorSpike<P> {
             }
         }
 
-        let vlenb =
-            P::ISA::VLENB
-                as usize;
+        let vlenb = P::ISA::VLENB as usize;
         if vlenb > 0 {
             let vr_ptr = unsafe { fns.get_vr_ptr(ctx) };
             if !vr_ptr.is_null() {

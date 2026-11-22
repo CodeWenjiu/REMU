@@ -88,6 +88,30 @@ fn csr_write_dirties_vector_state(k: CsrKind, old: u32, new: u32) -> bool {
         )
 }
 
+/// Cause CSRs keep the interrupt flag at bit 31 in the 32-bit CSR model; on
+/// RV64 the architectural flag is bit 63. Convert at the guest boundary.
+#[inline(always)]
+fn cause_guest_read<P: remu_state::StatePolicy>(k: CsrKind, value: u32) -> u64 {
+    let wide = <<P::ISA as remu_isa::isa::IsaDef>::XLEN as Xlen>::BITS == 64
+        && matches!(k, CsrKind::Mcause | CsrKind::Scause);
+    if wide {
+        (u64::from(value) & 0x7FFF_FFFF) | (u64::from(value >> 31) << 63)
+    } else {
+        u64::from(value)
+    }
+}
+
+#[inline(always)]
+fn cause_guest_write<P: remu_state::StatePolicy>(k: CsrKind, value: u64) -> u32 {
+    let wide = <<P::ISA as remu_isa::isa::IsaDef>::XLEN as Xlen>::BITS == 64
+        && matches!(k, CsrKind::Mcause | CsrKind::Scause);
+    if wide {
+        (value as u32 & 0x7FFF_FFFF) | (((value >> 63) as u32) << 31)
+    } else {
+        value as u32
+    }
+}
+
 #[inline(always)]
 fn do_csr<P: remu_state::StatePolicy>(
     state: &mut remu_state::State<P>,
@@ -101,7 +125,7 @@ fn do_csr<P: remu_state::StatePolicy>(
     state.reg.gpr.raw_write(
         decoded.rd.into(),
         <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
-            old_val as u64,
+            cause_guest_read::<P>(k, old_val),
         ),
     );
     if csr_write_dirties_vector_state(k, old_val, new_val) {
@@ -178,10 +202,11 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
         return Ok(UNKNOWN::trap_illegal_instruction(state, pc));
     }
     let old = state.reg.read_csr(k);
+    let rs1_raw = state.reg.gpr.raw_read(decoded.rs1.into()).to_u64();
     let new_val = match csr_inst {
-        SystemInst::Csrrw => state.reg.gpr.raw_read(decoded.rs1.into()).to_u32(),
-        SystemInst::Csrrs => old | state.reg.gpr.raw_read(decoded.rs1.into()).to_u32(),
-        SystemInst::Csrrc => old & !state.reg.gpr.raw_read(decoded.rs1.into()).to_u32(),
+        SystemInst::Csrrw => cause_guest_write::<P>(k, rs1_raw),
+        SystemInst::Csrrs => old | cause_guest_write::<P>(k, rs1_raw),
+        SystemInst::Csrrc => old & !cause_guest_write::<P>(k, rs1_raw),
         SystemInst::Csrrwi => decoded.rs1 as u32,
         SystemInst::Csrrsi => old | (decoded.rs1 as u32),
         SystemInst::Csrrci => old & !(decoded.rs1 as u32),

@@ -6,7 +6,7 @@ use crate::{bus::Bus, reg::riscv::RiscvReg};
 
 remu_macro::mod_pub!(reg, bus);
 remu_macro::mod_pub!(prelude, flow);
-remu_macro::mod_prv!(error);
+remu_macro::mod_prv!(error, irq);
 
 pub use error::StateError;
 pub use flow::{

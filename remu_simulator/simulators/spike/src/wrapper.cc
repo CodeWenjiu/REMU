@@ -248,6 +248,13 @@ uint32_t spike_difftest_get_csr(spike_difftest_ctx_t* ctx, uint16_t csr_addr)
 {
     if (!ctx || !ctx->proc) return 0;
     reg_t val = ctx->proc->get_csr(static_cast<int>(csr_addr));
+    if (csr_addr == CSR_MCAUSE || csr_addr == CSR_SCAUSE) {
+        /* The difftest CSR protocol is 32-bit, while on RV64 the interrupt bit
+         * is bit 63. Fold it into bit 31 so the flag survives truncation and an
+         * interrupt still differs from an exception with the same cause code. */
+        if (val & (uint64_t(1) << 63))
+            val = (val & 0x7FFF'FFFFu) | (uint64_t(1) << 31);
+    }
     return static_cast<uint32_t>(val);
 }
 
@@ -264,6 +271,15 @@ void spike_difftest_sync_regs_to_spike(spike_difftest_ctx_t* ctx,
     if (ctx && ctx->proc && regs) {
         sync_regs_to_spike(regs, ctx->proc);
     }
+}
+
+void spike_difftest_set_mip(spike_difftest_ctx_t* ctx, uint32_t bits)
+{
+    if (!ctx || !ctx->proc) return;
+    /* Only the device-driven lines. Software can only write SSIP through `mip`,
+     * and both sides get that by executing the same CSR instruction. */
+    const reg_t mask = MIP_MSIP | MIP_MTIP | MIP_MEIP;
+    ctx->proc->get_state()->mip->backdoor_write_with_mask(mask, reg_t(bits) & mask);
 }
 
 size_t spike_difftest_get_vlenb(spike_difftest_ctx_t* ctx)

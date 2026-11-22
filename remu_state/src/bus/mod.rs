@@ -60,6 +60,9 @@ fn validate_layout(specs: &[MemRegionSpec], devices: &[(DeviceConfig, Box<dyn De
 pub struct Bus<I: IsaDef, O: BusObserver> {
     memory: Memory,
     device: Box<[(DeviceConfig, Box<dyn DeviceAccess>)]>,
+    /// Indices of devices that have interrupt outputs (`DeviceKind::irq_lines`
+    /// is non-zero). Everything else is never polled.
+    irq_sources: Box<[usize]>,
     /// Reset PC when a firmware image (`--firmware`) is loaded: its ELF entry.
     /// `None` = no firmware, the caller's `--init-pc` applies unchanged.
     firmware_entry: Option<usize>,
@@ -203,6 +206,12 @@ impl<I: IsaDef, O: BusObserver> Bus<I, O> {
 
         Self {
             memory,
+            irq_sources: devices
+                .iter()
+                .enumerate()
+                .filter(|(_, (cfg, _))| cfg.kind.irq_lines() != 0)
+                .map(|(index, _)| index)
+                .collect(),
             device: devices.into_boxed_slice(),
             firmware_entry,
             boot_info_addr,
@@ -232,6 +241,20 @@ impl<I: IsaDef, O: BusObserver> Bus<I, O> {
     #[inline(always)]
     pub fn take_observer_events(&mut self) -> Vec<observer::ObserverEvent> {
         self.observer.get_events_and_clear()
+    }
+
+    /// Interrupt lines asserted by devices right now (a `mip` bitmap).
+    ///
+    /// Only devices that declare interrupt outputs are queried, and only the
+    /// lines they own are kept.
+    #[inline]
+    pub fn irq_pending(&self) -> u32 {
+        let mut mask = 0;
+        for &index in self.irq_sources.iter() {
+            let (cfg, dev) = &self.device[index];
+            mask |= dev.irq_pending() & cfg.kind.irq_lines();
+        }
+        mask
     }
 
     pub fn mem_regions_for_difftest(&mut self) -> Vec<(usize, *mut u8, usize)> {

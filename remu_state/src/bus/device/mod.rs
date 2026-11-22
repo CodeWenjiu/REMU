@@ -123,11 +123,24 @@ pub(crate) trait DeviceAccess: Send + Sync {
 
     /// Attach a memory region pointer to this device (called after `Memory` is
     /// built, for devices whose `extra_mem_regions` were allocated). Default: no-op.
-    fn attach_mem_region(&mut self, _base: usize, _ptr: *mut u8, _size: usize) {}
+    fn attach_mem_region(&mut self, base: usize, ptr: *mut u8, size: usize) {
+        let _ = (base, ptr, size);
+    }
 
     /// Inject the device dependency context. Called right after construction,
     /// before `attach_mem_region`. Default: no-op.
-    fn attach_context(&mut self, _ctx: &DeviceContext) {}
+    fn attach_context(&mut self, ctx: &DeviceContext) {
+        let _ = ctx;
+    }
+
+    /// Interrupt lines this device asserts right now, as a `mip` bitmap.
+    ///
+    /// Only devices whose [`DeviceKind::irq_lines`] is non-zero are ever asked.
+    /// A device holds no notion of "now": it evaluates its condition when
+    /// asked, reading whatever clock it depends on inside this method.
+    fn irq_pending(&self) -> u32 {
+        0
+    }
 
     fn read_8(&mut self, offset: usize) -> Result<u8, BusError> {
         let _ = offset;
@@ -202,6 +215,17 @@ impl DeviceKind {
             Self::Arm => "arm",
             Self::Scan => "scan",
             Self::Motion => "motion",
+        }
+    }
+
+    /// The interrupt lines this kind of device can drive, as a `mip` bitmap.
+    /// 0 = the device has no interrupt output at all.
+    #[inline]
+    pub const fn irq_lines(self) -> u32 {
+        match self {
+            // Core-local software and timer interrupts.
+            Self::Clint => remu_isa::isa::reg::irq::MSIP | remu_isa::isa::reg::irq::MTIP,
+            _ => 0,
         }
     }
 
