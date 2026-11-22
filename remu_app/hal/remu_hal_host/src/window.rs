@@ -56,18 +56,25 @@ enum Wake {
 pub(crate) trait AuxWindow {
     fn redraw(&mut self);
     fn resize(&mut self, size: winit::dpi::PhysicalSize<u32>);
-    fn scale_factor_changed(&mut self, _scale: f64) {}
+    fn scale_factor_changed(&mut self, scale: f64) {
+        let _ = scale;
+    }
     fn cursor_moved(&mut self, x: f64, y: f64);
     fn pointer_exited(&mut self);
     fn set_left(&mut self, down: bool);
-    fn set_right(&mut self, _down: bool) {}
-    fn modifiers(&mut self, _shift: bool, _ctrl: bool, _alt: bool) {}
+    fn set_right(&mut self, down: bool) {
+        let _ = down;
+    }
+    fn modifiers(&mut self, shift: bool, ctrl: bool, alt: bool) {
+        let _ = (shift, ctrl, alt);
+    }
     fn wheel(&mut self, delta: MouseScrollDelta);
 }
 
 /// A window factory: creates the window and its content on the loop thread.
-type OpenWindow =
-    Box<dyn FnOnce(&ActiveEventLoop) -> Result<(Rc<Window>, Box<dyn AuxWindow>), Box<dyn Error>> + Send>;
+type OpenWindow = Box<
+    dyn FnOnce(&ActiveEventLoop) -> Result<(Rc<Window>, Box<dyn AuxWindow>), Box<dyn Error>> + Send,
+>;
 
 /// A pending auxiliary-window request. The factory runs on the loop thread
 /// (window creation must happen there), so the captured data is `Send` while
@@ -79,8 +86,8 @@ pub(crate) struct AuxRequest {
 impl AuxRequest {
     pub(crate) fn new(
         open: impl FnOnce(&ActiveEventLoop) -> Result<(Rc<Window>, Box<dyn AuxWindow>), Box<dyn Error>>
-            + Send
-            + 'static,
+        + Send
+        + 'static,
     ) -> Self {
         Self {
             open: Box::new(open),

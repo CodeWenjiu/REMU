@@ -51,7 +51,9 @@ pub trait Tracer {
         let _ = addrs;
     }
 
-    fn stat_output(&self, _groups: &[StatGroup]) {}
+    fn stat_output(&self, groups: &[StatGroup]) {
+        let _ = groups;
+    }
 }
 
 pub type TracerDyn = Rc<RefCell<dyn Tracer>>;

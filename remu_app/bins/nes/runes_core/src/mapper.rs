@@ -7,7 +7,9 @@ use crate::utils::{Read, Write, load_prefix, save_prefix};
 pub trait Mapper: VMem {
     fn get_cart(&self) -> &dyn Cartridge;
     fn get_cart_mut(&mut self) -> &mut dyn Cartridge;
-    fn tick(&mut self, _bus: &CPUBus) {}
+    fn tick(&mut self, bus: &CPUBus) {
+        let _ = bus;
+    }
     fn load(&mut self, reader: &mut dyn Read) -> bool;
     fn save(&self, writer: &mut dyn Write) -> bool;
 
