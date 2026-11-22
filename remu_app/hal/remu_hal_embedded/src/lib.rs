@@ -17,6 +17,7 @@ extern crate panic_halt;
 remu_macro::mod_prv!(
     addresses, app_args, arm, bench, cpu, display, heap, scan, motion, time, trap, uart, exit
 );
+remu_macro::mod_pub!(timer);
 
 pub use alloc::{boxed::Box, string::String, vec::Vec};
 pub use app_args::app_args;
@@ -42,5 +43,5 @@ pub use scan::{
     SCAN_RAYS_MAX, read_angle_incr, read_angle_min, read_n_rays, read_origin_x, read_origin_y,
     read_origin_z, read_range, read_range_max, read_scan_seq,
 };
-pub use time::{MTIME_TICK_HZ, read_mtime};
+pub use time::{MTIME_TICK_HZ, mtimecmp, read_mtime, set_mtimecmp};
 pub use uart::Uart16550;

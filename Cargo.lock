@@ -4138,6 +4138,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "remu_app_timer"
+version = "0.1.0"
+dependencies = [
+ "remu_hal",
+]
+
+[[package]]
 name = "remu_cli"
 version = "0.1.0"
 dependencies = [
@@ -4198,7 +4205,6 @@ dependencies = [
 name = "remu_hal"
 version = "0.1.0"
 dependencies = [
- "embedded-io",
  "remu_hal_embedded",
  "remu_hal_host",
  "remu_hal_macros",

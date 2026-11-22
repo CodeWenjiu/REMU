@@ -34,6 +34,7 @@ extern crate alloc;
 
 // ── Re-exports (all platforms) ──
 remu_macro::mod_prv!(print);
+remu_macro::mod_pub!(timer);
 #[cfg(not(target_os = "rcore"))]
 pub use alloc::{boxed::Box, string::String, vec::Vec};
 pub use print::write_fmt;
@@ -114,7 +115,9 @@ pub fn key_kind_from_u32(v: u32) -> KeyKind {
 pub use remu_hal_macros::entry;
 
 #[cfg(target_os = "none")]
-pub use remu_hal_embedded::{MTIME_TICK_HZ, app_args, exit_failure, exit_success, read_mtime};
+pub use remu_hal_embedded::{
+    MTIME_TICK_HZ, app_args, exit_failure, exit_success, mtimecmp, read_mtime, set_mtimecmp,
+};
 
 #[cfg(target_os = "none")]
 pub use remu_hal_embedded::{bench_start, bench_stop};
