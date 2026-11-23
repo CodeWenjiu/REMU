@@ -214,6 +214,7 @@ object MemPath extends Generator[MemPathParameter, MemPathLayers, MemPathIO, Mem
             io.path.result.csr_type := CsrType.None.lit.U(CsrType.width)
             io.path.result.csr_data := 0.U(width)
             io.path.result.is_mmio := isMmio
+            io.path.result.is_mret := false.B
             io.path.result.mispredict := false.B
 
         result()

@@ -12,7 +12,7 @@ import nzea_core.{Core, CoreParameter}
 import nzea_core.back.mem.{DbusUser, MemPath}
 import nzea_core.config.CoreConfig
 import nzea_core.front.ifu.{IbusUser, Ifu}
-import nzea_core.isa.{CsrType, Gpr}
+import nzea_core.isa.{CsrType, Gpr, Irq}
 import nzea_device.DeviceContext
 import nzea_device.DeviceKind
 import nzea_device.connect
@@ -88,6 +88,7 @@ object NzeaTile extends Generator[NzeaTileParameter, NzeaTileLayers, NzeaTileIO,
         )
         core.io.clock := clock
         core.io.resetN := resetN
+        core.io.irq := 0.U(32)
 
         val xbar = LiteBusCrossbar.instantiate(LiteBusCrossbarParameter(map, c.width, c.width, outstanding = 4))
         xbar.io.clock := clock
@@ -157,6 +158,8 @@ object NzeaTile extends Generator[NzeaTileParameter, NzeaTileLayers, NzeaTileIO,
         debugger.io.resetN := resetN
         // The debugger's trace is the shared commit-trace sideband, so the two connect as one bundle.
         debugger.io.trace :<>= core.io.commit_msg
+        debugger.io.irq := core.io.irq
+        debugger.io.trap :<= core.io.trap_report
 
         for d <- parameter.built do
             // An instance's name is the given `sourcecode.Name.Machine`; without the per-device shadow every instance
@@ -178,8 +181,11 @@ object NzeaTile extends Generator[NzeaTileParameter, NzeaTileLayers, NzeaTileIO,
             device.connect(clock, resetN, xbar.io.out(map, d.name))
             // The CLINT's counter is the one state a load may not clear: same clock, the platform's reset ([[ClintIO]]).
             d.kind match
-                case DeviceKind.Clint(_) => device.io.field[Reset]("timeResetN") := timeResetN
-                case _                   => ()
+                case DeviceKind.Clint(_) =>
+                    device.io.field[Reset]("timeResetN") := timeResetN
+                    val timer = device.io.field[Bundle]("boundary").asRecord.field[Bool]("timer_interrupt")
+                    core.io.irq := timer ? (Irq.MtipBit.U(32), 0.U(32))
+                case _ => ()
             d.kind.pins(parameter.flow) match
                 case Some(_) =>
                     val field = io.field[Bundle](d.name)

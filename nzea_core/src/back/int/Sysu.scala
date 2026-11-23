@@ -54,6 +54,7 @@ class SysuIO(parameter: SysuParameter) extends HWBundle(parameter):
     val data = Aligned(UInt(parameter.width))
     val leaves = Aligned(Bool())
     val write = Aligned(Bool())
+    val mret = Aligned(Bool())
 
 class SysuProbe(parameter: SysuParameter) extends DVBundle[SysuParameter, SysuLayers](parameter)
 
@@ -107,3 +108,4 @@ object Sysu extends Generator[SysuParameter, SysuLayers, SysuIO, SysuProbe]:
         io.data := data
         io.leaves := leaves
         io.write := write
+        io.mret := isOp(SysuOp.MRET)

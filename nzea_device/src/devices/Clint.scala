@@ -16,8 +16,9 @@ import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
   *
   * The memory map, relative to `base`: `0x0000` msip, `0x4000`/`0x4004` `mtimecmp` low/high, `0xBFF8`/`0xBFFC` `mtime`
   * low/high. `mtime` free-runs; a write sets `mtimecmp`, a read selects a register. The request's `user`/`id` are
-  * captured at acceptance because the master has moved on when the answer is due. In the bridge flow the timer is the
-  * simulator's, so [[HasDpiBus.answerBus]] answers the bus and the interrupt is inert.
+  * captured at acceptance because the master has moved on when the answer is due. The timer line leaves through the
+  * boundary pin; the counter's reset and the bus side are separate resets because a load holds the core and must not
+  * clear the platform's clock.
   *
   * Two facts the counter does not share with the device's clock:
   *
@@ -79,7 +80,8 @@ object Clint extends Generator[ClintParameter, ClintLayers, ClintIO, ClintProbe]
         // whatever this device's clock is.
         val (mtime, mtimecmp) = ResetScope.syncActiveLow(io.timeResetN):
             val mtime = RegInit(0.U(64))
-            val mtimecmp = RegInit(0.U(64))
+            // All ones, matching remu's CLINT: nothing is due until software programs a deadline.
+            val mtimecmp = RegInit(BigInt("ffffffffffffffff", 16).U(64))
             val divisor = parameter.clockHz / parameter.timeHz
             // The increment is the shaped constant adder, not `+ 1`: the free-running counter's carry is the whole 64-bit
             // width, and a mapper left to itself decomposes it into a ripple — bit 0's carry reaches bit 63 through
@@ -151,6 +153,4 @@ object Clint extends Generator[ClintParameter, ClintLayers, ClintIO, ClintProbe]
 
         when(io.bus.resp.valid & io.bus.resp.ready) { busy := false.B }
 
-        // The benchmark object has no pin for the interrupt: the bridge flow keeps it off its boundary.
-        if parameter.flow.bridges then io.boundary.timer_interrupt := false.B
-        else io.boundary.timer_interrupt := (mtime >= mtimecmp) & (mtimecmp =/= 0.U(64))
+        io.boundary.timer_interrupt := mtime >= mtimecmp

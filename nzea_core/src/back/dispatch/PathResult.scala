@@ -20,4 +20,5 @@ class PathResult(width: Int) extends Bundle:
     val csr_type = Aligned(UInt(CsrType.width))
     val csr_data = Aligned(UInt(width))
     val is_mmio = Aligned(Bool())
+    val is_mret = Aligned(Bool())
     val mispredict = Aligned(Bool())

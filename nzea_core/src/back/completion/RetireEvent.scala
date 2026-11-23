@@ -24,6 +24,7 @@ class RetireEvent(width: Int) extends Bundle:
     val csr_type = Aligned(UInt(CsrType.width))
     val csr_data = Aligned(UInt(width))
     val is_mmio = Aligned(Bool())
+    val is_mret = Aligned(Bool())
     val mispredicted = Aligned(Bool())
 
 object RetireEvent:
@@ -44,5 +45,6 @@ object RetireEvent:
         event.csr_type := result.csr_type
         event.csr_data := result.csr_data
         event.is_mmio := result.is_mmio
+        event.is_mret := result.is_mret
         event.mispredicted := result.mispredict
         event

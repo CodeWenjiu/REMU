@@ -20,7 +20,7 @@ import nzea_rtl.RtlFlow
 import nzea_rtl.bus.{buffered, BufferPolicy}
 import nzea_rtl.stat.StatScope
 import nzea_rtl.stdlib.*
-import nzea_sideband.CommitTrace
+import nzea_sideband.{CommitTrace, TrapReport}
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
 case class CoreParameter(
@@ -47,6 +47,8 @@ class CoreIO(parameter: CoreParameter) extends HWBundle(parameter):
     val ibus = Aligned(Ifu.busType(parameter.config))
     val dbus = Aligned(MemPath.dbusType(parameter.config))
     val commit_msg = Aligned(ValidIO(new CommitTrace(width, Gpr.indexWidth, CsrType.addrWidth)))
+    val trap_report = Aligned(ValidIO(new TrapReport(width)))
+    val irq = Flipped(UInt(32))
 
 class CoreProbe(parameter: CoreParameter) extends DVBundle[CoreParameter, CoreLayers](parameter)
 
@@ -106,6 +108,8 @@ object Core extends Generator[CoreParameter, CoreLayers, CoreIO, CoreProbe]:
 
         middle.io.decoded :<>= front.io.out
 
+        middle.io.irq := io.irq
+
         back.io.moved :<>= middle.io.moved
         middle.io.retire :<>= back.io.retire
         middle.io.forward :<= back.io.forward
@@ -115,6 +119,7 @@ object Core extends Generator[CoreParameter, CoreLayers, CoreIO, CoreProbe]:
         io.ibus :<>= front.io.ibus.buffered("ibusBuffer", BufferPolicy.Skid, Some(middle.io.flush.valid))
         io.dbus :<>= back.io.dbus.buffered("dbusBuffer", BufferPolicy.Slice)
         io.commit_msg :<= middle.io.commit
+        io.trap_report :<= middle.io.trap_report
 
         def counters(): Unit =
             val req = parameter.stats.stat("ibus_req", Regions.Fetch, "fetch requests accepted")

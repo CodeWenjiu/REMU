@@ -11,7 +11,7 @@ import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.config.CoreConfig
 import nzea_core.back.RetireEvent
 import nzea_core.isa.{CsrType, Gpr, Isa}
-import nzea_core.middle.rf.{ArfWrite, CsrWrite}
+import nzea_core.middle.rf.{ArfWrite, CsrWrite, TrapEntry}
 import nzea_core.stats.Regions
 import nzea_rtl.RtlFlow
 import nzea_rtl.stat.StatScope
@@ -36,6 +36,15 @@ class WbuIO(parameter: WbuParameter) extends HWBundle(parameter):
 
     val arf_write = Aligned(ValidIO(new ArfWrite(width)))
     val csr_write = Aligned(ValidIO(new CsrWrite(width)))
+
+    /** The interrupt boundary: the CSR file's gate, its entry point and return address, and the two commit-side effects
+      * the trap and `mret` have on the register file.
+      */
+    val irq_take = Flipped(Bool())
+    val trap_target = Flipped(UInt(width))
+    val mepc = Flipped(UInt(width))
+    val trap = Aligned(ValidIO(new TrapEntry(width)))
+    val mret = Aligned(Bool())
 
     /** The flush event the stage sources — one bus the level tops broadcast: `valid` kills the younger stages,
       * `next_pc` restarts the front.
@@ -71,12 +80,20 @@ object Wbu extends Generator[WbuParameter, WbuLayers, WbuIO, WbuProbe]:
         io.retire.ready := true.B
         val retire = io.retire.valid
         val wb = io.retire.bits
-        val flushing = retire & wb.mispredicted
+        val takeIrq = retire & io.irq_take & !wb.is_mret
+        val returning = retire & wb.is_mret
+        val redirect = takeIrq | returning
+        val nextPc: Referable[UInt] = takeIrq ? (io.trap_target, io.mepc)
+        val flushing = retire & (wb.mispredicted | takeIrq | returning)
 
         io.flush.valid := flushing
         // The restart is wherever the branch actually resolved to: `next_pc`, not the target — under a predictor a
-        // mispredict on a not-taken resolution points back at the fall-through.
-        io.flush.next_pc := wb.next_pc
+        // mispredict on a not-taken resolution points back at the fall-through. A trap enters its vector, and `mret`
+        // resumes at `mepc`; both outrank a redirect the same record may carry.
+        io.flush.next_pc := redirect ? (nextPc, wb.next_pc)
+        io.trap.valid := takeIrq
+        io.trap.bits.epc := wb.next_pc
+        io.mret := returning
 
         io.arf_write.valid := retire
         io.arf_write.bits.index := wb.rd_index
@@ -87,7 +104,7 @@ object Wbu extends Generator[WbuParameter, WbuLayers, WbuIO, WbuProbe]:
         io.csr_write.bits.data := wb.csr_data
 
         io.commit.valid := retire
-        io.commit.bits.next_pc := wb.next_pc
+        io.commit.bits.next_pc := redirect ? (nextPc, wb.next_pc)
         io.commit.bits.rd_index := wb.rd_index
         io.commit.bits.rd_value := wb.data
         io.commit.bits.is_mmio := wb.is_mmio

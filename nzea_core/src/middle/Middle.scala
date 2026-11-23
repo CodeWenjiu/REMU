@@ -18,7 +18,7 @@ import nzea_core.middle.wbu.{Wbu, WbuParameter}
 import nzea_rtl.RtlFlow
 import nzea_rtl.stat.StatScope
 import nzea_rtl.stdlib.{pipelineConnect, FlushBus, FlushHandover}
-import nzea_sideband.CommitTrace
+import nzea_sideband.{CommitTrace, TrapReport}
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
 /** The middle's parameter: the design's, the queue's depth — the shape the forward column takes — and the scope its
@@ -50,11 +50,14 @@ class MiddleIO(parameter: MiddleParameter) extends HWBundle(parameter):
     val moved = Aligned(Decoupled(new ExecSlot(parameter.config)))
     val retire = Flipped(Decoupled(new RetireEvent(width)))
     val forward = Flipped(new ForwardBus(width, parameter.offerCount))
+    val irq = Flipped(UInt(32))
 
     val commit = Aligned(ValidIO(new CommitTrace(width, Gpr.indexWidth, CsrType.addrWidth)))
 
     /** The flush event, out to the level tops: one bus they broadcast to every stage that obeys it. */
     val flush = Aligned(new FlushBus(width))
+
+    val trap_report = Aligned(ValidIO(new TrapReport(width)))
 
 class MiddleProbe(parameter: MiddleParameter) extends DVBundle[MiddleParameter, MiddleLayers](parameter)
 
@@ -120,6 +123,13 @@ object Middle extends Generator[MiddleParameter, MiddleLayers, MiddleIO, MiddleP
         isu.io.csr_read :<>= rf.io.csr_read
         rf.io.arf_write :<= wbu.io.arf_write
         rf.io.csr_write :<= wbu.io.csr_write
+        rf.io.irq := io.irq
+        wbu.io.irq_take := rf.io.irq_take
+        wbu.io.trap_target := rf.io.trap_target
+        wbu.io.mepc := rf.io.mepc
+        rf.io.trap :<= wbu.io.trap
+        rf.io.mret := wbu.io.mret
 
         io.flush :<= flush
         io.commit :<= wbu.io.commit
+        io.trap_report :<= rf.io.trap_report

@@ -171,6 +171,7 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
             io.path.result.csr_type := isSysu ? (sysu.io.write ? (u.csr_type, csrNone), csrNone)
             io.path.result.csr_data := isSysu ? (sysu.io.write ? (sysu.io.data, 0.U(width)), 0.U(width))
             io.path.result.is_mmio := false.B
+            io.path.result.is_mret := isSysu & sysu.io.mret
             io.path.result.mispredict := branchMispred
 
         result()

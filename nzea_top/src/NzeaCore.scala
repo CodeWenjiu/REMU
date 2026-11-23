@@ -11,7 +11,7 @@ import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.{Core, CoreParameter}
 import nzea_core.back.mem.{DbusUser, MemPath}
 import nzea_core.front.ifu.{IbusUser, Ifu}
-import nzea_core.isa.{CsrType, Gpr}
+import nzea_core.isa.{CsrType, Gpr, Irq}
 import nzea_device.PlatformDevices
 import nzea_device.PlatformDevices
 import nzea_device.devices.{
@@ -49,6 +49,8 @@ class NzeaCoreIO(parameter: NzeaCoreParameter) extends HWBundle(parameter):
         Option.when(!parameter.flow.bridges)(
             Aligned(ValidIO(new CommitTrace(width, Gpr.indexWidth, CsrType.addrWidth)))
         )
+
+    val irq: Option[BundleField[UInt]] = Option.when(!parameter.flow.bridges)(Flipped(UInt(32)))
 
 class NzeaCoreProbe(parameter: NzeaCoreParameter) extends DVBundle[NzeaCoreParameter, NzeaCoreLayers](parameter)
 
@@ -144,6 +146,7 @@ object NzeaCore extends Generator[NzeaCoreParameter, NzeaCoreLayers, NzeaCoreIO,
             // The platform's time is not the core's: a load must not set it back. The bridge flow has no separate time
             // reset, so the counter's epoch is simulation time zero.
             clint.io.timeResetN := true.B.asReset
+            core.io.irq := clint.io.boundary.timer_interrupt ? (Irq.MtipBit.U(32), 0.U(32))
 
             val timerLocal = subWrap(core.io.dbus.req.bits.addr, PlatformDevices.BenchTimerBase.U(c.width), c.width)
             val timerSelect = timerLocal < PlatformDevices.BenchTimerSize.U(c.width)
@@ -196,7 +199,10 @@ object NzeaCore extends Generator[NzeaCoreParameter, NzeaCoreLayers, NzeaCoreIO,
 
             ibus.io.bus :<>= core.io.ibus
             debugger.io.trace :<>= core.io.commit_msg
+            debugger.io.irq := core.io.irq
+            debugger.io.trap :<= core.io.trap_report
         else
             io.ibus.get :<>= core.io.ibus
             io.dbus.get :<>= core.io.dbus
             io.commit_msg.get :<= core.io.commit_msg
+            core.io.irq := io.irq.get

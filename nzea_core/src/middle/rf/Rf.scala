@@ -10,6 +10,7 @@ import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.isa.{CsrType, Gpr}
 import nzea_rtl.stdlib.*
+import nzea_sideband.TrapReport
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
 /** One GPR read port as the reader sees it: the file's own read, plus what this cycle's commit leaves on it — whether
@@ -44,6 +45,14 @@ class RfIO(parameter: RfParameter) extends HWBundle(parameter):
     /** The reader's read faces: the register file's two ports — rs1, then rs2 — and the CSR's one. */
     val arf_read = Aligned(StaticVec[ArfPort, 2](new ArfPort(width)))
     val csr_read = Aligned(new CsrPort(width))
+
+    val irq = Flipped(UInt(32))
+    val trap = Flipped(ValidIO(new TrapEntry(width)))
+    val mret = Flipped(Bool())
+    val trap_report = Aligned(ValidIO(new TrapReport(width)))
+    val irq_take = Aligned(Bool())
+    val trap_target = Aligned(UInt(width))
+    val mepc = Aligned(UInt(width))
 
 class RfProbe(parameter: RfParameter) extends DVBundle[RfParameter, RfLayers](parameter)
 
@@ -80,6 +89,13 @@ object Rf extends Generator[RfParameter, RfLayers, RfIO, RfProbe]:
 
         arf.io.write :<= io.arf_write
         csr.io.write :<= io.csr_write
+        csr.io.irq := io.irq
+        csr.io.trap :<= io.trap
+        csr.io.mret := io.mret
+        io.trap_report :<= csr.io.trap_report
+        io.irq_take := csr.io.irq_take
+        io.trap_target := csr.io.trap_target
+        io.mepc := csr.io.mepc
 
         def gpr(port: Referable[ArfPort], file: Referable[ArfReadPort]): Unit =
             file.index := port.index

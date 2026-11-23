@@ -19,6 +19,8 @@ enum CsrType extends Encoding.Sequential:
     case Mepc
     case Mcause
     case Mscratch
+    case Mie
+    case Mip
 
 object CsrType:
     val width: Int = Encoding.width(values)
@@ -31,6 +33,8 @@ object CsrType:
     val MSCRATCH_ADDR = 0x340
     val MEPC_ADDR = 0x341
     val MCAUSE_ADDR = 0x342
+    val MIE_ADDR = 0x304
+    val MIP_ADDR = 0x344
 
     /** Map a CSR address to its `csr_type` field; an unmapped address decodes to [[CsrType.None]]. */
     def fromAddr[LHS <: Referable[UInt]](addr: LHS)(using
@@ -52,7 +56,9 @@ object CsrType:
                     (a === MTVEC_ADDR.U(12), CsrType.Mtvec.lit.U(width)),
                     (a === MSCRATCH_ADDR.U(12), CsrType.Mscratch.lit.U(width)),
                     (a === MEPC_ADDR.U(12), CsrType.Mepc.lit.U(width)),
-                    (a === MCAUSE_ADDR.U(12), CsrType.Mcause.lit.U(width))
+                    (a === MCAUSE_ADDR.U(12), CsrType.Mcause.lit.U(width)),
+                    (a === MIE_ADDR.U(12), CsrType.Mie.lit.U(width)),
+                    (a === MIP_ADDR.U(12), CsrType.Mip.lit.U(width))
                 )
             )
         )
@@ -76,7 +82,9 @@ object CsrType:
                     (csrType === CsrType.Mtvec.lit.U(width), BigInt(MTVEC_ADDR).U(12)),
                     (csrType === CsrType.Mepc.lit.U(width), BigInt(MEPC_ADDR).U(12)),
                     (csrType === CsrType.Mcause.lit.U(width), BigInt(MCAUSE_ADDR).U(12)),
-                    (csrType === CsrType.Mscratch.lit.U(width), BigInt(MSCRATCH_ADDR).U(12))
+                    (csrType === CsrType.Mscratch.lit.U(width), BigInt(MSCRATCH_ADDR).U(12)),
+                    (csrType === CsrType.Mie.lit.U(width), BigInt(MIE_ADDR).U(12)),
+                    (csrType === CsrType.Mip.lit.U(width), BigInt(MIP_ADDR).U(12))
                 )
             )
         )

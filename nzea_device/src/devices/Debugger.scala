@@ -10,7 +10,7 @@ import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_rtl.RtlFlow
 import nzea_rtl.stdlib.*
-import nzea_sideband.CommitTrace
+import nzea_sideband.{CommitTrace, TrapReport}
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
 case class DebuggerParameter(width: Int, gprIndexWidth: Int, csrAddrWidth: Int, flow: RtlFlow) extends Parameter:
@@ -29,6 +29,9 @@ class DebuggerIO(parameter: DebuggerParameter) extends HWBundle(parameter):
 
     val trace =
         Flipped(ValidIO(new CommitTrace(parameter.width, parameter.gprIndexWidth, parameter.csrAddrWidth)))
+
+    val irq = Flipped(UInt(32))
+    val trap = Flipped(ValidIO(new TrapReport(parameter.width)))
 
 class DebuggerProbe(parameter: DebuggerParameter) extends DVBundle[DebuggerParameter, DebuggerLayers](parameter)
 
@@ -64,4 +67,17 @@ object Debugger extends Generator[DebuggerParameter, DebuggerLayers, DebuggerIO,
                 io.trace.bits.rd_index.asBits.pad(32),
                 io.trace.bits.rd_value,
                 io.trace.bits.is_mmio
+            )
+
+            val lastIrq = RegInit(0.U(32))
+            val irqChanged = io.irq =/= lastIrq
+            when(irqChanged) { lastIrq := io.irq }
+            dpiClockedCall("irq_lines", Some(Seq("bits")))(io.clock, irqChanged, io.irq)
+            dpiClockedCall("trap_state", Some(Seq("mepc", "mcause", "mstatus", "is_mret")))(
+                io.clock,
+                io.trap.valid,
+                io.trap.bits.mepc,
+                io.trap.bits.mcause,
+                io.trap.bits.mstatus,
+                io.trap.bits.is_mret
             )

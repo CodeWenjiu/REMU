@@ -55,6 +55,14 @@ private[idu] object InstI:
         gprWr = false
     )
 
+    val MRET = RVInst(
+        "MRET",
+        "b00110000001000000000000001110011",
+        Some(ImmType.I),
+        sysu(SysuOp.MRET, Srcs.NoOperand),
+        gprWr = false
+    )
+
     val CSRRW = RVInst("CSRRW", iType("001", "1110011"), Some(ImmType.I), sysu(SysuOp.CSRRW, Srcs.Rs1Csr))
     val CSRRS = RVInst("CSRRS", iType("010", "1110011"), Some(ImmType.I), sysu(SysuOp.CSRRS, Srcs.Rs1Csr))
     val CSRRC = RVInst("CSRRC", iType("011", "1110011"), Some(ImmType.I), sysu(SysuOp.CSRRC, Srcs.Rs1Csr))
@@ -160,6 +168,7 @@ private[idu] object InstI:
             FENCE,
             ECALL,
             EBREAK,
+            MRET,
             CSRRW,
             CSRRS,
             CSRRC,

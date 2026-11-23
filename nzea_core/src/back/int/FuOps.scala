@@ -96,7 +96,7 @@ enum DivOp extends Encoding.OneHot:
 object DivOp:
     def set(isa: Isa): OneHotSet[DivOp] = OneHotSet.of(values.toSeq)(_.exists(isa))
 
-/** SYSU op: CSR ops + ECALL/EBREAK/FENCE. Encoded from funct3 at decode time, not the funct3 value itself. */
+/** SYSU op: CSR ops + ECALL/EBREAK/MRET/FENCE. Encoded from funct3 at decode time, not the funct3 value itself. */
 enum SysuOp extends Encoding.Sequential:
     case CSRRW
     case CSRRS
@@ -107,6 +107,7 @@ enum SysuOp extends Encoding.Sequential:
     case ECALL
     case EBREAK
     case FENCE
+    case MRET
 
 object SysuOp:
     val width: Int = Encoding.width(values)
