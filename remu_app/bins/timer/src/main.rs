@@ -16,8 +16,8 @@ fn main() -> ! {
         remu_hal::exit_success();
     }
 
-    // 1000 ms at the CLINT's fixed 10 MHz.
-    const PERIOD: u64 = 10_000_000;
+    // 5 ms at the CLINT's fixed 10 MHz.
+    const PERIOD: u64 = 50_000;
 
     unsafe { remu_hal::timer::start(PERIOD, on_tick) };
 

@@ -237,7 +237,21 @@ int nzea_iter_stats(void* sim, nzea_stat_callback cb, void* userdata) {
 // The RTL's DPI imports (see the generated `*__Dpi.h`) are XLEN-wide: an RV32
 // model calls `bus_read(int, int*)`, an RV64 model calls
 // `bus_read(long long, long long*)` (CIRCT emits signed `int` / `longint`, and
-// `bit` for the two 1-bit flags).
+// `bit` for the 1-bit flags).
+//
+// Interrupt difftest has two extra channels, both raised by the RTL:
+//
+//   irq_lines(int bits)            level bitmap of the device-driven lines
+//   trap_state(mepc, mcause, mstatus, bit is_mret)
+//                                  trap CSRs, in the cycle of the commit that
+//                                  takes the trap (is_mret = 0) or of the
+//                                  mret (is_mret = 1)
+//
+// `irq_lines` must stay current (raise it on change or every clock), because
+// the reference model is fed one instruction at a time. `trap_state` must
+// share the clock with its commit: the adapter pairs the two to align the
+// RTL's trap-at-retirement boundary with the ref's poll-before-instruction
+// boundary.
 //
 // The host injects this callback table right after `dlopen`; the shared object
 // therefore has no undefined host symbols and needs no `--dynamic-list` (or
@@ -255,6 +269,9 @@ struct NzeaDpiOps {
     void (*commit64)(uint64_t next_pc, uint8_t csr_valid, uint32_t csr_addr,
                      uint64_t csr_data, uint32_t gpr_addr, uint64_t gpr_data,
                      uint8_t is_mmio);
+    void (*irq_lines)(uint32_t bits);
+    void (*trap32)(uint32_t mepc, uint32_t mcause, uint32_t mstatus, uint8_t is_mret);
+    void (*trap64)(uint64_t mepc, uint64_t mcause, uint64_t mstatus, uint8_t is_mret);
 };
 
 static void dpi_no_read32(uint32_t, uint32_t* rdata) { *rdata = 0; }
@@ -265,10 +282,14 @@ static void dpi_no_read64(uint64_t, uint64_t* rdata) { *rdata = 0; }
 static void dpi_no_write64(uint64_t, uint64_t, uint32_t) {}
 static void dpi_no_commit64(uint64_t, uint8_t, uint32_t, uint64_t, uint32_t,
                             uint64_t, uint8_t) {}
+static void dpi_no_irq_lines(uint32_t) {}
+static void dpi_no_trap32(uint32_t, uint32_t, uint32_t, uint8_t) {}
+static void dpi_no_trap64(uint64_t, uint64_t, uint64_t, uint8_t) {}
 
 static NzeaDpiOps g_dpi = {
     dpi_no_read32, dpi_no_write32, dpi_no_commit32,
     dpi_no_read64, dpi_no_write64, dpi_no_commit64,
+    dpi_no_irq_lines, dpi_no_trap32, dpi_no_trap64,
 };
 
 extern "C" void nzea_set_dpi_ops(const NzeaDpiOps* ops) {
@@ -297,6 +318,16 @@ extern "C" void commit_trace(long long next_pc, unsigned char csr_valid, int csr
                    is_mmio);
 }
 
+extern "C" void irq_lines(int bits) {
+    g_dpi.irq_lines(static_cast<uint32_t>(bits));
+}
+
+extern "C" void trap_state(long long mepc, long long mcause, long long mstatus,
+                           unsigned char is_mret) {
+    g_dpi.trap64(static_cast<uint64_t>(mepc), static_cast<uint64_t>(mcause),
+                 static_cast<uint64_t>(mstatus), is_mret);
+}
+
 #else
 
 extern "C" void bus_read(int addr, int* rdata) {
@@ -314,6 +345,15 @@ extern "C" void commit_trace(int next_pc, unsigned char csr_valid, int csr_addr,
                    static_cast<uint32_t>(csr_addr), static_cast<uint32_t>(csr_data),
                    static_cast<uint32_t>(gpr_addr), static_cast<uint32_t>(gpr_data),
                    is_mmio);
+}
+
+extern "C" void irq_lines(int bits) {
+    g_dpi.irq_lines(static_cast<uint32_t>(bits));
+}
+
+extern "C" void trap_state(int mepc, int mcause, int mstatus, unsigned char is_mret) {
+    g_dpi.trap32(static_cast<uint32_t>(mepc), static_cast<uint32_t>(mcause),
+                 static_cast<uint32_t>(mstatus), is_mret);
 }
 
 #endif

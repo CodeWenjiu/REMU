@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use dlopen2::wrapper::Container;
 
-use remu_state::{State, StateCmd, StateError};
+use remu_state::{State, StateCmd, StateError, StatePolicy};
 use remu_types::{ExitCode, TraceFlags, TraceKind, TracerDyn};
 
 use remu_simulator::{
@@ -60,6 +60,75 @@ unsafe extern "C" fn collect_stat_cb(
     collector.width.insert(name, width);
 }
 
+/// Trap CSRs reported by the `trap_state` DPI.
+#[derive(Clone, Copy)]
+struct TrapCsrs {
+    mepc: u32,
+    mcause: u32,
+    mstatus: u32,
+}
+
+/// A trap whose instruction effects are already applied; its CSR side effects
+/// and redirect become the next (non-retiring) step.
+#[derive(Clone, Copy)]
+struct QueuedTrap<W> {
+    target: W,
+    csrs: TrapCsrs,
+}
+
+/// Apply one commit to the shadow state. A trap's CSR side effects and redirect
+/// are returned for the next step: the RTL takes the trap when the instruction
+/// retires, while the reference model polls before its next instruction.
+fn apply_commit_to_state<P: StatePolicy>(
+    state: &mut State<P>,
+    msg: &CommitMsg<<P::ISA as IsaDef>::XLEN>,
+    trap: Option<TrapCsrs>,
+    mret_mstatus: Option<u32>,
+) -> Option<QueuedTrap<<P::ISA as IsaDef>::XLEN>>
+where
+    P::ISA: NzeaIsa,
+{
+    if msg.csr_valid
+        && let Some(csr) = CsrKind::from_repr(msg.csr_addr)
+    {
+        // remu's CSR model is 32-bit wide (the difftest CSR protocol is);
+        // an RV64 CSR value keeps its low word here.
+        state.reg.csr.write(csr, msg.csr_data.to_u32());
+    }
+    if let Some(mstatus) = mret_mstatus {
+        state.reg.csr.write(CsrKind::Mstatus, mstatus);
+    }
+    if msg.gpr_addr < 32 && msg.gpr_addr != 0 {
+        state.reg.gpr.raw_write(msg.gpr_addr as usize, msg.gpr_data);
+    }
+    match trap {
+        // Park the shadow on the architectural next PC the instruction
+        // computed; the trap CSRs and redirect are applied on the next step
+        // (see `step_once`).
+        Some(csrs) => {
+            *state.reg.pc = <<P::ISA as IsaDef>::XLEN>::from_u64(u64::from(csrs.mepc));
+            Some(QueuedTrap {
+                target: msg.next_pc,
+                csrs,
+            })
+        }
+        None => {
+            *state.reg.pc = msg.next_pc;
+            None
+        }
+    }
+}
+
+fn apply_queued_trap<P: StatePolicy>(
+    state: &mut State<P>,
+    trap: QueuedTrap<<P::ISA as IsaDef>::XLEN>,
+) {
+    state.reg.csr.write(CsrKind::Mepc, trap.csrs.mepc);
+    state.reg.csr.write(CsrKind::Mcause, trap.csrs.mcause);
+    state.reg.csr.write(CsrKind::Mstatus, trap.csrs.mstatus);
+    *state.reg.pc = trap.target;
+}
+
 pub struct SimulatorNzea<P, const IS_DUT: bool>
 where
     P: SimulatorPolicy + 'static,
@@ -74,6 +143,15 @@ where
     tracer: TracerDyn,
     /// Commits streamed from the RTL, typed by the ISA word (`u32`/`u64`).
     commit_buffer: Vec<CommitMsg<<P::ISA as IsaDef>::XLEN>>,
+    /// Latest device interrupt lines reported by the RTL (`irq_lines` DPI).
+    live_irq: u32,
+    /// Trap CSRs reported for the commit currently being drained.
+    trap_csrs: Option<TrapCsrs>,
+    /// `mstatus` reported by an `mret`, applied with the mret's commit.
+    mret_mstatus: Option<u32>,
+    /// Trap whose instruction effects are already applied; drained as the next
+    /// non-retiring step.
+    queued_trap: Option<QueuedTrap<<P::ISA as IsaDef>::XLEN>>,
     interrupt: Arc<std::sync::atomic::AtomicBool>,
     /// Whether the last committed instruction accessed an MMIO device.
     last_commit_is_mmio: bool,
@@ -177,6 +255,10 @@ where
             fns,
             tracer,
             commit_buffer: Vec::new(),
+            live_irq: 0,
+            trap_csrs: None,
+            mret_mstatus: None,
+            queued_trap: None,
             interrupt,
             last_commit_is_mmio: false,
             watchdog,
@@ -228,6 +310,20 @@ where
         // a local in Harness::new; it is then moved into the Harness struct and the old address
         // becomes invalid. In step_once, self is the final location, so we must set it again.
         set_nzea(self as *mut Self);
+        // The ref polls before its instruction, so it must see the interrupt
+        // lines as of the boundary before this step: publish the value the RTL
+        // reported up to the end of the previous step.
+        self.state.irq_sample(self.live_irq);
+
+        // A trap is taken at retirement in the RTL but is a separate,
+        // non-retiring boundary for the ref. Applying it here (without
+        // advancing the RTL) keeps both sides on the same instruction.
+        if let Some(trap) = self.queued_trap.take() {
+            apply_queued_trap(&mut self.state, trap);
+            self.last_commit_is_mmio = false;
+            return Ok(());
+        }
+
         if self.free_running {
             self.cycle::<TRACE>();
             if let Some(ec) = self.pending_exit_code.take() {
@@ -291,7 +387,32 @@ where
             let inst = self.state.bus.read_32(pc.to_usize()).unwrap_or(0);
             self.tracer.borrow().disasm(pc.to_u64(), inst);
         }
-        self.apply_commit(msg);
+        let trap = self.trap_csrs.take();
+        let mret_mstatus = self.mret_mstatus.take();
+        self.apply_commit(msg, trap, mret_mstatus);
+        Ok(())
+    }
+
+    /// Keep the batch's contract (retired instructions, not boundaries): a
+    /// queued trap is drained by a step that reuses no instruction slot.
+    fn run_batch<const TRACE: u64>(
+        &mut self,
+        max: usize,
+    ) -> Result<(), remu_simulator::SimulatorInnerError> {
+        if self.free_running {
+            for _ in 0..max {
+                self.step_once::<TRACE>()?;
+            }
+            return Ok(());
+        }
+        let mut retired = 0;
+        while retired < max {
+            let boundary = self.queued_trap.is_some();
+            self.step_once::<TRACE>()?;
+            if !boundary {
+                retired += 1;
+            }
+        }
         Ok(())
     }
 
@@ -326,6 +447,24 @@ where
     /// Push a commit from DPI; used by dpi_commit_trace.
     pub(crate) fn push_commit_impl(&mut self, msg: CommitMsg<<P::ISA as IsaDef>::XLEN>) {
         self.commit_buffer.push(msg);
+    }
+
+    /// Latch the device interrupt lines reported by the RTL.
+    pub(crate) fn note_irq_lines(&mut self, bits: u32) {
+        self.live_irq = bits;
+    }
+
+    /// Latch the CSRs reported with a trap or `mret` commit.
+    pub(crate) fn note_trap_state(&mut self, mepc: u32, mcause: u32, mstatus: u32, is_mret: bool) {
+        if is_mret {
+            self.mret_mstatus = Some(mstatus);
+        } else {
+            self.trap_csrs = Some(TrapCsrs {
+                mepc,
+                mcause,
+                mstatus,
+            });
+        }
     }
 
     /// Poll the run's stop signal: the watchdog's trip outranks a plain interrupt, so
@@ -395,22 +534,14 @@ where
     }
 
     /// Apply a commit to state (for difftest).
-    fn apply_commit(&mut self, msg: CommitMsg<<P::ISA as IsaDef>::XLEN>) {
+    fn apply_commit(
+        &mut self,
+        msg: CommitMsg<<P::ISA as IsaDef>::XLEN>,
+        trap: Option<TrapCsrs>,
+        mret_mstatus: Option<u32>,
+    ) {
         self.last_commit_is_mmio = msg.is_mmio;
-        *self.state.reg.pc = msg.next_pc;
-        if msg.csr_valid
-            && let Some(csr) = CsrKind::from_repr(msg.csr_addr)
-        {
-            // remu's CSR model is 32-bit wide (the difftest CSR protocol is);
-            // an RV64 CSR value keeps its low word here.
-            self.state.reg.csr.write(csr, msg.csr_data.to_u32());
-        }
-        if msg.gpr_addr < 32 && msg.gpr_addr != 0 {
-            self.state
-                .reg
-                .gpr
-                .raw_write(msg.gpr_addr as usize, msg.gpr_data);
-        }
+        self.queued_trap = apply_commit_to_state(&mut self.state, &msg, trap, mret_mstatus);
     }
 
     /// Read every `stat_*` signal the RTL exposes — assembled value plus actual
@@ -565,5 +696,131 @@ where
             });
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use remu_isa::isa::RV32IM;
+    use remu_types::Tracer;
+
+    use super::*;
+
+    type P = remu_state::StateFastProfile<RV32IM>;
+
+    struct NoTracer;
+
+    impl Tracer for NoTracer {
+        fn print(&self, _message: &str) {}
+        fn mem_print(
+            &self,
+            _begin: usize,
+            _data: &[u8],
+            _result: Result<(), Box<dyn remu_types::DynDiagError>>,
+        ) {
+        }
+        fn mem_show(
+            &self,
+            _begin: usize,
+            _data: Result<remu_isa::AllUsize, Box<dyn remu_types::DynDiagError>>,
+        ) {
+        }
+        fn mem_show_map(&self, _map: Vec<(String, std::ops::Range<usize>)>) {}
+        fn reg_print(
+            &self,
+            _regs: &[(remu_isa::isa::reg::Gpr, remu_isa::AllUsize); 32],
+            _range: std::ops::Range<usize>,
+        ) {
+        }
+        fn reg_show(&self, _index: remu_isa::isa::reg::Gpr, _data: remu_isa::AllUsize) {}
+        fn disasm(&self, _pc: u64, _inst: u32) {}
+    }
+
+    fn state() -> State<P> {
+        let tracer: remu_types::TracerDyn = Rc::new(RefCell::new(NoTracer));
+        State::new(
+            remu_state::StateOption {
+                bus: remu_state::bus::BusOption {
+                    mem_base: None,
+                    mem_addon: Vec::new(),
+                    dev_base: None,
+                    dev_addon: Vec::new(),
+                    mem: Vec::new(),
+                    devices: Vec::new(),
+                    elf: None,
+                    firmware: None,
+                    app: None,
+                    app_args: None,
+                },
+                reg: remu_state::reg::RegOption {
+                    init_pc: 0x8000_0000,
+                },
+            },
+            tracer,
+            true,
+        )
+    }
+
+    fn commit(next_pc: u32) -> CommitMsg<u32> {
+        CommitMsg {
+            next_pc,
+            csr_valid: false,
+            csr_addr: 0,
+            csr_data: 0,
+            gpr_addr: 0,
+            gpr_data: 0,
+            is_mmio: false,
+        }
+    }
+
+    #[test]
+    fn trap_commit_lands_on_the_next_step() {
+        let mut state = state();
+        let csrs = TrapCsrs {
+            mepc: 0x8000_0204,
+            mcause: 0x8000_0007,
+            mstatus: 0x1880,
+        };
+        let mut msg = commit(0x8000_0100);
+        msg.gpr_addr = 5;
+        msg.gpr_data = 0x42;
+
+        let queued = apply_commit_to_state(&mut state, &msg, Some(csrs), None)
+            .expect("trap queued for the next step");
+
+        assert_eq!(state.reg.gpr.raw_read(5), 0x42, "instruction still retires");
+        assert_eq!(*state.reg.pc, 0x8000_0204, "parked on the next PC");
+        assert_eq!(state.reg.csr.mepc, 0, "trap CSRs wait a step");
+        assert_eq!(queued.target, 0x8000_0100);
+
+        apply_queued_trap(&mut state, queued);
+        assert_eq!(*state.reg.pc, 0x8000_0100);
+        assert_eq!(state.reg.csr.mepc, 0x8000_0204);
+        assert_eq!(state.reg.csr.mcause, 0x8000_0007);
+        assert_eq!(state.reg.csr.mstatus, 0x1880);
+    }
+
+    #[test]
+    fn mret_commit_restores_mstatus_immediately() {
+        let mut state = state();
+        let msg = commit(0x8000_0200);
+
+        let queued = apply_commit_to_state(&mut state, &msg, None, Some(0x1880));
+
+        assert!(queued.is_none());
+        assert_eq!(*state.reg.pc, 0x8000_0200);
+        assert_eq!(state.reg.csr.mstatus, 0x1880);
+    }
+
+    #[test]
+    fn normal_commit_sets_the_next_pc() {
+        let mut state = state();
+        let msg = commit(0x8000_0104);
+
+        assert!(apply_commit_to_state(&mut state, &msg, None, None).is_none());
+        assert_eq!(*state.reg.pc, 0x8000_0104);
     }
 }

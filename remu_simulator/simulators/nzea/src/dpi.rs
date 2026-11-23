@@ -37,6 +37,11 @@ pub trait NzeaDpi<W: BusWord> {
     /// Masked write of one XLEN-wide bus word; `wstrb` bit i enables byte i.
     fn dpi_write(&mut self, addr: usize, data: W, wstrb: u32);
     fn dpi_commit_trace(&mut self, msg: CommitMsg<W>);
+    /// Level bitmap of the device-driven interrupt lines as the RTL sees them.
+    fn dpi_irq_lines(&mut self, bits: u32);
+    /// Trap CSRs, reported in the cycle of the trap's commit (`is_mret` = false)
+    /// or of the `mret`'s commit (`is_mret` = true).
+    fn dpi_trap_state(&mut self, mepc: W, mcause: W, mstatus: W, is_mret: bool);
 }
 
 impl<P, const IS_DUT: bool, W> NzeaDpi<W> for crate::SimulatorNzea<P, IS_DUT>
@@ -73,6 +78,14 @@ where
 
     fn dpi_commit_trace(&mut self, msg: CommitMsg<W>) {
         self.push_commit_impl(msg);
+    }
+
+    fn dpi_irq_lines(&mut self, bits: u32) {
+        self.note_irq_lines(bits);
+    }
+
+    fn dpi_trap_state(&mut self, mepc: W, mcause: W, mstatus: W, is_mret: bool) {
+        self.note_trap_state(mepc.to_u32(), mcause.to_u32(), mstatus.to_u32(), is_mret);
     }
 }
 
@@ -178,6 +191,9 @@ pub(crate) struct NzeaDpiOps {
         gpr_data: u64,
         is_mmio: u8,
     ),
+    pub(crate) irq_lines: extern "C" fn(bits: u32),
+    pub(crate) trap32: extern "C" fn(mepc: u32, mcause: u32, mstatus: u32, is_mret: u8),
+    pub(crate) trap64: extern "C" fn(mepc: u64, mcause: u64, mstatus: u64, is_mret: u8),
 }
 
 pub(crate) static NZEA_DPI_OPS: NzeaDpiOps = NzeaDpiOps {
@@ -187,6 +203,9 @@ pub(crate) static NZEA_DPI_OPS: NzeaDpiOps = NzeaDpiOps {
     read64: dpi_read64,
     write64: dpi_write64,
     commit64: dpi_commit64,
+    irq_lines: dpi_irq_lines,
+    trap32: dpi_trap32,
+    trap64: dpi_trap64,
 };
 
 extern "C" fn dpi_read32(addr: u32, rdata: *mut u32) {
@@ -266,5 +285,29 @@ extern "C" fn dpi_commit64(
                 is_mmio: is_mmio != 0,
             });
         }
+    }
+}
+
+/// The irq bitmap is 32 bits wide for either XLEN, so dispatch to whichever
+/// width channel is live.
+extern "C" fn dpi_irq_lines(bits: u32) {
+    unsafe {
+        if let Some(p) = <u32 as DpiChannel>::get() {
+            (*p).dpi_irq_lines(bits);
+        } else if let Some(p) = <u64 as DpiChannel>::get() {
+            (*p).dpi_irq_lines(bits);
+        }
+    }
+}
+
+extern "C" fn dpi_trap32(mepc: u32, mcause: u32, mstatus: u32, is_mret: u8) {
+    if let Some(p) = <u32 as DpiChannel>::get() {
+        unsafe { (*p).dpi_trap_state(mepc, mcause, mstatus, is_mret != 0) };
+    }
+}
+
+extern "C" fn dpi_trap64(mepc: u64, mcause: u64, mstatus: u64, is_mret: u8) {
+    if let Some(p) = <u64 as DpiChannel>::get() {
+        unsafe { (*p).dpi_trap_state(mepc, mcause, mstatus, is_mret != 0) };
     }
 }
