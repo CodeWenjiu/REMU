@@ -1,0 +1,19 @@
+[package]
+name = "remu_app_robot_ik"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+kinematics = { path = "../../libs/kinematics" }
+remu_hal = { path = "../../hal/remu_hal" }
+remu_macro = { path = "../../../remu_macro" }
+libm = { workspace = true }
+
+[build-dependencies]
+mjcf = { path = "../robot_arm/mjcf" }
+
+[lints]
+workspace = true
+
+[package.metadata.remu]
+env = { REMU_ARM_MODEL = "${MUJOCO_MENAGERIE_DIR}/franka_emika_panda/scene.xml" }

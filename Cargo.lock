@@ -4121,6 +4121,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "remu_app_robot_ik"
+version = "0.1.0"
+dependencies = [
+ "kinematics",
+ "libm",
+ "mjcf",
+ "remu_hal",
+ "remu_macro",
+]
+
+[[package]]
 name = "remu_app_shader"
 version = "0.1.0"
 dependencies = [
