@@ -72,6 +72,41 @@ pub(crate) fn emit(model: &Model, source: &str) -> String {
         "pub const TIP_QUAT: Quat = Quat({});",
         arr(&model.tip_quat)
     );
+    let masses: Vec<String> = model
+        .joints
+        .iter()
+        .map(|j| j.inertial.as_ref().map_or("0.0".to_owned(), |i| f32l(i.mass)))
+        .collect();
+    let _ = writeln!(s, "pub const MASS: [f32; NJ] = [{}];", masses.join(", "));
+    let coms: Vec<String> = model
+        .joints
+        .iter()
+        .map(|j| match &j.inertial {
+            Some(i) => format!("Vec3({})", arr(&i.pos)),
+            None => "Vec3([0.0, 0.0, 0.0])".to_owned(),
+        })
+        .collect();
+    let _ = writeln!(s, "pub const COM: [Vec3; NJ] = [{}];", coms.join(", "));
+    let inertias: Vec<String> = model
+        .joints
+        .iter()
+        .map(|j| match &j.inertial {
+            Some(i) => format!("[{}]", six(&i.inertia)),
+            None => "[0.0, 0.0, 0.0, 0.0, 0.0, 0.0]".to_owned(),
+        })
+        .collect();
+    let _ = writeln!(
+        s,
+        "pub const INERTIA: [[f32; 6]; NJ] = [{}];",
+        inertias.join(", ")
+    );
+    let (tip_mass, tip_com, tip_inertia) = match &model.tip_inertial {
+        Some(i) => (f32l(i.mass), arr(&i.pos), six(&i.inertia)),
+        None => ("0.0".to_owned(), "[0.0, 0.0, 0.0]".to_owned(), "0.0, 0.0, 0.0, 0.0, 0.0, 0.0".to_owned()),
+    };
+    let _ = writeln!(s, "pub const TIP_MASS: f32 = {tip_mass};");
+    let _ = writeln!(s, "pub const TIP_COM: Vec3 = Vec3({tip_com});");
+    let _ = writeln!(s, "pub const TIP_INERTIA: [f32; 6] = [{tip_inertia}];");
     let _ = writeln!(
         s,
         "pub const OBSTACLES: [Capsule; {}] = [",
@@ -93,6 +128,10 @@ pub(crate) fn emit(model: &Model, source: &str) -> String {
 fn f32l(x: f64) -> String {
     let x = x as f32;
     format!("{:?}", if x == 0.0 { 0.0 } else { x })
+}
+
+fn six(v: &[f64; 6]) -> String {
+    v.iter().map(|x| f32l(*x)).collect::<Vec<_>>().join(", ")
 }
 
 fn arr<const N: usize>(v: &[f64; N]) -> String {

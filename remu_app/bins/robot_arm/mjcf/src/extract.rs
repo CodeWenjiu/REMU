@@ -16,6 +16,7 @@ pub(crate) struct Model {
     pub obstacles: Vec<Obstacle>,
     pub tip_offset: V3,
     pub tip_quat: Quat,
+    pub tip_inertial: Option<Inertial>,
     pub nu: usize,
     pub nq: usize,
     pub home_q: Option<Vec<f64>>,
@@ -29,6 +30,7 @@ pub(crate) struct Joint {
     pub range: Option<[f64; 2]>,
     pub ctrl: Option<usize>,
     pub qpos_index: usize,
+    pub inertial: Option<Inertial>,
 }
 
 /// A capsule obstacle geom (`obstacle*`) in world coordinates.
@@ -43,6 +45,17 @@ type V3 = [f64; 3];
 type Quat = [f64; 4];
 
 const IDENTITY: Quat = [1.0, 0.0, 0.0, 0.0];
+
+/// Rigid-body inertial parameters from `<inertial>`, in the body frame.
+#[derive(Clone)]
+pub(crate) struct Inertial {
+    pub mass: f64,
+    /// Centre of mass in the body frame.
+    pub pos: V3,
+    /// Full symmetric inertia about the COM in the body frame, as
+    /// `Ixx Iyy Izz Ixy Ixz Iyz`.
+    pub inertia: [f64; 6],
+}
 
 pub(crate) fn extract(root: &Element) -> Result<Model, String> {
     let angle = angle_scale(root)?;
@@ -64,7 +77,7 @@ pub(crate) fn extract(root: &Element) -> Result<Model, String> {
     let base = pick_base(&bodies)?;
     let mut path = Vec::new();
     select_chain(base, &mut path)?;
-    let (joints, tip) = assemble(&path, &ctrl)?;
+    let (joints, tip, tip_inertial) = assemble(&path, &ctrl)?;
     let nq = builder.qpos;
 
     Ok(Model {
@@ -74,6 +87,7 @@ pub(crate) fn extract(root: &Element) -> Result<Model, String> {
         joints,
         tip_offset: tip.0,
         tip_quat: tip.1,
+        tip_inertial,
         nu,
         nq,
     })
@@ -204,6 +218,7 @@ struct Body {
     name: String,
     pos: V3,
     quat: Quat,
+    inertial: Option<Inertial>,
     joints: Vec<JointSpec>,
     free: bool,
     children: Vec<Body>,
@@ -249,6 +264,7 @@ impl Builder<'_> {
                 _ => {}
             }
         }
+        let inertial = parse_inertial(el, &name)?;
         let mut children = Vec::new();
         for child in el.children_named("body") {
             children.push(self.body(child, class_ctx)?);
@@ -257,6 +273,7 @@ impl Builder<'_> {
             name,
             pos,
             quat,
+            inertial,
             joints,
             free,
             children,
@@ -361,7 +378,7 @@ fn select_chain<'a>(body: &'a Body, path: &mut Vec<&'a Body>) -> Result<(), Stri
 fn assemble(
     path: &[&Body],
     ctrl: &HashMap<String, usize>,
-) -> Result<(Vec<Joint>, (V3, Quat)), String> {
+) -> Result<(Vec<Joint>, (V3, Quat), Option<Inertial>), String> {
     let mut acc_pos = [0.0; 3];
     let mut acc_quat = IDENTITY;
     let mut joints = Vec::new();
@@ -391,6 +408,7 @@ fn assemble(
                 range: spec.range,
                 ctrl: ctrl.get(&spec.name).copied(),
                 qpos_index: spec.qpos_index,
+                inertial: body.inertial.clone(),
             });
             // The next offsets live in this joint's frame: step back from the
             // anchor to the body origin (same orientation, `-joint pos`).
@@ -406,6 +424,7 @@ fn assemble(
     // the Panda `hand`) until a branch.
     let mut tip_pos = acc_pos;
     let mut tip_quat = acc_quat;
+    let mut tip_inertial = None;
     let mut cur = *path.last().expect("path has at least one body");
     loop {
         let mut kids = cur.children.iter();
@@ -415,10 +434,111 @@ fn assemble(
         }
         tip_pos = add(tip_pos, rotate(tip_quat, next.pos));
         tip_quat = mul(tip_quat, next.quat);
+        tip_inertial = next.inertial.clone();
         cur = next;
     }
 
-    Ok((joints, (tip_pos, tip_quat)))
+    Ok((joints, (tip_pos, tip_quat), tip_inertial))
+}
+
+// ── inertial ──
+
+/// `<inertial>` of a body: mass, COM offset and the full symmetric inertia
+/// about the COM, rotated into the body frame.
+fn parse_inertial(el: &Element, body: &str) -> Result<Option<Inertial>, String> {
+    let Some(ine) = el.children_named("inertial").next() else {
+        return Ok(None);
+    };
+    let mass = nums(
+        ine.attr("mass")
+            .ok_or_else(|| format!("body `{body}`: <inertial> needs mass"))?,
+    )?
+    .first()
+    .copied()
+    .ok_or_else(|| format!("body `{body}`: <inertial> needs mass"))?;
+    let pos = vec3(ine.attr("pos"))?;
+    let quat = quat(ine.attr("quat"))?;
+    let local = if let Some(text) = ine.attr("fullinertia") {
+        let v = nums(text)?;
+        if v.len() != 6 {
+            return Err(format!("body `{body}`: fullinertia needs 6 numbers"));
+        }
+        [v[0], v[1], v[2], v[3], v[4], v[5]]
+    } else if let Some(text) = ine.attr("diaginertia") {
+        let v = nums(text)?;
+        if v.len() != 3 {
+            return Err(format!("body `{body}`: diaginertia needs 3 numbers"));
+        }
+        [v[0], v[1], v[2], 0.0, 0.0, 0.0]
+    } else {
+        return Err(format!(
+            "body `{body}`: <inertial> needs diaginertia or fullinertia"
+        ));
+    };
+    let inertia = if quat == IDENTITY {
+        local
+    } else {
+        rotate_sym(&local, &quat)
+    };
+    Ok(Some(Inertial {
+        mass,
+        pos,
+        inertia,
+    }))
+}
+
+fn sym_matrix(i: &[f64; 6]) -> [[f64; 3]; 3] {
+    [[i[0], i[3], i[4]], [i[3], i[1], i[5]], [i[4], i[5], i[2]]]
+}
+
+fn matrix_sym(m: &[[f64; 3]; 3]) -> [f64; 6] {
+    [m[0][0], m[1][1], m[2][2], m[0][1], m[0][2], m[1][2]]
+}
+
+fn mat_mul(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut out = [[0.0; 3]; 3];
+    for (i, row) in out.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            for k in 0..3 {
+                *cell += a[i][k] * b[k][j];
+            }
+        }
+    }
+    out
+}
+
+fn quat_matrix(q: &Quat) -> [[f64; 3]; 3] {
+    let [w, x, y, z] = *q;
+    let n = (w * w + x * x + y * y + z * z).sqrt();
+    let (w, x, y, z) = (w / n, x / n, y / n, z / n);
+    [
+        [
+            1.0 - 2.0 * (y * y + z * z),
+            2.0 * (x * y - w * z),
+            2.0 * (x * z + w * y),
+        ],
+        [
+            2.0 * (x * y + w * z),
+            1.0 - 2.0 * (x * x + z * z),
+            2.0 * (y * z - w * x),
+        ],
+        [
+            2.0 * (x * z - w * y),
+            2.0 * (y * z + w * x),
+            1.0 - 2.0 * (x * x + y * y),
+        ],
+    ]
+}
+
+/// `R * I * Rᵀ` for a symmetric inertia given as 6 components.
+fn rotate_sym(i: &[f64; 6], q: &Quat) -> [f64; 6] {
+    let r = quat_matrix(q);
+    let rt = [
+        [r[0][0], r[1][0], r[2][0]],
+        [r[0][1], r[1][1], r[2][1]],
+        [r[0][2], r[1][2], r[2][2]],
+    ];
+    matrix_sym(&mat_mul(&mat_mul(&r, &sym_matrix(i)), &rt))
 }
 
 // ── actuators / keyframes ──
