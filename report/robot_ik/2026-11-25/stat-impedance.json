@@ -1,0 +1,313 @@
+{
+  "schema": "remu-stat/1",
+  "groups": [
+    {
+      "name": "throughput",
+      "doc": "Retire throughput",
+      "entries": [
+        {
+          "kind": "counter",
+          "name": "stat_core_middle_operand_wait",
+          "value": 4436603
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_middle_cycle",
+          "value": 862775865
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_middle_inst_commit",
+          "value": 421415383
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_middle_flush",
+          "value": 57191855
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_back_completion_queue_full",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_back_completion_queue_busy",
+          "value": 484764483
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_back_completion_queue_blocked",
+          "value": 9795001
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_back_slot_busy",
+          "value": 34702399
+        },
+        {
+          "kind": "derived",
+          "name": "ipc",
+          "value": 0.48844132073629576,
+          "unit": "",
+          "digits": 4,
+          "display": "0.4884"
+        }
+      ]
+    },
+    {
+      "name": "bp",
+      "doc": "Branch prediction",
+      "entries": [
+        {
+          "kind": "counter",
+          "name": "stat_core_back_int_bp_branch",
+          "value": 88247975
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_back_int_bp_taken",
+          "value": 64219413
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_back_int_bp_mispred",
+          "value": 62657379
+        },
+        {
+          "kind": "derived",
+          "name": "taken_rate",
+          "value": 72.77154291642385,
+          "unit": "%",
+          "digits": 2,
+          "display": "72.77%"
+        },
+        {
+          "kind": "derived",
+          "name": "accuracy",
+          "value": 28.99850789777329,
+          "unit": "%",
+          "digits": 2,
+          "display": "29.00%"
+        }
+      ]
+    },
+    {
+      "name": "fetch",
+      "doc": "Instruction fetch",
+      "entries": [
+        {
+          "kind": "counter",
+          "name": "stat_core_ibus_req",
+          "value": 719741111
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_ibus_resp",
+          "value": 719741110
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_ibus_stall",
+          "value": 28651043
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_fetch_fire",
+          "value": 592133983
+        }
+      ]
+    },
+    {
+      "name": "bus",
+      "doc": "Off-chip bus residency",
+      "entries": [
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_steps",
+          "value": 999
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_last",
+          "value": 842633
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_max",
+          "value": 847138
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_min",
+          "value": 838669
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_sum",
+          "value": 842581741
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_00",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_01",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_02",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_03",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_04",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_05",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_06",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_07",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_08",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_09",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_10",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_11",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_12",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_13",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_14",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_15",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_16",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_17",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_18",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_19",
+          "value": 999
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_20",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_21",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_22",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_23",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_24",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_25",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_26",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_27",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_28",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_29",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_30",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_31",
+          "value": 0
+        }
+      ]
+    }
+  ]
+}
