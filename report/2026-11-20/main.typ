@@ -1,5 +1,5 @@
 // 周报 · 2026-11-20（覆盖 11-07 至 11-20 两周）
-// 编译：typst compile report/weekly-2026-11-20/main.typ
+// 编译：typst compile report/2026-11-20/main.typ
 
 #let primary     = rgb("#1e4e79") // 主色：深海蓝
 #let primary-lt  = rgb("#eaf2f8") // 浅蓝底

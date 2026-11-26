@@ -1,5 +1,5 @@
 // nzea 周报 · 2026-11-06
-// 编译：typst compile report/weekly-2026-11-06/main.typ
+// 编译：typst compile report/2026-11-06/main.typ
 
 #let accent = rgb("#2f6f9f")
 #let accent-soft = rgb("#eaf1f7")
