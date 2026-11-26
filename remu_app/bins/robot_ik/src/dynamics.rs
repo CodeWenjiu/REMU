@@ -1,10 +1,9 @@
-//! Rigid-body dynamics and Cartesian impedance control for the 7-joint chain.
-//!
-//! The controller mirrors the one a Franka runs on its control box for the
-//! recording project (the `franka_ros` Cartesian impedance example): pose
-//! error becomes a Cartesian wrench, `Jᵀ·wrench` the task torque, a nullspace
-//! pull holds a nominal posture, and gravity/Coriolis come from one recursive
-//! Newton-Euler pass. Torques are recomputed from scratch every cycle.
+//! Rigid-body dynamics and the Cartesian impedance controller of
+//! `rail-berkeley/serl_franka_controllers` (`cartesian_impedance_controller.cpp`),
+//! carried over to the bare-metal core: the same pose error clipping, integral
+//! term, gain filtering, joint-1 nullspace scaling and torque-rate saturation,
+//! fed by our own forward kinematics, Jacobian and recursive Newton-Euler pass
+//! where the original calls libfranka's model.
 
 use kinematics::prelude::{Quat, Vec3};
 
@@ -17,27 +16,56 @@ pub(crate) const JOINTS: usize = kin::NJ;
 pub(crate) const LINKS: usize = JOINTS + 1;
 
 const GRAVITY: f32 = 9.81;
+/// `filter_params_` from the controller header.
+const FILTER: f32 = 0.005;
+/// `delta_tau_max_` from the controller header.
+const DELTA_TAU_MAX: f32 = 1.0;
 
 pub(crate) struct Model {
     pub mass: [f32; LINKS],
-    /// Centre of mass in each link frame.
     pub com: [Vec3; LINKS],
-    /// Symmetric inertia about the COM in the link frame:
-    /// `Ixx Iyy Izz Ixy Ixz Iyz`.
     pub inertia: [[f32; 6]; LINKS],
-    /// Posture held by the nullspace layer.
     pub posture: [f32; JOINTS],
 }
 
+/// One of the controller's two parameter sets (SERL `peg_env/config.py`).
 pub(crate) struct Gains {
-    pub linear: f32,
-    pub angular: f32,
-    pub nullspace: f32,
+    pub trans: f32,
+    pub trans_damp: f32,
+    pub rot: f32,
+    pub rot_damp: f32,
+    pub trans_ki: f32,
+    pub rot_ki: f32,
+    /// Per-axis `[min, max]` error clips, metres and radians.
+    pub trans_clip: [[f32; 2]; 3],
+    pub rot_clip: [[f32; 2]; 3],
 }
+
+pub(crate) const COMPLIANCE: Gains = Gains {
+    trans: 2000.0,
+    trans_damp: 89.0,
+    rot: 150.0,
+    rot_damp: 7.0,
+    trans_ki: 0.0,
+    rot_ki: 0.0,
+    trans_clip: [[-0.003, 0.003], [-0.003, 0.003], [-0.01, 0.01]],
+    rot_clip: [[-0.02, 0.02], [-0.02, 0.02], [-0.02, 0.02]],
+};
+
+pub(crate) const PRECISION: Gains = Gains {
+    trans: 3000.0,
+    trans_damp: 89.0,
+    rot: 300.0,
+    rot_damp: 9.0,
+    trans_ki: 0.1,
+    rot_ki: 0.1,
+    trans_clip: [[-0.01, 0.01], [-0.01, 0.01], [-0.01, 0.01]],
+    rot_clip: [[-0.05, 0.05], [-0.05, 0.05], [-0.05, 0.05]],
+};
 
 pub(crate) struct Target {
     pub pos: Vec3,
-    /// Flange orientation (the dataset's convention).
+    /// Target orientation in the chain's tip frame (`flange * TIP_QUAT`).
     pub rot: Quat,
 }
 
@@ -46,14 +74,239 @@ pub(crate) struct State {
     pub dq: [f32; JOINTS],
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Link {
-    /// Link origin in world.
-    p: Vec3,
-    /// Body-to-world rotation.
-    r: M3,
-    /// Joint axis in world (the hand reuses the last joint's, unused).
-    z: Vec3,
+pub(crate) struct Controller {
+    stiffness: [f32; 6],
+    damping: [f32; 6],
+    stiffness_target: [f32; 6],
+    damping_target: [f32; 6],
+    ki: [f32; 2],
+    ki_target: [f32; 2],
+    nullspace: f32,
+    nullspace_target: f32,
+    joint1_nullspace: f32,
+    joint1_nullspace_target: f32,
+    /// `translational_clip_min/max_`, `rotational_clip_min/max_`.
+    trans_clip: [[f32; 2]; 3],
+    rot_clip: [[f32; 2]; 3],
+    error_i: [f32; 6],
+    position_d: Vec3,
+    position_d_target: Vec3,
+    orientation_d: Quat,
+    orientation_d_target: Quat,
+    tau_prev: [f32; JOINTS],
+}
+
+impl Controller {
+    /// `starting()`: command and nullspace equilibrium both start at the
+    /// current state; the filtered gains start at the header defaults.
+    pub(crate) fn new(position: Vec3, orientation: Quat) -> Self {
+        Self {
+            stiffness: [0.0; 6],
+            damping: [0.0; 6],
+            stiffness_target: [0.0; 6],
+            damping_target: [0.0; 6],
+            ki: [0.0; 2],
+            ki_target: [0.0; 2],
+            nullspace: 20.0,
+            nullspace_target: 20.0,
+            joint1_nullspace: 20.0,
+            joint1_nullspace_target: 20.0,
+            trans_clip: [[-0.01, 0.01]; 3],
+            rot_clip: [[-0.05, 0.05]; 3],
+            error_i: [0.0; 6],
+            position_d: position,
+            position_d_target: position,
+            orientation_d: orientation,
+            orientation_d_target: orientation,
+            tau_prev: [0.0; JOINTS],
+        }
+    }
+
+    /// The dynamic-reconfigure callback: only the targets move.
+    pub(crate) fn set_gains(&mut self, gains: &Gains) {
+        for i in 0..3 {
+            self.stiffness_target[i] = gains.trans;
+            self.stiffness_target[i + 3] = gains.rot;
+            self.damping_target[i] = gains.trans_damp;
+            self.damping_target[i + 3] = gains.rot_damp;
+        }
+        self.ki_target = [gains.trans_ki, gains.rot_ki];
+        self.trans_clip = gains.trans_clip;
+        self.rot_clip = gains.rot_clip;
+        self.nullspace_target = 0.2;
+        self.joint1_nullspace_target = 100.0;
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        model: &Model,
+        state: &State,
+        target: &Target,
+    ) -> [f32; JOINTS] {
+        let (links, flange) = forward(&state.q);
+        let (jv, jw) = jacobian(&links);
+        self.position_d_target = target.pos;
+        self.orientation_d_target = target.rot;
+
+        // Position error against the filtered command, clipped per axis.
+        let mut error = [0.0f32; 6];
+        let delta = links[JOINTS].p - self.position_d;
+        for i in 0..3 {
+            error[i] = delta[i].clamp(self.trans_clip[i][0], self.trans_clip[i][1]);
+        }
+
+        // Orientation error, flipped to the shortest arc, in the flange frame
+        // then rotated to base, clipped per axis.
+        let mut cur = flange;
+        let des = self.orientation_d;
+        if cur.0[0] * des.0[0] + cur.0[1] * des.0[1] + cur.0[2] * des.0[2] + cur.0[3] * des.0[3]
+            < 0.0
+        {
+            cur = Quat([-cur.0[0], -cur.0[1], -cur.0[2], -cur.0[3]]);
+        }
+        let e = cur.conjugate() * des;
+        let world = m3_vec(&links[JOINTS - 1].r, Vec3::new(e.0[1], e.0[2], e.0[3]));
+        for i in 0..3 {
+            error[i + 3] = (-world[i]).clamp(self.rot_clip[i][0], self.rot_clip[i][1]);
+        }
+
+        // Integrator, clamped before the control law sees it.
+        for i in 0..3 {
+            self.error_i[i] = (self.error_i[i] + error[i]).clamp(-0.1, 0.1);
+            self.error_i[i + 3] = (self.error_i[i + 3] + error[i + 3]).clamp(-0.3, 0.3);
+        }
+
+        // tau_task = J^T (-K e - D (J dq) - Ki e_i)
+        let mut v = [0.0f32; 6];
+        for i in 0..JOINTS {
+            for k in 0..3 {
+                v[k] += jv[i][k] * state.dq[i];
+                v[k + 3] += jw[i][k] * state.dq[i];
+            }
+        }
+        let mut wrench = [0.0f32; 6];
+        for k in 0..3 {
+            wrench[k] = -self.stiffness[k] * error[k] - self.damping[k] * v[k]
+                - self.ki[0] * self.error_i[k];
+            wrench[k + 3] = -self.stiffness[k + 3] * error[k + 3]
+                - self.damping[k + 3] * v[k + 3]
+                - self.ki[1] * self.error_i[k + 3];
+        }
+        let mut tau_task = [0.0f32; JOINTS];
+        for i in 0..JOINTS {
+            for k in 0..3 {
+                tau_task[i] += jv[i][k] * wrench[k] + jw[i][k] * wrench[k + 3];
+            }
+        }
+
+        let tau_null = self.nullspace(model, state, &jv, &jw);
+        let tau_gc = gravity_coriolis(model, state, &links);
+
+        let mut tau = [0.0f32; JOINTS];
+        for i in 0..JOINTS {
+            let wanted = tau_task[i] + tau_null[i] + tau_gc[i];
+            let difference = wanted - self.tau_prev[i];
+            tau[i] = self.tau_prev[i] + difference.clamp(-DELTA_TAU_MAX, DELTA_TAU_MAX);
+        }
+        self.tau_prev = tau;
+
+        // Filter the gains and the command toward their targets.
+        for k in 0..6 {
+            self.stiffness[k] =
+                FILTER * self.stiffness_target[k] + (1.0 - FILTER) * self.stiffness[k];
+            self.damping[k] = FILTER * self.damping_target[k] + (1.0 - FILTER) * self.damping[k];
+        }
+        self.ki[0] = FILTER * self.ki_target[0] + (1.0 - FILTER) * self.ki[0];
+        self.ki[1] = FILTER * self.ki_target[1] + (1.0 - FILTER) * self.ki[1];
+        self.nullspace = FILTER * self.nullspace_target + (1.0 - FILTER) * self.nullspace;
+        self.joint1_nullspace =
+            FILTER * self.joint1_nullspace_target + (1.0 - FILTER) * self.joint1_nullspace;
+        self.position_d = self.position_d + (self.position_d_target - self.position_d) * FILTER;
+        self.orientation_d = slerp(self.orientation_d, self.orientation_d_target, FILTER);
+
+        tau
+    }
+
+    fn nullspace(
+        &self,
+        model: &Model,
+        state: &State,
+        jv: &[Vec3; JOINTS],
+        jw: &[Vec3; JOINTS],
+    ) -> [f32; JOINTS] {
+        // Damped pseudo-inverse of J^T (SERL uses a damped SVD; the damping
+        // term is the same 0.2).
+        let mut a = [[0.0f32; 6]; 6];
+        for i in 0..6 {
+            for j in 0..6 {
+                let mut sum = 0.0;
+                for k in 0..JOINTS {
+                    sum += row(jv, jw, i, k) * row(jv, jw, j, k);
+                }
+                a[i][j] = sum;
+            }
+            a[i][i] += 0.2 * 0.2;
+        }
+        let mut x = [[0.0f32; JOINTS]; 6];
+        for k in 0..JOINTS {
+            let mut rhs = [0.0f32; 6];
+            for i in 0..6 {
+                rhs[i] = row(jv, jw, i, k);
+            }
+            let solved = cholesky_solve(&a, &rhs);
+            for i in 0..6 {
+                x[i][k] = solved[i];
+            }
+        }
+
+        let mut pull = [0.0f32; JOINTS];
+        for i in 0..JOINTS {
+            let mut qe = model.posture[i] - state.q[i];
+            let mut dqe = state.dq[i];
+            if i == 0 {
+                qe *= self.joint1_nullspace;
+                dqe *= 2.0 * sqrt(self.joint1_nullspace);
+            }
+            pull[i] = self.nullspace * qe - (2.0 * sqrt(self.nullspace)) * dqe;
+        }
+
+        let mut tau = [0.0f32; JOINTS];
+        for i in 0..JOINTS {
+            let mut out = pull[i];
+            for j in 0..JOINTS {
+                let mut projected = 0.0;
+                for k in 0..6 {
+                    projected += row(jv, jw, k, i) * x[k][j];
+                }
+                out -= projected * pull[j];
+            }
+            tau[i] = out;
+        }
+        tau
+    }
+}
+
+fn slerp(a: Quat, b: Quat, t: f32) -> Quat {
+    let dot = a.0[0] * b.0[0] + a.0[1] * b.0[1] + a.0[2] * b.0[2] + a.0[3] * b.0[3];
+    let (sign, dot) = if dot < 0.0 { (-1.0, -dot) } else { (1.0, dot) };
+    if dot > 0.9995 {
+        let mut v = [0.0f32; 4];
+        for i in 0..4 {
+            v[i] = a.0[i] + (sign * b.0[i] - a.0[i]) * t;
+        }
+        let n = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + v[3] * v[3]);
+        return Quat([v[0] / n, v[1] / n, v[2] / n, v[3] / n]);
+    }
+    let theta = libm::acosf(dot.clamp(-1.0, 1.0));
+    let sin = libm::sinf(theta);
+    let wa = libm::sinf((1.0 - t) * theta) / sin;
+    let wb = libm::sinf(t * theta) / sin * sign;
+    Quat([
+        wa * a.0[0] + wb * b.0[0],
+        wa * a.0[1] + wb * b.0[1],
+        wa * a.0[2] + wb * b.0[2],
+        wa * a.0[3] + wb * b.0[3],
+    ])
 }
 
 pub(crate) fn model() -> Model {
@@ -72,39 +325,6 @@ pub(crate) fn model() -> Model {
         inertia,
         posture: kin::HOME_Q.unwrap_or([0.0; JOINTS]),
     }
-}
-
-/// Torque command for one control cycle.
-pub(crate) fn torques(model: &Model, state: &State, target: &Target, gains: &Gains) -> [f32; JOINTS] {
-    let (links, flange) = forward(&state.q);
-
-    let mut tau_task = [0.0f32; JOINTS];
-    let (jv, jw) = jacobian(&links);
-    let mut v_lin = Vec3::new(0.0, 0.0, 0.0);
-    let mut v_ang = Vec3::new(0.0, 0.0, 0.0);
-    for i in 0..JOINTS {
-        v_lin = v_lin + jv[i] * state.dq[i];
-        v_ang = v_ang + jw[i] * state.dq[i];
-    }
-
-    let e_pos = links[JOINTS].p - target.pos;
-    let e_ori = orientation_error(flange, &links[JOINTS - 1].r, target);
-    let d_lin = 2.0 * sqrt(gains.linear);
-    let d_ang = 2.0 * sqrt(gains.angular);
-    let f_lin = e_pos * (-gains.linear) - v_lin * d_lin;
-    let f_ang = e_ori * (-gains.angular) - v_ang * d_ang;
-    for i in 0..JOINTS {
-        tau_task[i] = jv[i].dot(f_lin) + jw[i].dot(f_ang);
-    }
-
-    let tau_null = nullspace(model, state, gains, &jv, &jw);
-    let tau_gc = gravity_coriolis(model, state, &links);
-
-    let mut tau = [0.0f32; JOINTS];
-    for i in 0..JOINTS {
-        tau[i] = tau_task[i] + tau_null[i] + tau_gc[i];
-    }
-    tau
 }
 
 pub(crate) fn forward(q: &[f32; JOINTS]) -> ([Link; LINKS], Quat) {
@@ -149,64 +369,82 @@ pub(crate) fn jacobian(links: &[Link; LINKS]) -> ([Vec3; JOINTS], [Vec3; JOINTS]
     (jv, jw)
 }
 
-fn orientation_error(current: Quat, current_r: &M3, target: &Target) -> Vec3 {
-    let mut err = current.conjugate() * target.rot;
-    if err.0[0] < 0.0 {
-        err = Quat([-err.0[0], -err.0[1], -err.0[2], -err.0[3]]);
-    }
-    let v = Vec3::new(err.0[1], err.0[2], err.0[3]);
-    m3_vec(current_r, v) * -1.0
+#[derive(Clone, Copy)]
+pub(crate) struct Link {
+    p: Vec3,
+    r: M3,
+    z: Vec3,
 }
 
-pub(crate) fn nullspace(
-    model: &Model,
-    state: &State,
-    gains: &Gains,
-    jv: &[Vec3; JOINTS],
-    jw: &[Vec3; JOINTS],
-) -> [f32; JOINTS] {
-    let mut a = [[0.0f32; 6]; 6];
-    for i in 0..6 {
-        for j in 0..6 {
+/// One step of the plant: a resolved-rate position servo that drives the grasp
+/// point toward `target` at `gain` per cycle, joints clamped to their ranges.
+pub(crate) fn servo_step(q: &[f32; JOINTS], target: Vec3, gain: f32) -> [f32; JOINTS] {
+    let (links, _) = forward(q);
+    let (jv, _) = jacobian(&links);
+    let error = target - links[JOINTS].p;
+
+    let mut a = [[0.0f32; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
             let mut sum = 0.0;
             for k in 0..JOINTS {
-                sum += row(jv, jw, i, k) * row(jv, jw, j, k);
+                sum += jv[k][i] * jv[k][j];
             }
             a[i][j] = sum;
         }
         a[i][i] += 1.0e-4;
     }
-    let mut x = [[0.0f32; JOINTS]; 6];
-    for k in 0..JOINTS {
-        let mut rhs = [0.0f32; 6];
-        for i in 0..6 {
-            rhs[i] = row(jv, jw, i, k);
-        }
-        let solved = cholesky_solve(&a, &rhs);
-        for i in 0..6 {
-            x[i][k] = solved[i];
-        }
-    }
+    let y = solve3(&a, &[error[0], error[1], error[2]]);
 
-    let mut pull = [0.0f32; JOINTS];
+    let mut out = *q;
     for i in 0..JOINTS {
-        pull[i] = gains.nullspace * (model.posture[i] - state.q[i])
-            - 2.0 * sqrt(gains.nullspace) * state.dq[i];
+        let mut dq = 0.0;
+        for k in 0..3 {
+            dq += jv[i][k] * y[k];
+        }
+        let mut next = q[i] + gain * dq;
+        if let Some([lo, hi]) = kin::JOINTS[i].range {
+            next = next.clamp(lo, hi);
+        }
+        out[i] = next;
     }
+    out
+}
 
-    let mut tau = [0.0f32; JOINTS];
-    for i in 0..JOINTS {
-        let mut out = pull[i];
-        for j in 0..JOINTS {
-            let mut projected = 0.0;
-            for k in 0..6 {
-                projected += row(jv, jw, k, i) * x[k][j];
+/// Gaussian elimination with partial pivoting for a 3x3 system.
+fn solve3(a: &[[f32; 3]; 3], b: &[f32; 3]) -> [f32; 3] {
+    let mut m = [[a[0][0], a[0][1], a[0][2], b[0]],
+                 [a[1][0], a[1][1], a[1][2], b[1]],
+                 [a[2][0], a[2][1], a[2][2], b[2]]];
+    for col in 0..3 {
+        let mut pivot = col;
+        for row in (col + 1)..3 {
+            if absf(m[row][col]) > absf(m[pivot][col]) {
+                pivot = row;
             }
-            out -= projected * pull[j];
         }
-        tau[i] = out;
+        m.swap(col, pivot);
+        let d = m[col][col];
+        if absf(d) < 1.0e-9 {
+            return [0.0; 3];
+        }
+        for k in col..4 {
+            m[col][k] /= d;
+        }
+        for row in 0..3 {
+            if row != col {
+                let factor = m[row][col];
+                for k in col..4 {
+                    m[row][k] -= factor * m[col][k];
+                }
+            }
+        }
     }
-    tau
+    [m[0][3], m[1][3], m[2][3]]
+}
+
+fn absf(x: f32) -> f32 {
+    if x < 0.0 { -x } else { x }
 }
 
 fn row(jv: &[Vec3; JOINTS], jw: &[Vec3; JOINTS], r: usize, k: usize) -> f32 {
@@ -225,7 +463,7 @@ pub(crate) fn gravity_coriolis(model: &Model, state: &State, links: &[Link; LINK
 
     let mut w_prev = zero;
     let mut al_prev = zero;
-    let mut a_prev = Vec3::new(0.0, 0.0, -GRAVITY) * -1.0;
+    let mut a_prev = Vec3::new(0.0, 0.0, GRAVITY);
     let mut p_prev = Vec3::new(0.0, 0.0, 0.0);
     for i in 0..LINKS {
         let (w_i, al_i) = if i < JOINTS {
