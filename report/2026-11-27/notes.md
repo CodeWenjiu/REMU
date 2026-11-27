@@ -164,7 +164,8 @@ foc: iterations=2000 steps=1 cycles=25122090 cycles_per_iter=12561 checksum=2890
 ## 十三、真实机械臂负载：SERL 轴孔装配与力闭环（2026-11-25）
 
 导师要“调研一个真实的机械臂程序，加载进来”。最终落到一个开源项目上，细节和原始计数在
-`report/2026-11-27/robot_ik-2026-11-25/`。
+`report/2026-11-27/robot_ik-2026-11-25/`。传感数据链路的带宽账和待确认问题在
+`report/2026-11-27/sensing-and-questions.md`。
 
 ### 13.1 场景：SERL
 
