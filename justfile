@@ -31,11 +31,11 @@ report target='':
     set -euo pipefail
     arg="{{ target }}"
     if [[ -z $arg ]]; then
-        src="report/weekly-$(date +%F)/main.typ"
+        src="report/$(date +%F)/main.typ"
     elif [[ -f $arg ]]; then
         src=$arg
     else
-        src="report/weekly-$arg/main.typ"
+        src="report/$arg/main.typ"
     fi
     if [[ ! -f $src ]]; then
         printf 'no report for %s\n' "${arg:-$(date +%F)}" >&2
