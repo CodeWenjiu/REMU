@@ -87,6 +87,13 @@ pub enum Command {
     /// Stat Command: platform-declared statistics.
     Stat(StatArgs),
 
+    /// Select the processor that inspection commands target
+    Select {
+        /// Processor id (shown in the prompt)
+        #[arg(value_parser = parse_prefixed_uint::<usize>)]
+        node: usize,
+    },
+
     /// Quit the debugger
     Quit,
 }

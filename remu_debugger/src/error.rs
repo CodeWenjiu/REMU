@@ -1,5 +1,5 @@
 use miette::Diagnostic;
-use remu_harness::HarnessError;
+use remu_harness::{HarnessError, NodeId};
 use remu_types::ExitCode;
 use thiserror::Error;
 
@@ -17,6 +17,9 @@ pub enum DebuggerError {
 
     #[error("Command execution error: {0}")]
     CommandExec(HarnessError),
+
+    #[error("no such node: {0}")]
+    UnknownNode(NodeId),
 
     #[error("exit requested (run state EXIT)")]
     ExitRequested,

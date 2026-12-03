@@ -22,6 +22,16 @@ use remu_simulator::{DifftestMismatchList, SimulatorError, SimulatorInnerError, 
 use remu_state::bus::ObserverEvent;
 use remu_types::{StatGroup, TraceKind, TracerDyn};
 
+/// Identifies one simulated machine inside a [`Harness`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NodeId(pub usize);
+
+impl std::fmt::Display for NodeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
 /// One simulated machine: its DUT/ref pair plus the command state that drives
 /// it (trace flags, breakpoints, run state). [`Harness`] owns one or more.
 pub struct Node<C: PlatformConfig> {
@@ -242,54 +252,17 @@ impl<C: PlatformConfig> Harness<C> {
         }
     }
 
-    // Single-node compatibility until commands carry an explicit target.
     #[inline(always)]
-    fn node(&self) -> &Node<C> {
-        &self.nodes[0]
-    }
-
-    #[inline(always)]
-    fn node_mut(&mut self) -> &mut Node<C> {
-        &mut self.nodes[0]
+    pub fn node(&self, id: NodeId) -> Option<&Node<C>> {
+        self.nodes.get(id.0)
     }
 
     #[inline(always)]
-    pub fn run_state(&self) -> RunState {
-        self.node().run_state()
+    pub fn node_mut(&mut self, id: NodeId) -> Option<&mut Node<C>> {
+        self.nodes.get_mut(id.0)
     }
 
-    pub fn func_exec(&mut self, subcmd: &FuncCmd) {
-        self.node_mut().func_exec(subcmd);
-    }
-
-    pub fn state_exec(&mut self, subcmd: &StateCmd) -> Result<(), HarnessError> {
-        self.node_mut().state_exec(subcmd)
-    }
-
-    pub fn ref_state_exec(&mut self, subcmd: &StateCmd) -> Result<(), HarnessError> {
-        self.node_mut().ref_state_exec(subcmd)
-    }
-
-    #[inline(always)]
-    pub fn set_breakpoint(&mut self, addr: u32) -> Result<(), HarnessError> {
-        self.node_mut().set_breakpoint(addr)
-    }
-
-    #[inline(always)]
-    pub fn del_breakpoint(&mut self, addr: u32) -> Result<(), HarnessError> {
-        self.node_mut().del_breakpoint(addr)
-    }
-
-    #[inline(always)]
-    pub fn print_breakpoints(&self) {
-        self.node().print_breakpoints();
-    }
-
-    pub fn stat_exec(&mut self, args: &StatArgs) -> Result<(), HarnessError> {
-        self.node_mut().stat_exec(args)
-    }
-
-    pub fn run_steps(&mut self, max_steps: Option<usize>) -> Result<RunOutcome, HarnessError> {
-        self.node_mut().run_steps(max_steps)
+    pub fn node_ids(&self) -> impl Iterator<Item = NodeId> + '_ {
+        (0..self.nodes.len()).map(NodeId)
     }
 }

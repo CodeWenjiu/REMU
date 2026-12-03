@@ -119,13 +119,13 @@ impl DebuggerRunner for APPRunner {
         }
 
         let mut line_editor = get_editor(option.platform);
-        let prompt = get_prompt(option.platform);
 
         if option.startup.is_empty() {
             hello();
         }
 
         loop {
+            let prompt = get_prompt(option.platform, debugger.focus());
             let sig = line_editor.read_line(&prompt);
             match sig {
                 Ok(Signal::Success(buffer)) => {
