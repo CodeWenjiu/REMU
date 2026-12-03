@@ -13,7 +13,7 @@ pub use remu_simulator_nzea::SimulatorNzea;
 pub use remu_simulator_remu::SimulatorRemu;
 pub use remu_simulator_spike::SimulatorSpike;
 pub use remu_state::StateCmd;
-pub use run_state::{RunOutcome, RunState};
+pub use run_state::{HaltReason, RunOutcome, RunState};
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -166,17 +166,25 @@ impl<C: PlatformConfig> Node<C> {
 
     pub fn run_steps(&mut self, max_steps: Option<usize>) -> Result<RunOutcome, HarnessError> {
         const BATCH: usize = 1024;
-        if self.run_state == RunState::Exit {
-            return Ok(RunOutcome::Done);
+        if let RunState::Exited(code) = self.run_state {
+            return Ok(RunOutcome::ProgramExit(code));
         }
+        self.run_state = RunState::Running;
         let trace = self.func.trace.flags.bits();
-        match trace {
+        let result = match trace {
             0 => self.run_steps_impl::<0>(max_steps, BATCH),
             1 => self.run_steps_impl::<1>(max_steps, BATCH),
             2 => self.run_steps_impl::<2>(max_steps, BATCH),
             3 => self.run_steps_impl::<3>(max_steps, BATCH),
             _ => self.run_steps_impl::<0>(max_steps, BATCH),
-        }
+        };
+        self.run_state = match &result {
+            Ok(RunOutcome::ProgramExit(code)) => RunState::Exited(*code),
+            Ok(RunOutcome::Stopped(reason)) => RunState::Halted(*reason),
+            Ok(RunOutcome::Done) => RunState::Halted(HaltReason::StepLimit),
+            Err(_) => RunState::Halted(HaltReason::Error),
+        };
+        result
     }
 
     #[inline(always)]
@@ -189,10 +197,10 @@ impl<C: PlatformConfig> Node<C> {
         loop {
             if self.interrupt.load(Ordering::Relaxed) {
                 self.interrupt.store(false, Ordering::Relaxed);
-                return Err(HarnessError::Interrupted);
+                return Ok(RunOutcome::Stopped(HaltReason::User));
             }
             if max_steps.map_or(false, |limit| steps >= limit) {
-                return Ok(RunOutcome::Done);
+                return Ok(RunOutcome::Stopped(HaltReason::StepLimit));
             }
             let to_run = max_steps
                 .map(|limit| (limit - steps).min(batch))
@@ -206,12 +214,15 @@ impl<C: PlatformConfig> Node<C> {
                             steps += 1;
                         }
                         Err(SimulatorError::Dut(SimulatorInnerError::ProgramExit(exit_code))) => {
-                            self.run_state = RunState::Exit;
                             return Ok(RunOutcome::ProgramExit(exit_code));
+                        }
+                        Err(SimulatorError::Dut(SimulatorInnerError::BreakpointHit(pc))) => {
+                            return Ok(RunOutcome::Stopped(HaltReason::Breakpoint(pc)));
                         }
                         Err(SimulatorError::Dut(SimulatorInnerError::Interrupted))
                         | Err(SimulatorError::Ref(SimulatorInnerError::Interrupted)) => {
-                            return Err(HarnessError::Interrupted);
+                            self.interrupt.store(false, Ordering::Relaxed);
+                            return Ok(RunOutcome::Stopped(HaltReason::User));
                         }
                         Err(e) => return Err(HarnessError::from(e)),
                     }
@@ -224,11 +235,14 @@ impl<C: PlatformConfig> Node<C> {
                         steps += to_run;
                     }
                     Err(SimulatorInnerError::ProgramExit(exit_code)) => {
-                        self.run_state = RunState::Exit;
                         return Ok(RunOutcome::ProgramExit(exit_code));
                     }
+                    Err(SimulatorInnerError::BreakpointHit(pc)) => {
+                        return Ok(RunOutcome::Stopped(HaltReason::Breakpoint(pc)));
+                    }
                     Err(SimulatorInnerError::Interrupted) => {
-                        return Err(HarnessError::Interrupted);
+                        self.interrupt.store(false, Ordering::Relaxed);
+                        return Ok(RunOutcome::Stopped(HaltReason::User));
                     }
                     Err(e) => return Err(HarnessError::from(SimulatorError::Dut(e))),
                 }

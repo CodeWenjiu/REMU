@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::boot::boot;
 use remu_debugger::{
-    DebuggerError, DebuggerOption, DebuggerRunner, ErrorStyle, ExitCode, PlatformConfig,
-    RunOutcome, StartupDecision,
+    DebuggerError, DebuggerOption, DebuggerRunner, ErrorStyle, ExitCode, HaltReason,
+    PlatformConfig, RunOutcome, StartupDecision,
 };
 use remu_types::{Platform, TracerDyn};
 use std::error::Error;
@@ -77,6 +77,14 @@ fn get_editor(platform: Platform) -> Reedline {
         ))
 }
 
+fn print_halt(reason: HaltReason) {
+    match reason {
+        HaltReason::Breakpoint(pc) => println!("breakpoint at {pc:#010x}"),
+        HaltReason::User => println!("stopped"),
+        HaltReason::StepLimit | HaltReason::Error => {}
+    }
+}
+
 fn hello() {
     let output = render(Options {
         text: String::from("remu"),
@@ -105,6 +113,9 @@ impl DebuggerRunner for APPRunner {
         // Run startup commands; the decision is made inside run_startup based on --batch.
         match debugger.run_startup(&option) {
             StartupDecision::Exit(outcome) => {
+                if let RunOutcome::Stopped(reason) = outcome {
+                    print_halt(reason);
+                }
                 // A program that reported failure has no other signal in batch mode:
                 // the REPL-flavoured `BAD EXIT` line is not printed there.
                 if outcome == RunOutcome::ProgramExit(ExitCode::Bad) {
@@ -149,6 +160,7 @@ impl DebuggerRunner for APPRunner {
                                 ExitCode::Bad => println!("{}", "BAD EXIT".red()),
                             },
                             Ok(RunOutcome::Done) => {}
+                            Ok(RunOutcome::Stopped(reason)) => print_halt(reason),
                             Err(e) => {
                                 if matches!(&e, DebuggerError::ExitRequested) {
                                     println!("{}", "Quiting...".cyan());

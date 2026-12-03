@@ -14,8 +14,8 @@ pub use flow::generic::DebuggerRunner;
 pub use flow::option::DebuggerOption;
 
 pub use remu_harness::ErrorStyle;
+pub use remu_harness::{HaltReason, PlatformConfig, RunOutcome, StatArgs, StatOutput};
 use remu_harness::{Harness, Node, NodeId};
-pub use remu_harness::{PlatformConfig, RunOutcome, StatArgs, StatOutput};
 pub use remu_types::ExitCode;
 use remu_types::TracerDyn;
 

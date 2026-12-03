@@ -14,5 +14,6 @@ pub use remu_state::prelude::*;
 pub use remu_types::prelude::*;
 
 pub use crate::{
-    ErrorStyle, HarnessError, HarnessOption, HarnessPolicy, RemuIsaKind, RunOutcome, RunState,
+    ErrorStyle, HarnessError, HarnessOption, HarnessPolicy, HaltReason, RemuIsaKind, RunOutcome,
+    RunState,
 };
