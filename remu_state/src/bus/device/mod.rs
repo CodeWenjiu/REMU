@@ -21,6 +21,7 @@ use remu_state_mujoco::MotionHost;
 
 use crate::bus::memory::MemRegionSpec;
 use crate::bus::{BusError, parse_usize_allow_hex_underscore};
+use crate::console::ConsoleSlot;
 
 pub(crate) use window::WindowHost;
 pub(crate) use world::WorldHost;
@@ -39,6 +40,8 @@ pub(crate) struct DeviceContext {
     world: Option<Arc<WorldHost>>,
     /// Shared motion mailbox (arm view ↔ motion device).
     motion: Option<Arc<MotionHost>>,
+    /// Per-node device console (UART output).
+    console: Option<Arc<ConsoleSlot>>,
 }
 
 impl DeviceContext {
@@ -82,6 +85,16 @@ impl DeviceContext {
 
     pub(crate) fn set_motion(&mut self, motion: Arc<MotionHost>) {
         self.motion = Some(motion);
+    }
+
+    pub(crate) fn console(&self) -> &Arc<ConsoleSlot> {
+        self.console
+            .as_ref()
+            .expect("console not initialized but device needs it")
+    }
+
+    pub(crate) fn set_console(&mut self, console: Arc<ConsoleSlot>) {
+        self.console = Some(console);
     }
 
     /// Whether any device in `kinds` needs the motion mailbox.

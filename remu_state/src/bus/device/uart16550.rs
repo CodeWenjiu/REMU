@@ -10,9 +10,14 @@
 //! - 6: MSR(r)
 //! - 7: scratch(r/w)
 
-use std::io::{self, Write};
+use std::backtrace::Backtrace;
+use std::sync::Arc;
 
-use crate::bus::{BusError, device::DeviceAccess};
+use crate::bus::{
+    BusError,
+    device::{DeviceAccess, DeviceContext},
+};
+use crate::console::ConsoleSlot;
 
 /// LSR bit: Transmitter Holding Register Empty (always ready in emulation).
 const LSR_THRE: u8 = 1 << 5;
@@ -25,6 +30,7 @@ pub(super) struct Uart16550 {
     lcr: u8,
     ier: u8,
     mcr: u8,
+    console: Option<Arc<ConsoleSlot>>,
 }
 
 impl Uart16550 {
@@ -33,6 +39,7 @@ impl Uart16550 {
             lcr: 0,
             ier: 0,
             mcr: 0,
+            console: None,
         }
     }
 
@@ -83,18 +90,19 @@ impl DeviceAccess for Uart16550 {
         })
     }
 
+    fn attach_context(&mut self, ctx: &DeviceContext) {
+        self.console = Some(ctx.console().clone());
+    }
+
     fn write_8(&mut self, offset: usize, value: u8) -> Result<(), BusError> {
         match offset {
             0 => {
                 if !self.dlab() {
-                    let stdout = io::stdout();
-                    let mut handle = stdout.lock();
-                    handle
-                        .write_all(&[value])
-                        .map_err(|_| BusError::IoError(std::backtrace::Backtrace::capture()))?;
-                    handle
-                        .flush()
-                        .map_err(|_| BusError::IoError(std::backtrace::Backtrace::capture()))?;
+                    self.console
+                        .as_ref()
+                        .expect("console attached")
+                        .write(&[value])
+                        .map_err(|_| BusError::IoError(Backtrace::capture()))?;
                 }
                 // THR; when DLAB=1 this is DLL, ignore
             }

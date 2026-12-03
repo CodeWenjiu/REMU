@@ -4,9 +4,11 @@ use std::marker::PhantomData;
 
 use crate::{bus::Bus, reg::riscv::RiscvReg};
 
-remu_macro::mod_pub!(reg, bus);
+remu_macro::mod_pub!(reg, bus, console);
 remu_macro::mod_pub!(prelude, flow);
 remu_macro::mod_prv!(error, irq);
+
+pub use console::{Console, ConsoleSlot, StdoutConsole};
 
 pub use error::StateError;
 pub use flow::{

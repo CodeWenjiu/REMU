@@ -1,12 +1,19 @@
-use std::io::{self, Write};
+use std::backtrace::Backtrace;
+use std::sync::Arc;
 
-use crate::bus::{BusError, device::DeviceAccess};
+use crate::bus::{
+    BusError,
+    device::{DeviceAccess, DeviceContext},
+};
+use crate::console::ConsoleSlot;
 
-pub(super) struct SimpleUart;
+pub(super) struct SimpleUart {
+    console: Option<Arc<ConsoleSlot>>,
+}
 
 impl SimpleUart {
     pub(super) fn new() -> Self {
-        Self
+        Self { console: None }
     }
 }
 
@@ -24,17 +31,17 @@ impl DeviceAccess for SimpleUart {
         Ok(0)
     }
 
+    fn attach_context(&mut self, ctx: &DeviceContext) {
+        self.console = Some(ctx.console().clone());
+    }
+
     fn write_8(&mut self, offset: usize, value: u8) -> Result<(), BusError> {
         let _ = offset;
 
-        let stdout = io::stdout();
-        let mut handle = stdout.lock();
-        handle
-            .write_all(&[value])
-            .map_err(|_| BusError::IoError(std::backtrace::Backtrace::capture()))?;
-        handle
-            .flush()
-            .map_err(|_| BusError::IoError(std::backtrace::Backtrace::capture()))?;
-        Ok(())
+        self.console
+            .as_ref()
+            .expect("console attached")
+            .write(&[value])
+            .map_err(|_| BusError::IoError(Backtrace::capture()))
     }
 }

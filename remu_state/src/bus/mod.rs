@@ -22,6 +22,7 @@ use remu_types::DynDiagError;
 use crate::bus::device::{
     DeviceAccess, DeviceConfig, DeviceContext, WindowHost, WorldHost, instantiate_device,
 };
+use crate::console::{Console, ConsoleSlot, StdoutConsole};
 
 /// Validate that no memory region overlaps another memory region or a device
 /// MMIO range. Called before building `Memory`; panics with a clear message on
@@ -72,6 +73,8 @@ pub struct Bus<I: IsaDef, O: BusObserver> {
     /// Shared window host (if any device needs it). Owned by this Bus; devices
     /// hold clones. Dropped with the Bus, tearing down the window thread.
     window: Option<Arc<WindowHost>>,
+    /// Device console sink; devices hold clones of this slot.
+    console: Arc<ConsoleSlot>,
     tracer: remu_types::TracerDyn,
     observer: O,
     _marker: PhantomData<I>,
@@ -119,6 +122,8 @@ impl<I: IsaDef, O: BusObserver> Bus<I, O> {
             None
         };
         let mut ctx = DeviceContext::default();
+        let console = Arc::new(ConsoleSlot::new(Arc::new(StdoutConsole)));
+        ctx.set_console(Arc::clone(&console));
         if let Some(w) = &window {
             ctx.set_window(Arc::clone(w));
         }
@@ -216,10 +221,17 @@ impl<I: IsaDef, O: BusObserver> Bus<I, O> {
             firmware_entry,
             boot_info_addr,
             window,
+            console,
             tracer,
             observer: O::new(),
             _marker: PhantomData,
         }
+    }
+
+    /// Replace the device console sink. Used by the system layer to route a
+    /// node's UART output to its own buffer.
+    pub fn set_console(&self, console: Arc<dyn Console>) {
+        self.console.set(console);
     }
 
     /// Reset PC contributed by a loaded firmware image (`--firmware`): its ELF
@@ -486,5 +498,67 @@ fn write_boot_info(
              the firmware will not receive the device map"
         ));
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::ops::Range;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+
+    use remu_isa::AllUsize;
+    use remu_isa::isa::RV32IM;
+    use remu_isa::isa::reg::Gpr;
+    use remu_types::{DynDiagError, Tracer, TracerDyn};
+
+    use super::*;
+    use crate::console::Console;
+
+    struct NoTracer;
+
+    impl Tracer for NoTracer {
+        fn print(&self, _message: &str) {}
+        fn mem_print(&self, _begin: usize, _data: &[u8], _result: Result<(), Box<dyn DynDiagError>>) {}
+        fn mem_show(&self, _begin: usize, _data: Result<AllUsize, Box<dyn DynDiagError>>) {}
+        fn mem_show_map(&self, _map: Vec<(String, Range<usize>)>) {}
+        fn reg_print(&self, _regs: &[(Gpr, AllUsize); 32], _range: Range<usize>) {}
+        fn reg_show(&self, _index: Gpr, _data: AllUsize) {}
+        fn disasm(&self, _pc: u64, _inst: u32) {}
+    }
+
+    struct Collect(Mutex<Vec<u8>>);
+
+    impl Console for Collect {
+        fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn uart_writes_through_the_console_slot() {
+        let tracer: TracerDyn = Rc::new(RefCell::new(NoTracer));
+        let opt = BusOption {
+            mem_base: None,
+            mem_addon: Vec::new(),
+            dev_base: None,
+            dev_addon: Vec::new(),
+            mem: Vec::new(),
+            devices: Vec::new(),
+            elf: None,
+            firmware: None,
+            app: None,
+            app_args: None,
+        };
+        let mut bus = Bus::<RV32IM, FastObserver>::new(opt, tracer, true, &[]);
+
+        let sink = Arc::new(Collect(Mutex::new(Vec::new())));
+        bus.set_console(sink.clone());
+        bus.write_8(0x1000_0000, b'A').unwrap();
+        bus.write_8(0x1000_0000, b'\n').unwrap();
+
+        assert_eq!(&*sink.0.lock().unwrap(), b"A\n");
     }
 }
