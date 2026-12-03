@@ -5,7 +5,7 @@ use clap::Parser;
 
 remu_macro::mod_pub!(prelude);
 remu_macro::mod_pub!(crate, flow);
-remu_macro::mod_prv!(error, compound_command);
+remu_macro::mod_prv!(error, compound_command, output);
 
 pub use compound_command::{CommandExpr, Op, ParseError, parse_expression, startup_to_expr};
 pub use error::DebuggerError;
@@ -14,8 +14,10 @@ pub use flow::generic::DebuggerRunner;
 pub use flow::option::DebuggerOption;
 
 pub use remu_harness::ErrorStyle;
-pub use remu_harness::{HaltReason, PlatformConfig, RunOutcome, StatArgs, StatOutput};
-use remu_harness::{Harness, Node, NodeId};
+pub use remu_harness::{HaltReason, Interrupt, PlatformConfig, RunOutcome, StatArgs, StatOutput};
+use remu_harness::{Harness, NodeId};
+
+use crate::output::{HubConsole, OutputHub};
 pub use remu_types::ExitCode;
 use remu_types::TracerDyn;
 
@@ -34,26 +36,28 @@ pub struct Debugger<C: PlatformConfig> {
     harness: Harness<C>,
     /// Processor that inspection commands target; changed by `select`.
     focus: NodeId,
-}
-
-/// What a command applies to. Selection lives here, not in the harness.
-#[derive(Clone, Copy)]
-enum Target {
-    /// The focused processor (inspection commands).
-    Focus,
-    /// Every processor (system-wide execution).
-    All,
+    /// Per-node console output (live view + buffered tails).
+    output: Arc<OutputHub>,
 }
 
 impl<C: PlatformConfig> Debugger<C> {
     pub fn new(
         opt: DebuggerOption,
-        tracer: TracerDyn,
-        interrupt: Arc<std::sync::atomic::AtomicBool>,
+        make_tracer: impl Fn() -> TracerDyn + Send + Sync + 'static,
+        interrupt: Arc<Interrupt>,
     ) -> Self {
+        let harness = Harness::new(opt.sim, make_tracer, interrupt);
+        let output = Arc::new(OutputHub::new(
+            harness.node_ids().count(),
+            Box::new(std::io::stdout()),
+        ));
+        harness
+            .set_console(|id| Arc::new(HubConsole::new(Arc::clone(&output), id)))
+            .expect("failed to install the console sink");
         Self {
-            harness: Harness::new(opt.sim, tracer, interrupt),
+            harness,
             focus: NodeId(0),
+            output,
         }
     }
 
@@ -61,33 +65,6 @@ impl<C: PlatformConfig> Debugger<C> {
     #[inline(always)]
     pub fn focus(&self) -> NodeId {
         self.focus
-    }
-
-    fn resolve(&self, target: Target) -> Vec<NodeId> {
-        match target {
-            Target::Focus => vec![self.focus],
-            Target::All => self.harness.node_ids().collect(),
-        }
-    }
-
-    /// Single-node execution for now; the system executor will consume the
-    /// whole target list.
-    fn target(&self, target: Target) -> NodeId {
-        let ids = self.resolve(target);
-        debug_assert_eq!(ids.len(), 1, "multi-node execution is not implemented yet");
-        ids[0]
-    }
-
-    fn focus_node(&self) -> &Node<C> {
-        self.harness
-            .node(self.focus)
-            .expect("focus is a valid node")
-    }
-
-    fn focus_node_mut(&mut self) -> &mut Node<C> {
-        self.harness
-            .node_mut(self.focus)
-            .expect("focus is a valid node")
     }
 
     /// Run startup commands. The returned [`StartupDecision`] tells the caller
@@ -137,8 +114,8 @@ impl<C: PlatformConfig> Debugger<C> {
         }
 
         let mut outcome = RunOutcome::Done;
-        for cmd in &commands {
-            outcome = outcome.or_else(self.execute_parsed(&cmd.command)?);
+        for cmd in commands {
+            outcome = outcome.or_else(self.execute_parsed(cmd.command)?);
         }
         Ok(outcome)
     }
@@ -158,65 +135,61 @@ impl<C: PlatformConfig> Debugger<C> {
         }
     }
 
-    fn execute_parsed(&mut self, command: &Command) -> Result<RunOutcome, DebuggerError> {
+    fn execute_parsed(&mut self, command: Command) -> Result<RunOutcome, DebuggerError> {
         match command {
-            Command::Step { times } => {
-                let id = self.target(Target::Focus);
-                self.harness
-                    .node_mut(id)
-                    .expect("target is a valid node")
-                    .run_steps(Some(*times))
-                    .map_err(DebuggerError::CommandExec)
-            }
-            Command::Continue => {
-                let id = self.target(Target::All);
-                self.harness
-                    .node_mut(id)
-                    .expect("target is a valid node")
-                    .run_steps(None)
-                    .map_err(DebuggerError::CommandExec)
-            }
+            Command::Step { times } => self
+                .harness
+                .run(self.focus, Some(times))
+                .map_err(DebuggerError::CommandExec),
+            Command::Continue => self
+                .harness
+                .run(self.focus, None)
+                .map_err(DebuggerError::CommandExec),
             Command::Select { node } => {
-                let id = NodeId(*node);
-                if self.harness.node(id).is_none() {
+                let id = NodeId(node);
+                if !self.harness.contains(id) {
                     return Err(DebuggerError::UnknownNode(id));
                 }
                 self.focus = id;
+                self.output.set_focus(id);
+                let _ = self.output.flush(id);
                 Ok(RunOutcome::Done)
             }
-            Command::Func { subcmd } => {
-                self.focus_node_mut().func_exec(subcmd);
-                Ok(RunOutcome::Done)
-            }
+            Command::Func { subcmd } => self
+                .harness
+                .func(self.focus, subcmd)
+                .map_err(DebuggerError::CommandExec)
+                .map(|()| RunOutcome::Done),
             Command::State { subcmd } => self
-                .focus_node_mut()
-                .state_exec(subcmd)
+                .harness
+                .state(self.focus, subcmd)
                 .map_err(DebuggerError::CommandExec)
                 .map(|()| RunOutcome::Done),
             Command::RefState { subcmd } => self
-                .focus_node_mut()
-                .ref_state_exec(subcmd)
+                .harness
+                .ref_state(self.focus, subcmd)
                 .map_err(DebuggerError::CommandExec)
                 .map(|()| RunOutcome::Done),
             Command::Breakpoint { subcmd } => match subcmd {
                 BreakpointCmd::Set { addr } => self
-                    .focus_node_mut()
-                    .set_breakpoint(*addr)
+                    .harness
+                    .set_breakpoint(self.focus, addr)
                     .map_err(DebuggerError::CommandExec)
                     .map(|()| RunOutcome::Done),
                 BreakpointCmd::Del { addr } => self
-                    .focus_node_mut()
-                    .del_breakpoint(*addr)
+                    .harness
+                    .del_breakpoint(self.focus, addr)
                     .map_err(DebuggerError::CommandExec)
                     .map(|()| RunOutcome::Done),
-                BreakpointCmd::Print => {
-                    self.focus_node().print_breakpoints();
-                    Ok(RunOutcome::Done)
-                }
+                BreakpointCmd::Print => self
+                    .harness
+                    .print_breakpoints(self.focus)
+                    .map_err(DebuggerError::CommandExec)
+                    .map(|()| RunOutcome::Done),
             },
             Command::Stat(args) => self
-                .focus_node_mut()
-                .stat_exec(args)
+                .harness
+                .stat(self.focus, args)
                 .map_err(DebuggerError::CommandExec)
                 .map(|()| RunOutcome::Done),
             Command::Quit => Err(DebuggerError::ExitRequested),

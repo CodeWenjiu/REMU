@@ -1,6 +1,8 @@
 use remu_simulator::{SimulatorError, SimulatorInnerError};
 use thiserror::Error;
 
+use crate::NodeId;
+
 /// How an error should be displayed to the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorStyle {
@@ -19,13 +21,19 @@ pub enum HarnessError {
 
     #[error(transparent)]
     Simulator(#[from] SimulatorError),
+
+    #[error("no such node: {0}")]
+    UnknownNode(NodeId),
+
+    #[error("node {0} is no longer running")]
+    NodeGone(NodeId),
 }
 
 impl HarnessError {
     #[inline(always)]
     pub fn backtrace(&self) -> Option<&std::backtrace::Backtrace> {
         match self {
-            HarnessError::Stat(_) => None,
+            HarnessError::Stat(_) | HarnessError::UnknownNode(_) | HarnessError::NodeGone(_) => None,
             HarnessError::Simulator(e) => e.backtrace(),
         }
     }
@@ -34,7 +42,9 @@ impl HarnessError {
     /// difftest mismatches need full diagnostics; traps and exits are one-liners.
     pub fn style(&self) -> ErrorStyle {
         match self {
-            HarnessError::Stat(_) => ErrorStyle::Trap,
+            HarnessError::Stat(_) | HarnessError::UnknownNode(_) | HarnessError::NodeGone(_) => {
+                ErrorStyle::Trap
+            }
             HarnessError::Simulator(e) => match e {
                 SimulatorError::Dut(inner) | SimulatorError::Ref(inner) => match inner {
                     SimulatorInnerError::StateAccessError(_)

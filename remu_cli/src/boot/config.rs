@@ -24,8 +24,8 @@ where
 
 impl<Dut, Ref> PlatformConfig for Config<Dut, Ref>
 where
-    Dut: remu_harness::SimulatorDut,
-    Ref: remu_harness::SimulatorRef<Dut::Policy>,
+    Dut: remu_harness::SimulatorDut + 'static,
+    Ref: remu_harness::SimulatorRef<Dut::Policy> + 'static,
 {
     type Policy = Dut::Policy;
     type Dut = Dut;

@@ -1,10 +1,21 @@
 remu_macro::mod_pub!(prelude);
 remu_macro::mod_pub!(crate, flow);
-remu_macro::mod_prv!(error, func, run_state, isa_dispatch, stat_json);
+remu_macro::mod_prv!(
+    error,
+    func,
+    run_state,
+    isa_dispatch,
+    stat_json,
+    machine,
+    node,
+    interrupt
+);
 
 pub use error::{ErrorStyle, HarnessError};
 pub use flow::{HarnessOption, HarnessPolicy};
+pub use interrupt::Interrupt;
 pub use isa_dispatch::RemuIsaKind;
+pub use node::NodeState;
 pub use remu_simulator::{
     FuncCmd, PlatformConfig, SimulatorCore, SimulatorDut, SimulatorOption, SimulatorRef, StatArgs,
     StatCmd, StatOutput,
@@ -12,15 +23,15 @@ pub use remu_simulator::{
 pub use remu_simulator_nzea::SimulatorNzea;
 pub use remu_simulator_remu::SimulatorRemu;
 pub use remu_simulator_spike::SimulatorSpike;
-pub use remu_state::StateCmd;
+pub use remu_state::{Console, StateCmd};
 pub use run_state::{HaltReason, RunOutcome, RunState};
 
+use std::marker::PhantomData;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-use remu_simulator::{DifftestMismatchList, SimulatorError, SimulatorInnerError, TraceCmd};
-use remu_state::bus::ObserverEvent;
-use remu_types::{StatGroup, TraceKind, TracerDyn};
+use remu_types::TracerDyn;
+
+use node::{Node, NodeCmd};
 
 /// Identifies one simulated machine inside a [`Harness`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -32,251 +43,342 @@ impl std::fmt::Display for NodeId {
     }
 }
 
-/// One simulated machine: its DUT/ref pair plus the command state that drives
-/// it (trace flags, breakpoints, run state). [`Harness`] owns one or more.
-pub struct Node<C: PlatformConfig> {
-    dut_model: <C as PlatformConfig>::Dut,
-    ref_model: <C as PlatformConfig>::Ref,
-    func: func::Func,
-    interrupt: Arc<AtomicBool>,
-    run_state: RunState,
-    tracer: TracerDyn,
+/// The harness drives one or more simulated machines, each on its own thread.
+/// Selection is the debugger's session state, not the execution layer's: the
+/// harness is addressed by node.
+pub struct Harness<C: PlatformConfig> {
+    nodes: Vec<Node>,
+    _config: PhantomData<fn() -> C>,
 }
 
-impl<C: PlatformConfig> Node<C> {
-    pub fn new(opt: HarnessOption, tracer: TracerDyn, interrupt: Arc<AtomicBool>) -> Self {
-        let mut dut_model = C::create_dut(&opt.sim, tracer.clone(), Arc::clone(&interrupt));
-        let mut ref_model = C::create_ref(&opt.sim, tracer.clone(), Arc::clone(&interrupt));
-        <C::Dut as remu_simulator::SimulatorCore<C::Policy>>::init(&mut dut_model);
-        <C::Ref as remu_simulator::SimulatorCore<C::Policy>>::init(&mut ref_model);
+impl<C: PlatformConfig> Harness<C> {
+    pub fn new(
+        opt: HarnessOption,
+        make_tracer: impl Fn() -> TracerDyn + Send + Sync + 'static,
+        interrupt: Arc<Interrupt>,
+    ) -> Self {
+        Self::with_nodes([opt], make_tracer, interrupt)
+    }
+
+    /// Build a harness from `options`, spawning one thread per node.
+    /// `make_tracer` runs inside each node's thread so every machine can own
+    /// its output frontend.
+    pub fn with_nodes(
+        options: impl IntoIterator<Item = HarnessOption>,
+        make_tracer: impl Fn() -> TracerDyn + Send + Sync + 'static,
+        interrupt: Arc<Interrupt>,
+    ) -> Self {
+        let make_tracer: Arc<dyn Fn() -> TracerDyn + Send + Sync> = Arc::new(make_tracer);
+        let nodes = options
+            .into_iter()
+            .enumerate()
+            .map(|(index, opt)| {
+                let id = NodeId(index);
+                node::spawn::<C>(id, opt, Arc::clone(&make_tracer), interrupt.arm())
+            })
+            .collect();
         Self {
-            dut_model,
-            ref_model,
-            func: func::Func::new(),
-            interrupt,
-            run_state: RunState::Idle,
-            tracer,
+            nodes,
+            _config: PhantomData,
         }
     }
 
-    #[inline(always)]
-    pub fn run_state(&self) -> RunState {
-        self.run_state
+    pub fn node_ids(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.nodes.iter().map(Node::id)
     }
 
-    #[inline(always)]
-    fn step_once<const TRACE: u64>(&mut self) -> Result<(), SimulatorError> {
-        self.dut_model
-            .step_once::<TRACE>()
-            .map_err(SimulatorError::Dut)?;
-        if <C::Ref as SimulatorRef<C::Policy>>::ENABLE {
-            // Interrupts are external inputs: the DUT owns the device pending
-            // bits, the ref only observes them. Push the sampled bitmap before
-            // the ref steps so both take the same trap at the same instruction.
-            // Duplicate values are dropped by the sink.
-            let irq = self.dut_model.state().irq_device_bits();
-            self.ref_model.sync_irq(irq);
-            let events = self.dut_model.take_observer_events();
-            let need_sync = events
-                .iter()
-                .any(|e| matches!(e, ObserverEvent::MmioAccess));
-            if need_sync {
-                self.ref_model.sync_regs_from(&self.dut_model.state().reg);
-                return Ok(());
-            }
-            self.ref_model
-                .step_once::<0>()
-                .map_err(SimulatorError::Ref)?;
-            let diff = self.ref_model.regs_diff(&self.dut_model.state().reg);
-            if !diff.is_empty() {
-                return Err(SimulatorError::Difftest(DifftestMismatchList(diff)));
-            }
+    pub fn contains(&self, id: NodeId) -> bool {
+        self.nodes.get(id.0).is_some_and(|node| node.id() == id)
+    }
+
+    /// Coarse lifecycle state of `id`, or `None` if there is no such node.
+    pub fn node_state(&self, id: NodeId) -> Option<NodeState> {
+        self.nodes.get(id.0).map(Node::state)
+    }
+
+    /// Start `id` without waiting for it to stop.
+    pub fn start(&self, id: NodeId, max_steps: Option<usize>) -> Result<(), HarnessError> {
+        self.node(id)?.start(max_steps)
+    }
+
+    /// Wait for the most recent [`Harness::start`] on `id` to finish.
+    pub fn wait(&self, id: NodeId) -> Result<RunOutcome, HarnessError> {
+        self.node(id)?.wait()
+    }
+
+    /// Run `id` until it stops or exits.
+    pub fn run(&self, id: NodeId, max_steps: Option<usize>) -> Result<RunOutcome, HarnessError> {
+        let node = self.node(id)?;
+        node.start(max_steps)?;
+        node.wait()
+    }
+
+    /// Run every node in `ids` concurrently and wait for all of them.
+    pub fn run_all(
+        &self,
+        ids: impl IntoIterator<Item = NodeId>,
+        max_steps: Option<usize>,
+    ) -> Result<RunOutcome, HarnessError> {
+        let ids: Vec<NodeId> = ids.into_iter().collect();
+        for &id in &ids {
+            self.start(id, max_steps)?;
+        }
+        let mut outcome = RunOutcome::Done;
+        for id in ids {
+            outcome = outcome.or_else(self.wait(id)?);
+        }
+        Ok(outcome)
+    }
+
+    /// Ask every node to stop at its next boundary.
+    pub fn stop(&self) {
+        for node in &self.nodes {
+            node.stop();
+        }
+    }
+
+    pub fn func(&self, id: NodeId, subcmd: FuncCmd) -> Result<(), HarnessError> {
+        self.node(id)?.exec(NodeCmd::Func(subcmd))
+    }
+
+    pub fn state(&self, id: NodeId, subcmd: StateCmd) -> Result<(), HarnessError> {
+        self.node(id)?.exec(NodeCmd::State(subcmd))
+    }
+
+    pub fn ref_state(&self, id: NodeId, subcmd: StateCmd) -> Result<(), HarnessError> {
+        self.node(id)?.exec(NodeCmd::RefState(subcmd))
+    }
+
+    pub fn set_breakpoint(&self, id: NodeId, addr: u32) -> Result<(), HarnessError> {
+        self.node(id)?.exec(NodeCmd::SetBreakpoint(addr))
+    }
+
+    pub fn del_breakpoint(&self, id: NodeId, addr: u32) -> Result<(), HarnessError> {
+        self.node(id)?.exec(NodeCmd::DelBreakpoint(addr))
+    }
+
+    pub fn print_breakpoints(&self, id: NodeId) -> Result<(), HarnessError> {
+        self.node(id)?.exec(NodeCmd::PrintBreakpoints)
+    }
+
+    pub fn stat(&self, id: NodeId, args: StatArgs) -> Result<(), HarnessError> {
+        self.node(id)?.exec(NodeCmd::Stat(args))
+    }
+
+    /// Install a per-node console sink (the system layer owns the destination).
+    pub fn set_console(
+        &self,
+        mut make: impl FnMut(NodeId) -> Arc<dyn Console>,
+    ) -> Result<(), HarnessError> {
+        for id in self.node_ids() {
+            self.node(id)?.exec(NodeCmd::SetConsole(make(id)))?;
         }
         Ok(())
     }
 
-    pub fn func_exec(&mut self, subcmd: &FuncCmd) {
-        self.func.execute(subcmd);
-        if let FuncCmd::Trace { subcmd: trace } = subcmd {
-            let (kind, enabled) = match trace {
-                TraceCmd::Instruction { enable } => (TraceKind::Instruction, *enable),
-                TraceCmd::WaveForm { enable } => (TraceKind::Wavetrace, *enable),
-            };
-            self.dut_model.on_trace_change(kind, enabled);
-        }
-    }
-
-    pub fn state_exec(&mut self, subcmd: &StateCmd) -> Result<(), HarnessError> {
-        self.dut_model
-            .state_exec(subcmd)
-            .map_err(SimulatorError::Dut)
-            .map_err(HarnessError::from)
-    }
-
-    pub fn ref_state_exec(&mut self, subcmd: &StateCmd) -> Result<(), HarnessError> {
-        self.ref_model
-            .state_exec(subcmd)
-            .map_err(SimulatorError::Ref)
-            .map_err(HarnessError::from)
-    }
-
-    #[inline(always)]
-    pub fn set_breakpoint(&mut self, addr: u32) -> Result<(), HarnessError> {
-        self.dut_model
-            .set_breakpoint(addr)
-            .map_err(SimulatorError::Dut)
-            .map_err(HarnessError::from)
-    }
-
-    #[inline(always)]
-    pub fn del_breakpoint(&mut self, addr: u32) -> Result<(), HarnessError> {
-        self.dut_model
-            .del_breakpoint(addr)
-            .map_err(SimulatorError::Dut)
-            .map_err(HarnessError::from)
-    }
-
-    #[inline(always)]
-    pub fn print_breakpoints(&self) {
-        self.dut_model.print_breakpoints();
-    }
-
-    fn stat_groups(&self, subcmd: &StatCmd) -> Result<Vec<StatGroup>, HarnessError> {
-        self.dut_model
-            .platform_stats(subcmd)
-            .map_err(HarnessError::Stat)
-    }
-
-    pub fn stat_exec(&mut self, args: &StatArgs) -> Result<(), HarnessError> {
-        let (subcmd, json) = match &args.output {
-            Some(StatOutput::Json { path, query }) => {
-                (StatCmd::from_query(query.as_deref()), Some(path.as_path()))
-            }
-            None => (StatCmd::from_query(args.query.as_deref()), None),
-        };
-        let groups = self.stat_groups(&subcmd)?;
-        match json {
-            Some(path) => stat_json::write(path, &groups).map_err(HarnessError::Stat),
-            None => {
-                self.tracer.borrow().stat_output(&groups);
-                Ok(())
-            }
-        }
-    }
-
-    pub fn run_steps(&mut self, max_steps: Option<usize>) -> Result<RunOutcome, HarnessError> {
-        const BATCH: usize = 1024;
-        if let RunState::Exited(code) = self.run_state {
-            return Ok(RunOutcome::ProgramExit(code));
-        }
-        self.run_state = RunState::Running;
-        let trace = self.func.trace.flags.bits();
-        let result = match trace {
-            0 => self.run_steps_impl::<0>(max_steps, BATCH),
-            1 => self.run_steps_impl::<1>(max_steps, BATCH),
-            2 => self.run_steps_impl::<2>(max_steps, BATCH),
-            3 => self.run_steps_impl::<3>(max_steps, BATCH),
-            _ => self.run_steps_impl::<0>(max_steps, BATCH),
-        };
-        self.run_state = match &result {
-            Ok(RunOutcome::ProgramExit(code)) => RunState::Exited(*code),
-            Ok(RunOutcome::Stopped(reason)) => RunState::Halted(*reason),
-            Ok(RunOutcome::Done) => RunState::Halted(HaltReason::StepLimit),
-            Err(_) => RunState::Halted(HaltReason::Error),
-        };
-        result
-    }
-
-    #[inline(always)]
-    fn run_steps_impl<const TRACE: u64>(
-        &mut self,
-        max_steps: Option<usize>,
-        batch: usize,
-    ) -> Result<RunOutcome, HarnessError> {
-        let mut steps = 0usize;
-        loop {
-            if self.interrupt.load(Ordering::Relaxed) {
-                self.interrupt.store(false, Ordering::Relaxed);
-                return Ok(RunOutcome::Stopped(HaltReason::User));
-            }
-            if max_steps.map_or(false, |limit| steps >= limit) {
-                return Ok(RunOutcome::Stopped(HaltReason::StepLimit));
-            }
-            let to_run = max_steps
-                .map(|limit| (limit - steps).min(batch))
-                .unwrap_or(batch);
-            if <C::Ref as SimulatorRef<C::Policy>>::ENABLE {
-                // Difftest mode: the ref model must follow each DUT step, so
-                // step one at a time.
-                for _ in 0..to_run {
-                    match self.step_once::<TRACE>() {
-                        Ok(()) => {
-                            steps += 1;
-                        }
-                        Err(SimulatorError::Dut(SimulatorInnerError::ProgramExit(exit_code))) => {
-                            return Ok(RunOutcome::ProgramExit(exit_code));
-                        }
-                        Err(SimulatorError::Dut(SimulatorInnerError::BreakpointHit(pc))) => {
-                            return Ok(RunOutcome::Stopped(HaltReason::Breakpoint(pc)));
-                        }
-                        Err(SimulatorError::Dut(SimulatorInnerError::Interrupted))
-                        | Err(SimulatorError::Ref(SimulatorInnerError::Interrupted)) => {
-                            self.interrupt.store(false, Ordering::Relaxed);
-                            return Ok(RunOutcome::Stopped(HaltReason::User));
-                        }
-                        Err(e) => return Err(HarnessError::from(e)),
-                    }
-                }
-            } else {
-                // No ref/difftest: give the simulator a whole batch so it can
-                // hoist per-step boundary work (PC sync) out of its hot loop.
-                match self.dut_model.run_batch::<TRACE>(to_run) {
-                    Ok(()) => {
-                        steps += to_run;
-                    }
-                    Err(SimulatorInnerError::ProgramExit(exit_code)) => {
-                        return Ok(RunOutcome::ProgramExit(exit_code));
-                    }
-                    Err(SimulatorInnerError::BreakpointHit(pc)) => {
-                        return Ok(RunOutcome::Stopped(HaltReason::Breakpoint(pc)));
-                    }
-                    Err(SimulatorInnerError::Interrupted) => {
-                        self.interrupt.store(false, Ordering::Relaxed);
-                        return Ok(RunOutcome::Stopped(HaltReason::User));
-                    }
-                    Err(e) => return Err(HarnessError::from(SimulatorError::Dut(e))),
-                }
-            }
-        }
+    fn node(&self, id: NodeId) -> Result<&Node, HarnessError> {
+        self.nodes.get(id.0).ok_or(HarnessError::UnknownNode(id))
     }
 }
 
-/// The harness drives one or more simulated machines. Today it holds a single
-/// [`Node`]; the target/selection and the multi-node executor grow here while
-/// the public command surface stays unchanged. Selection is the debugger's
-/// session state, not the execution layer's: the harness is addressed by node.
-pub struct Harness<C: PlatformConfig> {
-    nodes: Vec<Node<C>>,
-}
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::ops::Range;
+    use std::rc::Rc;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
 
-impl<C: PlatformConfig> Harness<C> {
-    pub fn new(opt: HarnessOption, tracer: TracerDyn, interrupt: Arc<AtomicBool>) -> Self {
-        Self {
-            nodes: vec![Node::new(opt, tracer, interrupt)],
+    use remu_isa::AllUsize;
+    use remu_isa::isa::RV32IM;
+    use remu_isa::isa::reg::Gpr;
+    use remu_state::StateFastProfile;
+    use remu_state::StateOption;
+    use remu_state::bus::{BusCmd, BusOption, WriteCommand};
+    use remu_state::reg::RegOption;
+    use remu_types::{DynDiagError, Tracer, TracerDyn};
+
+    use super::*;
+
+    struct NoTracer;
+
+    impl Tracer for NoTracer {
+        fn print(&self, _message: &str) {}
+        fn mem_print(
+            &self,
+            _begin: usize,
+            _data: &[u8],
+            _result: Result<(), Box<dyn DynDiagError>>,
+        ) {
+        }
+        fn mem_show(&self, _begin: usize, _data: Result<AllUsize, Box<dyn DynDiagError>>) {}
+        fn mem_show_map(&self, _map: Vec<(String, Range<usize>)>) {}
+        fn reg_print(&self, _regs: &[(Gpr, AllUsize); 32], _range: Range<usize>) {}
+        fn reg_show(&self, _index: Gpr, _data: AllUsize) {}
+        fn disasm(&self, _pc: u64, _inst: u32) {}
+    }
+
+    struct Collect {
+        buf: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Console for Collect {
+        fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
+            self.buf.lock().unwrap().extend_from_slice(bytes);
+            Ok(())
         }
     }
 
-    #[inline(always)]
-    pub fn node(&self, id: NodeId) -> Option<&Node<C>> {
-        self.nodes.get(id.0)
+    struct TestConfig;
+
+    impl PlatformConfig for TestConfig {
+        type Policy = StateFastProfile<RV32IM>;
+        type Dut = SimulatorRemu<Self::Policy, true>;
+        type Ref = ();
+
+        fn create_dut(
+            opt: &SimulatorOption,
+            tracer: TracerDyn,
+            interrupt: Arc<AtomicBool>,
+        ) -> Self::Dut {
+            let mut dut =
+                <Self::Dut as SimulatorCore<Self::Policy>>::new(opt.clone(), tracer, interrupt);
+            <Self::Dut as SimulatorCore<Self::Policy>>::init(&mut dut);
+            dut
+        }
+
+        fn create_ref(_: &SimulatorOption, _: TracerDyn, _: Arc<AtomicBool>) -> Self::Ref {}
     }
 
-    #[inline(always)]
-    pub fn node_mut(&mut self, id: NodeId) -> Option<&mut Node<C>> {
-        self.nodes.get_mut(id.0)
+    fn harness_option() -> HarnessOption {
+        HarnessOption {
+            sim: SimulatorOption {
+                state: StateOption {
+                    bus: BusOption {
+                        mem_base: None,
+                        mem_addon: Vec::new(),
+                        dev_base: None,
+                        dev_addon: Vec::new(),
+                        mem: Vec::new(),
+                        devices: Vec::new(),
+                        elf: None,
+                        firmware: None,
+                        app: None,
+                        app_args: None,
+                    },
+                    reg: RegOption {
+                        init_pc: 0x8000_0000,
+                    },
+                },
+                sim_opt: Vec::new(),
+            },
+        }
     }
 
-    pub fn node_ids(&self) -> impl Iterator<Item = NodeId> + '_ {
-        (0..self.nodes.len()).map(NodeId)
+    fn write_cmd(addr: usize, value: u8) -> StateCmd {
+        StateCmd::Bus {
+            subcmd: BusCmd::Write {
+                subcmd: WriteCommand::U8 { addr, value },
+            },
+        }
+    }
+
+    fn write_word_cmd(addr: usize, value: u32) -> StateCmd {
+        StateCmd::Bus {
+            subcmd: BusCmd::Write {
+                subcmd: WriteCommand::U32 { addr, value },
+            },
+        }
+    }
+
+    /// `lui t0, 0x10000; addi t1, x0, byte; sb t1, 0(t0); jal x0, 0`
+    fn uart_program(byte: u8) -> [u32; 4] {
+        [
+            (0x10000 << 12) | (5 << 7) | 0x37,
+            ((byte as u32) << 20) | (6 << 7) | 0x13,
+            (6 << 20) | (5 << 15) | 0x23,
+            0x0000_006f,
+        ]
+    }
+
+    type Sinks = Vec<Arc<Mutex<Vec<u8>>>>;
+
+    fn two_node_harness() -> (Harness<TestConfig>, Sinks) {
+        let harness = Harness::<TestConfig>::with_nodes(
+            [harness_option(), harness_option()],
+            || -> TracerDyn { Rc::new(RefCell::new(NoTracer)) },
+            Interrupt::new(),
+        );
+        let sinks: Vec<Arc<Mutex<Vec<u8>>>> =
+            (0..2).map(|_| Arc::new(Mutex::new(Vec::new()))).collect();
+        let sinks_for_console = sinks.clone();
+        harness
+            .set_console(move |id| -> Arc<dyn Console> {
+                Arc::new(Collect {
+                    buf: Arc::clone(&sinks_for_console[id.0]),
+                })
+            })
+            .unwrap();
+        (harness, sinks)
+    }
+
+    #[test]
+    fn per_node_consoles_are_independent() {
+        let (harness, sinks) = two_node_harness();
+        assert_eq!(harness.node_ids().count(), 2);
+
+        for (id, byte) in [(NodeId(0), b'0'), (NodeId(1), b'1')] {
+            harness.state(id, write_cmd(0x1000_0000, byte)).unwrap();
+        }
+
+        assert_eq!(&*sinks[0].lock().unwrap(), b"0");
+        assert_eq!(&*sinks[1].lock().unwrap(), b"1");
+    }
+
+    #[test]
+    fn nodes_run_on_their_own_threads() {
+        let (harness, sinks) = two_node_harness();
+        for (id, byte) in [(NodeId(0), b'0'), (NodeId(1), b'1')] {
+            for (index, word) in uart_program(byte).into_iter().enumerate() {
+                harness
+                    .state(id, write_word_cmd(0x8000_0000 + 4 * index, word))
+                    .unwrap();
+            }
+        }
+
+        // Start both before waiting on either so the two runs overlap.
+        harness.start(NodeId(0), Some(4)).unwrap();
+        harness.start(NodeId(1), Some(4)).unwrap();
+        let first = harness.wait(NodeId(0)).unwrap();
+        let second = harness.wait(NodeId(1)).unwrap();
+
+        assert_eq!(first, RunOutcome::Stopped(HaltReason::StepLimit));
+        assert_eq!(second, RunOutcome::Stopped(HaltReason::StepLimit));
+        assert_eq!(&*sinks[0].lock().unwrap(), b"0");
+        assert_eq!(&*sinks[1].lock().unwrap(), b"1");
+    }
+
+    #[test]
+    fn stop_halts_every_running_node() {
+        let (harness, _sinks) = two_node_harness();
+        // `jal x0, 0`: spin forever so only a stop can end the run.
+        for id in [NodeId(0), NodeId(1)] {
+            harness
+                .state(id, write_word_cmd(0x8000_0000, 0x0000_006f))
+                .unwrap();
+        }
+
+        harness.start(NodeId(0), None).unwrap();
+        harness.start(NodeId(1), None).unwrap();
+        harness.stop();
+
+        assert_eq!(
+            harness.wait(NodeId(0)).unwrap(),
+            RunOutcome::Stopped(HaltReason::User)
+        );
+        assert_eq!(
+            harness.wait(NodeId(1)).unwrap(),
+            RunOutcome::Stopped(HaltReason::User)
+        );
     }
 }

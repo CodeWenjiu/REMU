@@ -9,11 +9,10 @@ use reedline::{
     default_emacs_keybindings,
 };
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::boot::boot;
 use remu_debugger::{
-    DebuggerError, DebuggerOption, DebuggerRunner, ErrorStyle, ExitCode, HaltReason,
+    DebuggerError, DebuggerOption, DebuggerRunner, ErrorStyle, ExitCode, HaltReason, Interrupt,
     PlatformConfig, RunOutcome, StartupDecision,
 };
 use remu_types::{Platform, TracerDyn};
@@ -104,11 +103,13 @@ impl DebuggerRunner for APPRunner {
     fn run_with_config<C: PlatformConfig>(
         self,
         option: DebuggerOption,
-        interrupt: Arc<AtomicBool>,
+        interrupt: Arc<Interrupt>,
     ) -> anyhow::Result<()> {
-        let tracer: TracerDyn = Rc::new(RefCell::new(CLITracer::new(option.isa.clone())));
+        let isa = option.isa;
+        let make_tracer = move || -> TracerDyn { Rc::new(RefCell::new(CLITracer::new(isa))) };
 
-        let mut debugger = remu_debugger::Debugger::<C>::new(option.clone(), tracer, interrupt);
+        let mut debugger =
+            remu_debugger::Debugger::<C>::new(option.clone(), make_tracer, interrupt);
 
         // Run startup commands; the decision is made inside run_startup based on --batch.
         match debugger.run_startup(&option) {
@@ -211,10 +212,10 @@ fn main() -> Result<()> {
 
     let option = cli.debugger;
 
-    let interrupt = Arc::new(AtomicBool::new(false));
+    let interrupt = Interrupt::new();
     let interrupt_clone = Arc::clone(&interrupt);
     ctrlc::set_handler(move || {
-        interrupt_clone.store(true, Ordering::SeqCst);
+        interrupt_clone.trip();
     })
     .expect("setting Ctrl+C handler");
 

@@ -15,7 +15,7 @@ use crate::SimulatorOption;
 use crate::SimulatorPolicy;
 use crate::{SimulatorDut, SimulatorRef};
 
-pub trait PlatformConfig {
+pub trait PlatformConfig: 'static {
     type Policy: SimulatorPolicy;
     type Dut: SimulatorDut<Policy = Self::Policy>;
     type Ref: SimulatorRef<Self::Policy>;

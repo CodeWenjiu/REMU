@@ -4,7 +4,7 @@ remu_macro::mod_prv!(config);
 
 use std::sync::Arc;
 
-use remu_debugger::{DebuggerOption, DebuggerRunner};
+use remu_debugger::{DebuggerOption, DebuggerRunner, Interrupt};
 use remu_harness::RemuIsaKind;
 use remu_isa::isa::{RV32I, RV32I_zve32x_zvl128b, RV32IM, RV32IM_zve32x_zvl128b, RV64I, RV64IM};
 use remu_simulator_nzea::{NzeaAction, NzeaIsaKind};
@@ -43,7 +43,7 @@ macro_rules! dispatch_nzea {
 pub(crate) fn boot<R: DebuggerRunner>(
     option: DebuggerOption,
     runner: R,
-    interrupt: Arc<std::sync::atomic::AtomicBool>,
+    interrupt: Arc<Interrupt>,
 ) -> anyhow::Result<()> {
     if option.platform == Platform::Nzea {
         // Deploy to the board before anything of the run harness exists: hand
