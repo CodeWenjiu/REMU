@@ -52,7 +52,11 @@ fn serl_rotation(rpy: [f32; 3]) -> Quat {
         * Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), rpy[2])
 }
 
-fn solve_pose(position: Vec3, orientation: Quat, seed: &[f32; JOINTS]) -> ([f32; JOINTS], f32, f32) {
+fn solve_pose(
+    position: Vec3,
+    orientation: Quat,
+    seed: &[f32; JOINTS],
+) -> ([f32; JOINTS], f32, f32) {
     let mut q = *seed;
     for _ in 0..60 {
         let task = Task {
@@ -65,7 +69,11 @@ fn solve_pose(position: Vec3, orientation: Quat, seed: &[f32; JOINTS]) -> ([f32;
     let (_, tip_ori) = ARM.tip_frame(&q);
     let e = tip_ori.conjugate() * orientation;
     let v = sqrtf(e.0[1] * e.0[1] + e.0[2] * e.0[2] + e.0[3] * e.0[3]).min(1.0);
-    (q, sqrtf((tip - position).dot(tip - position)), 2.0 * libm::asinf(v))
+    (
+        q,
+        sqrtf((tip - position).dot(tip - position)),
+        2.0 * libm::asinf(v),
+    )
 }
 
 #[remu_hal::entry]
