@@ -22,7 +22,9 @@ use remu_simulator::{DifftestMismatchList, SimulatorError, SimulatorInnerError, 
 use remu_state::bus::ObserverEvent;
 use remu_types::{StatGroup, TraceKind, TracerDyn};
 
-pub struct Harness<C: PlatformConfig> {
+/// One simulated machine: its DUT/ref pair plus the command state that drives
+/// it (trace flags, breakpoints, run state). [`Harness`] owns one or more.
+pub struct Node<C: PlatformConfig> {
     dut_model: <C as PlatformConfig>::Dut,
     ref_model: <C as PlatformConfig>::Ref,
     func: func::Func,
@@ -31,7 +33,7 @@ pub struct Harness<C: PlatformConfig> {
     tracer: TracerDyn,
 }
 
-impl<C: PlatformConfig> Harness<C> {
+impl<C: PlatformConfig> Node<C> {
     pub fn new(opt: HarnessOption, tracer: TracerDyn, interrupt: Arc<AtomicBool>) -> Self {
         let mut dut_model = C::create_dut(&opt.sim, tracer.clone(), Arc::clone(&interrupt));
         let mut ref_model = C::create_ref(&opt.sim, tracer.clone(), Arc::clone(&interrupt));
@@ -222,5 +224,72 @@ impl<C: PlatformConfig> Harness<C> {
                 }
             }
         }
+    }
+}
+
+/// The harness drives one or more simulated machines. Today it holds a single
+/// [`Node`]; the target/selection and the multi-node executor grow here while
+/// the public command surface stays unchanged. Selection is the debugger's
+/// session state, not the execution layer's: the harness is addressed by node.
+pub struct Harness<C: PlatformConfig> {
+    nodes: Vec<Node<C>>,
+}
+
+impl<C: PlatformConfig> Harness<C> {
+    pub fn new(opt: HarnessOption, tracer: TracerDyn, interrupt: Arc<AtomicBool>) -> Self {
+        Self {
+            nodes: vec![Node::new(opt, tracer, interrupt)],
+        }
+    }
+
+    // Single-node compatibility until commands carry an explicit target.
+    #[inline(always)]
+    fn node(&self) -> &Node<C> {
+        &self.nodes[0]
+    }
+
+    #[inline(always)]
+    fn node_mut(&mut self) -> &mut Node<C> {
+        &mut self.nodes[0]
+    }
+
+    #[inline(always)]
+    pub fn run_state(&self) -> RunState {
+        self.node().run_state()
+    }
+
+    pub fn func_exec(&mut self, subcmd: &FuncCmd) {
+        self.node_mut().func_exec(subcmd);
+    }
+
+    pub fn state_exec(&mut self, subcmd: &StateCmd) -> Result<(), HarnessError> {
+        self.node_mut().state_exec(subcmd)
+    }
+
+    pub fn ref_state_exec(&mut self, subcmd: &StateCmd) -> Result<(), HarnessError> {
+        self.node_mut().ref_state_exec(subcmd)
+    }
+
+    #[inline(always)]
+    pub fn set_breakpoint(&mut self, addr: u32) -> Result<(), HarnessError> {
+        self.node_mut().set_breakpoint(addr)
+    }
+
+    #[inline(always)]
+    pub fn del_breakpoint(&mut self, addr: u32) -> Result<(), HarnessError> {
+        self.node_mut().del_breakpoint(addr)
+    }
+
+    #[inline(always)]
+    pub fn print_breakpoints(&self) {
+        self.node().print_breakpoints();
+    }
+
+    pub fn stat_exec(&mut self, args: &StatArgs) -> Result<(), HarnessError> {
+        self.node_mut().stat_exec(args)
+    }
+
+    pub fn run_steps(&mut self, max_steps: Option<usize>) -> Result<RunOutcome, HarnessError> {
+        self.node_mut().run_steps(max_steps)
     }
 }

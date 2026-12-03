@@ -139,8 +139,8 @@ type WordOf<P> = <<P as StatePolicy>::ISA as IsaDef>::XLEN;
 /// Install the live instance into its XLEN channel.
 ///
 /// The instance pointer is only moved in `new`/`init`; `step_once` re-installs
-/// it because the initial address (`Harness::new`'s local) goes stale once the
-/// simulator is moved into the harness.
+/// it because the initial address (`Node::new`'s local) goes stale once the
+/// simulator is moved into the harness's node list.
 pub(crate) fn set_nzea<P, const IS_DUT: bool>(nzea: *mut crate::SimulatorNzea<P, IS_DUT>)
 where
     P: SimulatorPolicy + 'static,

@@ -307,7 +307,7 @@ where
 
     fn step_once<const TRACE: u64>(&mut self) -> Result<(), remu_simulator::SimulatorInnerError> {
         // NZEA must be updated before each step: when set_nzea runs in init(), dut_model is still
-        // a local in Harness::new; it is then moved into the Harness struct and the old address
+        // a local in Node::new; it is then moved into the harness's node list and the old address
         // becomes invalid. In step_once, self is the final location, so we must set it again.
         set_nzea(self as *mut Self);
         // The ref polls before its instruction, so it must see the interrupt
