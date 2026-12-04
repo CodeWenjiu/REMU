@@ -21,6 +21,9 @@ pub enum DebuggerError {
     #[error("no such node: {0}")]
     UnknownNode(NodeId),
 
+    #[error("node {0} is running; stop it first")]
+    NodeRunning(NodeId),
+
     #[error("exit requested (run state EXIT)")]
     ExitRequested,
 

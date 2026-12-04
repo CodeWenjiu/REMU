@@ -7,8 +7,7 @@ use crate::paths::Paths;
 use crate::platform::{Platform, PlatformConfig};
 use crate::target::{
     artifact_dir_name, cargo_target_dir_subdir, merge_cargo_target_rustflags,
-    remu_cli_cargo_release_suffix, resolve_for_hal_dir, resolve_for_workspace_root,
-    CARGO_TARGET_RUSTFLAGS_RV32IM_ENV, CARGO_TARGET_RUSTFLAGS_RV32I_ENV, REMU_ISA_ENV,
+    remu_cli_cargo_release_suffix, resolve_for_hal_dir, resolve_for_workspace_root, REMU_ISA_ENV,
     ZVE32_TARGET_RUSTFLAGS,
 };
 use crate::util::shell_escape;
@@ -89,19 +88,20 @@ fn print_build_rcore(app: &str) -> ExitCode {
 }
 
 /// `just run-app APP riscv64im --platform rcore`: build firmware + kernel +
-/// user app, then run remu_cli with `--firmware` + `--elf` + `--app` (the
+/// user app, then run remu_cli with `--firmware` + `--node` + `--app` (the
 /// rcore boot flow).
 ///
 /// Bare run drops into the interactive REPL (no `--startup`), for debugging;
 /// append `-- --batch --startup continue` for a non-interactive run.
 fn print_run_rcore(args: &RunAppArgs) -> ExitCode {
+    let app = &args.apps[0];
     let paths = Paths::from_env();
     let ws = paths.workspace_canonical();
     let manifest = ws.join("Cargo.toml");
     let manifest_s = shell_escape(manifest.to_str().expect("utf-8"));
 
     print_rcore_builds(&manifest_s);
-    let pkg = format!("remu_app_{}", args.app);
+    let pkg = format!("remu_app_{app}");
     let user_target = ws
         .join("remu_app/bins/rcore")
         .join(format!("{RCORE_USER_TARGET}.json"));
@@ -127,13 +127,13 @@ fn print_run_rcore(args: &RunAppArgs) -> ExitCode {
     let kernel_s = shell_escape(kernel.to_str().expect("utf-8"));
     let app_s = shell_escape(
         target_dir
-            .join(format!("remu_app_{}", args.app))
+            .join(format!("remu_app_{app}"))
             .to_str()
             .expect("utf-8"),
     );
 
     let rel = remu_cli_cargo_release_suffix();
-    let env = match env_exports(&ws, &args.app) {
+    let env = match env_exports(&ws, app) {
         Ok(vars) => vars,
         Err(e) => {
             eprintln!("xtask: {e}");
@@ -146,13 +146,13 @@ fn print_run_rcore(args: &RunAppArgs) -> ExitCode {
         format!("export {}; ", env.join("; export "))
     };
     print!(
-        "{env_prefix}cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- --firmware {firmware_s} --elf {kernel_s} --app {app_s} --isa riscv64im --platform remu"
+        "{env_prefix}cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- --firmware {firmware_s} --node {kernel_s} --app {app_s} --isa riscv64im --platform remu"
     );
     // `just` forwards the user's `--` separator verbatim into `remu_cli_args`;
     // it is meaningless to remu_cli (each arg is already shell-delimited), so
     // drop it before forwarding.
     let mut remu_cli_args = args.remu_cli_args.clone();
-    if let Err(e) = append_dev_addons(&ws, &args.app, &mut remu_cli_args) {
+    if let Err(e) = append_dev_addons(&ws, app, &mut remu_cli_args) {
         eprintln!("xtask: {e}");
         return ExitCode::from(1);
     }
@@ -210,7 +210,7 @@ fn check_rcore_platform(args: &RunAppArgs) -> Result<(), String> {
     }
     let paths = Paths::from_env();
     let ws = paths.workspace_canonical();
-    crate::app_caps::validate_app_target(&ws, &args.app, "riscv64im")
+    crate::app_caps::validate_app_target(&ws, &args.apps[0], "riscv64im")
 }
 
 /// Append the app's `[package.metadata.remu] dev-addons` to the remu CLI
@@ -239,117 +239,154 @@ fn env_exports(ws: &Path, app: &str) -> Result<Vec<String>, String> {
 fn print_run_app(args: RunAppArgs) -> ExitCode {
     // rcore platform: firmware + kernel injected, app runs in U mode.
     if is_rcore_platform(&args.platform) {
+        if args.apps.len() != 1 {
+            eprintln!("xtask: --platform rcore supports exactly one app");
+            return ExitCode::from(1);
+        }
         if let Err(e) = check_rcore_platform(&args) {
             eprintln!("{e}");
             return ExitCode::from(1);
         }
         return print_run_rcore(&args);
     }
-    let paths = Paths::from_env();
-    let ws = paths.workspace_canonical();
-    let resolved = match resolve_for_workspace_root(&ws, &args.target) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("xtask: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    if let Err(e) = crate::app_caps::validate_app_target(&ws, &args.app, &args.target) {
-        eprintln!("xtask: {e}");
+    if args.platform != Platform::Remu {
+        eprintln!("xtask: run-app supports --platform remu or rcore");
         return ExitCode::from(1);
     }
-    let sub = cargo_target_dir_subdir(resolved.zve);
-    let target_dir = ws.join("target").join(sub);
-    let td = shell_escape(target_dir.to_str().expect("utf-8 path"));
-
-    let pkg = format!("remu_app_{}", args.app);
-    let tgt = shell_escape(&resolved.triple_or_json);
-
-    let json = if resolved.needs_json_target_spec {
-        " -Z json-target-spec"
-    } else {
-        ""
-    };
-
-    let mut exports: Vec<String> = Vec::new();
-
-    // Platform-specific linker flags (from PlatformConfig trait). When the
-    // platform RUSTFLAGS env key collides with the zve one (same target triple),
-    // fold both into a single export — two exports of one variable would let the
-    // second clobber the first (losing `-Tmemory.x` and the zve feature flags).
-    let pf = args.platform.rustflags();
-    if !pf.is_empty() {
-        let env_key = format!(
-            "CARGO_TARGET_{}_RUSTFLAGS",
-            resolved.triple_or_json.to_uppercase().replace('-', "_")
-        );
-        if resolved.zve_cargo_rustflags_env == Some(env_key.as_str()) {
-            let combined = format!("{} {}", pf.join(" "), ZVE32_TARGET_RUSTFLAGS);
-            let rf_v = shell_escape(&merge_cargo_target_rustflags(&env_key, &combined));
-            exports.push(format!("{env_key}={rf_v}"));
-        } else {
-            exports.push(format!("{env_key}={}", shell_escape(&pf.join(" "))));
-        }
-    }
-
-    if let Some(env_k) = resolved.zve_cargo_rustflags_env {
-        if !exports.iter().any(|e| e.starts_with(&format!("{env_k}="))) {
-            let rf_v = shell_escape(&merge_cargo_target_rustflags(env_k, ZVE32_TARGET_RUSTFLAGS));
-            exports.push(format!("{env_k}={rf_v}"));
-        }
-    }
-    if let Some(isa) = &resolved.remu_isa {
-        exports.push(format!("{}={}", REMU_ISA_ENV, shell_escape(isa)));
-    }
-    match env_exports(&ws, &args.app) {
-        Ok(vars) => exports.extend(vars),
+    match print_run_remu_apps(&args) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("xtask: {e}");
-            return ExitCode::from(1);
+            ExitCode::from(1)
         }
     }
-    let export_prefix = if exports.is_empty() {
-        String::new()
-    } else {
-        format!("export {}; ", exports.join("; export "))
+}
+
+/// Build every app, then print one `remu_cli` invocation with one `--node` per
+/// app. All nodes share the target/ISA and the union of app device/env config.
+fn print_run_remu_apps(args: &RunAppArgs) -> Result<(), String> {
+    let paths = Paths::from_env();
+    let ws = paths.workspace_canonical();
+    let hal = paths.hal_canonical();
+    let resolved = resolve_for_workspace_root(&ws, &args.target)?;
+
+    // Validate every app before printing a single build command, so a bad app
+    // name never leaves a half-executed build script behind.
+    for app in &args.apps {
+        if crate::app_caps::app_manifest(&ws, app).is_none() {
+            let hint = if app
+                .strip_prefix("riscv")
+                .and_then(|rest| rest.as_bytes().first())
+                .is_some_and(|b| b.is_ascii_digit())
+            {
+                format!("\n  did you mean `--target {app}`?")
+            } else {
+                String::new()
+            };
+            return Err(format!("no such app `{app}`{hint}"));
+        }
+        crate::app_caps::validate_app_target(&ws, app, &args.target)?;
+    }
+
+    let mut elfs = Vec::new();
+    let mut dev_addons: Vec<PathBuf> = Vec::new();
+    let mut runtime_env: Vec<(String, String)> = Vec::new();
+
+    for app in &args.apps {
+        let (command, elf) = build_app_command(&ws, &hal, app, &args.target, args.platform)?;
+        println!("{command}");
+        print_objdump(&elf);
+        for path in crate::app_caps::app_dev_addons(&ws, app)? {
+            if !dev_addons.contains(&path) {
+                dev_addons.push(path);
+            }
+        }
+        for (name, value) in crate::app_caps::app_env(&ws, app)? {
+            if !runtime_env.iter().any(|(n, _)| *n == name) {
+                runtime_env.push((name, value));
+            }
+        }
+        elfs.push(elf);
+    }
+
+    let isa = match resolved.remu_isa {
+        Some(isa) => isa,
+        None => infer_isa_from_elf_path(
+            elfs[0]
+                .to_str()
+                .ok_or_else(|| "ELF path is not UTF-8".to_string())?,
+        ),
     };
 
-    let mut remu_cli_args = args.remu_cli_args;
-    if args.platform == Platform::Remu {
-        if let Err(e) = append_dev_addons(&ws, &args.app, &mut remu_cli_args) {
-            eprintln!("xtask: {e}");
-            return ExitCode::from(1);
-        }
+    let mut extra: Vec<String> = Vec::new();
+    for path in &dev_addons {
+        let path = path
+            .to_str()
+            .ok_or_else(|| format!("dev-addon path is not UTF-8: {}", path.display()))?;
+        extra.push("--dev-addon".to_string());
+        extra.push(path.to_string());
     }
-    let remu_cli_args = remu_cli_args
+    extra.extend(args.remu_cli_args.iter().cloned());
+    let extra_s = if extra.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " {}",
+            extra
+                .iter()
+                .map(|s| shell_escape(s))
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    };
+
+    let nodes = elfs
         .iter()
-        .map(|s| shell_escape(s))
-        .collect::<Vec<_>>();
-    let forward_args = if remu_cli_args.is_empty() {
-        String::new()
-    } else {
-        format!(" -- {}", remu_cli_args.join(" "))
-    };
+        .map(|elf| {
+            Ok(format!(
+                "--node {}",
+                shell_escape(
+                    elf.to_str()
+                        .ok_or_else(|| "ELF path is not UTF-8".to_string())?
+                )
+            ))
+        })
+        .collect::<Result<Vec<_>, String>>()?
+        .join(" ");
 
-    let body = format!(
-        "{export_prefix}cargo run -p {pkg} --target {tgt} --release -Z build-std=core,alloc{json}{forward_args}",
-        pkg = shell_escape(&pkg),
-        tgt = tgt,
-        json = json,
-        forward_args = forward_args,
-    );
-
+    let manifest = ws.join("Cargo.toml");
+    let manifest_s = shell_escape(manifest.to_str().expect("utf-8"));
+    let rel = remu_cli_cargo_release_suffix();
+    let env_prefix = env_export_prefix(&runtime_env);
+    let isa_s = shell_escape(&isa);
     println!(
-        "(unset {REMU_ISA_ENV} {CARGO_TARGET_RUSTFLAGS_RV32I_ENV} {CARGO_TARGET_RUSTFLAGS_RV32IM_ENV}; export CARGO_TARGET_DIR={td}; {body})"
+        "{env_prefix}cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- {nodes} --isa {isa_s}{extra_s}"
     );
-    ExitCode::SUCCESS
+    Ok(())
+}
+
+fn env_export_prefix(vars: &[(String, String)]) -> String {
+    if vars.is_empty() {
+        return String::new();
+    }
+    let exports: Vec<String> = vars
+        .iter()
+        .map(|(name, value)| format!("{name}=\"${{{name}:-{value}}}\""))
+        .collect();
+    format!("export {}; ", exports.join("; export "))
+}
+
+fn print_objdump(elf: &Path) {
+    let elf_s = shell_escape(elf.to_str().expect("utf-8"));
+    let asm_s = shell_escape(elf.with_extension("asm").to_str().expect("utf-8"));
+    println!("rust-objdump -d {elf_s} > {asm_s} || true");
 }
 
 fn print_build_app(args: BuildAppArgs) -> ExitCode {
     // rcore platform: firmware + kernel + user app (U mode) all built.
     if is_rcore_platform(&args.platform) {
         if let Err(e) = check_rcore_platform(&RunAppArgs {
-            app: args.app.clone(),
+            apps: vec![args.app.clone()],
             target: args.target.clone(),
             platform: args.platform,
             remu_cli_args: vec![],
@@ -360,35 +397,74 @@ fn print_build_app(args: BuildAppArgs) -> ExitCode {
         return print_build_rcore(&args.app);
     }
     let paths = Paths::from_env();
-    let hal_abs = paths.hal_canonical();
+    let hal = paths.hal_canonical();
     let ws = paths.workspace_canonical();
-    let resolved = match resolve_for_hal_dir(&args.target) {
-        Ok(t) => t,
+    match build_app_command(&ws, &hal, &args.app, &args.target, args.platform) {
+        Ok((command, elf)) => {
+            println!("{command}");
+            print_objdump(&elf);
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             eprintln!("xtask: {e}");
-            return ExitCode::from(1);
+            ExitCode::from(1)
         }
-    };
-    if let Err(e) = crate::app_caps::validate_app_target(&ws, &args.app, &args.target) {
-        eprintln!("xtask: {e}");
-        return ExitCode::from(1);
     }
+}
+
+/// One `cargo build` command for `app`, plus the ELF path it produces.
+fn build_app_command(
+    ws: &Path,
+    hal: &Path,
+    app: &str,
+    target: &str,
+    platform: Platform,
+) -> Result<(String, PathBuf), String> {
+    let resolved = resolve_for_hal_dir(target)?;
+    crate::app_caps::validate_app_target(ws, app, target)?;
     let sub = cargo_target_dir_subdir(resolved.zve);
     let target_dir = ws.join("target").join(sub);
     let artifact_dir = artifact_dir_name(&resolved.triple_or_json);
-    let pkg = format!("remu_app_{}", args.app);
+    let pkg = format!("remu_app_{app}");
     let manifest = ws.join("Cargo.toml");
 
     let mut env_parts = vec![format!(
         "CARGO_TARGET_DIR={}",
         shell_escape(target_dir.to_str().expect("utf-8 path"))
     )];
+
+    let rustflags_parts: Vec<String> = platform.rustflags();
+    let platform_env_key = if rustflags_parts.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "CARGO_TARGET_{}_RUSTFLAGS",
+            resolved.triple_or_json.to_uppercase().replace('-', "_")
+        ))
+    };
+
+    // When the platform and Zve flags share one env key, emit a single merged
+    // value: two assignments would let the second clobber the first.
     if let Some(env_k) = resolved.zve_cargo_rustflags_env {
+        let flags = if platform_env_key.as_deref() == Some(env_k) {
+            format!("{} {}", rustflags_parts.join(" "), ZVE32_TARGET_RUSTFLAGS)
+        } else {
+            ZVE32_TARGET_RUSTFLAGS.to_string()
+        };
         env_parts.push(format!(
             "{}={}",
             env_k,
-            shell_escape(&merge_cargo_target_rustflags(env_k, ZVE32_TARGET_RUSTFLAGS,))
+            shell_escape(&merge_cargo_target_rustflags(env_k, &flags))
         ));
+    }
+    if let Some(env_key) = platform_env_key {
+        if resolved.zve_cargo_rustflags_env != Some(env_key.as_str()) {
+            env_parts.push(format!(
+                "{}={}",
+                env_key,
+                shell_escape(&rustflags_parts.join(" "))
+            ));
+        }
     }
 
     let json = if resolved.needs_json_target_spec {
@@ -397,36 +473,18 @@ fn print_build_app(args: BuildAppArgs) -> ExitCode {
         ""
     };
 
-    let rustflags_parts: Vec<String> = args.platform.rustflags();
-    if !rustflags_parts.is_empty() {
-        let env_key = format!(
-            "CARGO_TARGET_{}_RUSTFLAGS",
-            resolved.triple_or_json.to_uppercase().replace('-', "_")
-        );
-        env_parts.push(format!(
-            "{}={}",
-            env_key,
-            shell_escape(&rustflags_parts.join(" "))
-        ));
-    }
-
-    let hal_s = shell_escape(hal_abs.to_str().expect("utf-8"));
+    let hal_s = shell_escape(hal.to_str().expect("utf-8"));
     let manifest_s = shell_escape(manifest.to_str().expect("utf-8"));
     let pkg_s = shell_escape(&pkg);
     let triple_s = shell_escape(&resolved.triple_or_json);
+    let env_prefix = env_export_prefix(&crate::app_caps::app_env(ws, app)?);
 
-    println!(
-        "(cd {hal_s} && env {} cargo build --release -p {pkg_s} --target {triple_s} -Z build-std=core,alloc --manifest-path {manifest_s}{json})",
+    let command = format!(
+        "({env_prefix}cd {hal_s} && env {} cargo build --release -p {pkg_s} --target {triple_s} -Z build-std=core,alloc --manifest-path {manifest_s}{json})",
         env_parts.join(" ")
     );
-
     let elf = target_dir.join(&artifact_dir).join("release").join(&pkg);
-    let elf_s = shell_escape(elf.to_str().expect("utf-8"));
-    let asm = elf.with_extension("asm");
-    let asm_s = shell_escape(asm.to_str().expect("utf-8"));
-    println!("rust-objdump -d {elf_s} > {asm_s} || true");
-
-    ExitCode::SUCCESS
+    Ok((command, elf))
 }
 
 fn print_run_remu(args: RunRemuArgs) -> ExitCode {
@@ -455,7 +513,7 @@ fn print_run_remu(args: RunRemuArgs) -> ExitCode {
 
     let rel = remu_cli_cargo_release_suffix();
     print!(
-        "cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- --elf {elf_s} --isa {isa_s}"
+        "cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- --node {elf_s} --isa {isa_s}"
     );
 
     for arg in args.remu_cli_args {

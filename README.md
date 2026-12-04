@@ -32,8 +32,8 @@ Scores vary with CPU frequency scaling (check your `scaling_governor`), compiler
 **Reproduce** (from this repository):
 
 ```bash
-just run-app microbench riscv32im --platform remu --app-args ref -- --platform remu --batch --startup continue
-just run-app microbench riscv32im --platform spike --app-args ref
+just run-app microbench --target riscv32im --app-args ref --batch
+just run-app microbench --target riscv32im --platform spike --app-args ref
 ```
 
 ---
@@ -103,7 +103,7 @@ Day-to-day commands go through **[just](https://github.com/casey/just)** using t
 | `just run -- ARGS…` | **Release** `remu_cli` with `RUST_BACKTRACE=1` |
 | `just dev -- ARGS…` | **Debug** `remu_cli` with `RUST_BACKTRACE=1` |
 | `just build-app APP [TARGET]` | Build embedded crate `remu_app_{APP}` via **xtask** (default target `riscv32i`) |
-| `just run-app APP [TARGET]` | Build + run that app under remu (see [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md) for `TARGET` e.g. `riscv32im_zve32x_zvl128b`) |
+| `just run-app APP… [--target TARGET]` | Build every app and run one node per app under remu (see [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md) for `TARGET` e.g. `riscv32im_zve32x_zvl128b`) |
 | `just clean-app` | Remove `target/app` and `target/app_zve32x` |
 | `just clean-all` | `cargo clean` |
 
@@ -112,7 +112,8 @@ Examples:
 ```bash
 just run -- --help
 just run-app hello_world
-just run-app mnist riscv32im_zve32x_zvl128b
+just run-app mnist --target riscv32im_zve32x_zvl128b
+just run-app hello_world timer --batch    # two nodes, one app each
 ```
 
 **`run-app` platform selection:** the `--platform` recipe argument routes to different runners:
@@ -124,25 +125,33 @@ just run-app mnist riscv32im_zve32x_zvl128b
 | `qemu` | Run under `qemu-system-riscv32` |
 | `host` | Run the app natively on the host (Rust `std`) — no simulator |
 
-**Temporary env vars (`run-app` / embedded `cargo run`):** the app runner (`remu_app/hal/remu_hal/scripts/remu-cargo-runner.sh`) asks **xtask** to print a `remu_cli` command. Set options for that invocation by exporting variables **on the same line** as `just` (or in your shell) so they are visible when the runner runs:
+**`run-app` flags:** the recipe takes explicit options; put the app names first and the options after them.
 
-| Variable | Effect |
-|----------|--------|
-| **`REMU_APP_ARGS`** | Passed to the embedded app via the app-args bridge (`--app-args`); e.g. `REMU_APP_ARGS=ref` for microbench |
-| **`DIFFTEST`** | Enable difftest with reference model: `spike` or `remu` (omit / unset = **off**) |
-| **`DEV`** | If set (any value), `print run-remu` uses **debug** `remu_cli` (`cargo run -p remu_cli` without `--release`). **Embedded `remu_app_*` stays `--release`** (`run-app` / `build-app` unchanged) |
-| **`BATCH`** | If set (any value), adds `--batch --startup continue` for non-interactive runs |
+| Flag | Effect |
+|------|--------|
+| `--target TARGET` | App target/ISA shared by every node (default `riscv32i`) |
+| `--app-args ARGS` | Passed to the embedded app via the app-args bridge; e.g. `--app-args ref` for microbench |
+| `--dev` | Run the host `remu_cli` in debug mode (`cargo run` without `--release`); the embedded `remu_app_*` stays `--release` |
+| `--difftest REF` | Enable difftest with reference model: `spike` or `remu` |
+| `--batch` | Non-interactive: adds `--batch --startup continue all` |
+| `-- REMU_ARGS…` | Forward extra flags to `remu_cli` (e.g. `--sim-opt`, `--startup`, a different `--platform`) |
 
 Example: run **microbench** on **remu** at `ref` scale, non-interactively:
 
 ```bash
-REMU_APP_ARGS=ref BATCH=true just run-app microbench riscv32im
+just run-app microbench --target riscv32im --app-args ref --batch
 ```
 
 Example: run **mnist** with **Spike** as difftest reference:
 
 ```bash
-DIFFTEST=spike just run-app mnist riscv32im_zve32x_zvl128b
+just run-app mnist --target riscv32im_zve32x_zvl128b --difftest spike
+```
+
+Example: two nodes with extra `remu_cli` flags:
+
+```bash
+just run-app hello_world timer --target riscv32im --batch -- --difftest remu
 ```
 
 Other recipes (`look`, `step-sizes`, …) are for profiling / asm inspection—run **`just --list`**.

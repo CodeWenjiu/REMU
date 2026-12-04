@@ -51,7 +51,14 @@ pub struct DebuggerCommand {
 #[derive(Debug, clap::Subcommand)]
 pub enum Command {
     /// continue the emulator
-    Continue,
+    Continue {
+        /// `focus` runs only the focused processor; `all` runs every processor
+        #[arg(value_enum, default_value = "focus")]
+        target: ContinueTarget,
+    },
+
+    /// Stop every processor at its next instruction boundary
+    Stop,
 
     /// Step
     Step {
@@ -96,6 +103,14 @@ pub enum Command {
 
     /// Quit the debugger
     Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum ContinueTarget {
+    /// Run only the focused processor
+    Focus,
+    /// Run every processor until all have halted or exited
+    All,
 }
 
 #[derive(Debug, clap::Subcommand)]

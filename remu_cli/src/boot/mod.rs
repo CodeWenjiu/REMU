@@ -61,14 +61,13 @@ pub(crate) fn boot<R: DebuggerRunner>(
                 .map_err(|e| anyhow::anyhow!(e))?,
         };
         if action == NzeaAction::Flash {
-            let elf = option
-                .sim
-                .sim
-                .state
-                .bus
-                .elf
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("--sim-opt action=flash needs --elf"))?;
+            let elf = match option.node.as_slice() {
+                [node] => node.elf.as_deref(),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                anyhow::anyhow!("--sim-opt action=flash needs exactly one --node ELF")
+            })?;
             remu_simulator_nzea::flash(elf).map_err(|e| anyhow::anyhow!(e))?;
             return Ok(());
         }

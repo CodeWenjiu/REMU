@@ -16,7 +16,7 @@ Handled entirely in **xtask** (no Zve JSON in-tree):
 
 - **`--target`** is the base triple (`riscv32im-unknown-none-elf` or `riscv32i-unknown-none-elf`).
 - **`CARGO_TARGET_RISCV32IM_UNKNOWN_NONE_ELF_RUSTFLAGS`** or **`CARGO_TARGET_RISCV32I_UNKNOWN_NONE_ELF_RUSTFLAGS`** is set to **`-C target-feature=+zve32x,+zvl128b`** (merged with any existing value for that env var).
-- **`REMU_ISA`** is set to e.g. **`riscv32im_zve32x_zvl128b`** on `print run-app` so `run-remu` matches remu.
+- The run command passes **`--isa riscv32im_zve32x_zvl128b`** explicitly (the cargo `--target` is still the base triple).
 - **`CARGO_TARGET_DIR`** uses **`target/app_zve32x`** instead of **`target/app`** so Zve and plain RV32IM builds do not overwrite each other.
 
 Optional **`remu_app/hal/remu_hal/<name>.json`** targets still work; printed commands add **`-Z json-target-spec`**.
@@ -24,7 +24,7 @@ Optional **`remu_app/hal/remu_hal/<name>.json`** targets still work; printed com
 ### `xtask print` (stdout; `eval` at repo root)
 
 ```bash
-eval "$(cargo run -p xtask -- print run-app <name> riscv32im_zve32x_zvl128b)"
+eval "$(cargo run -p xtask -- print run-app --target riscv32im_zve32x_zvl128b <name>)"
 eval "$(cargo run -p xtask -- print build-app <name> riscv32im_zve32x_zvl128b)"
 ```
 

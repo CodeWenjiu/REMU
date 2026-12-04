@@ -211,6 +211,11 @@ fn main() -> Result<()> {
     }
 
     let option = cli.debugger;
+    if option.node.len() > 1 && option.platform == Platform::Nzea {
+        anyhow::bail!(
+            "multiple --node processors are not supported on nzea yet: its DPI context is process-global"
+        );
+    }
 
     let interrupt = Interrupt::new();
     let interrupt_clone = Arc::clone(&interrupt);

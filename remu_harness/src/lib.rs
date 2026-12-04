@@ -29,7 +29,7 @@ pub use run_state::{HaltReason, RunOutcome, RunState};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use remu_types::TracerDyn;
+use remu_types::{ExitCode, TracerDyn};
 
 use node::{Node, NodeCmd};
 
@@ -125,16 +125,21 @@ impl<C: PlatformConfig> Harness<C> {
         }
         let mut outcome = RunOutcome::Done;
         for id in ids {
-            outcome = outcome.or_else(self.wait(id)?);
+            outcome = merge_system_outcomes(outcome, self.wait(id)?);
         }
         Ok(outcome)
     }
 
-    /// Ask every node to stop at its next boundary.
-    pub fn stop(&self) {
+    /// Ask every node to stop, then wait for any outstanding run to land.
+    pub fn stop(&self) -> Result<RunOutcome, HarnessError> {
         for node in &self.nodes {
-            node.stop();
+            node.trip_stop();
         }
+        let mut outcome = RunOutcome::Done;
+        for node in &self.nodes {
+            outcome = merge_system_outcomes(outcome, node.wait_if_pending()?);
+        }
+        Ok(outcome)
     }
 
     pub fn func(&self, id: NodeId, subcmd: FuncCmd) -> Result<(), HarnessError> {
@@ -181,6 +186,21 @@ impl<C: PlatformConfig> Harness<C> {
     }
 }
 
+/// Aggregate per-node outcomes: a failing exit wins over a good one, an exit
+/// wins over a halt, and the first halt is kept.
+fn merge_system_outcomes(first: RunOutcome, second: RunOutcome) -> RunOutcome {
+    use RunOutcome::{Done, ProgramExit, Stopped};
+
+    match (first, second) {
+        (ProgramExit(ExitCode::Bad), _) | (_, ProgramExit(ExitCode::Bad)) => {
+            ProgramExit(ExitCode::Bad)
+        }
+        (ProgramExit(code), _) | (_, ProgramExit(code)) => ProgramExit(code),
+        (Stopped(reason), _) | (_, Stopped(reason)) => Stopped(reason),
+        (Done, Done) => Done,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -196,7 +216,7 @@ mod tests {
     use remu_state::StateOption;
     use remu_state::bus::{BusCmd, BusOption, WriteCommand};
     use remu_state::reg::RegOption;
-    use remu_types::{DynDiagError, Tracer, TracerDyn};
+    use remu_types::{DynDiagError, ExitCode, Tracer, TracerDyn};
 
     use super::*;
 
@@ -301,6 +321,26 @@ mod tests {
         ]
     }
 
+    /// `lui t0, 0x100; li t1, value; sw t1, 0(t0)`: write to the finisher.
+    fn exit_program(value: u32) -> [u32; 4] {
+        let hi = value >> 12;
+        let lo = value & 0xfff;
+        [
+            (0x100 << 12) | (5 << 7) | 0x37,
+            (hi << 12) | (6 << 7) | 0x37,
+            (lo << 20) | (6 << 15) | (6 << 7) | 0x13,
+            (6 << 20) | (5 << 15) | (2 << 12) | 0x23,
+        ]
+    }
+
+    fn load_program(harness: &Harness<TestConfig>, id: NodeId, program: [u32; 4]) {
+        for (index, word) in program.into_iter().enumerate() {
+            harness
+                .state(id, write_word_cmd(0x8000_0000 + 4 * index, word))
+                .unwrap();
+        }
+    }
+
     type Sinks = Vec<Arc<Mutex<Vec<u8>>>>;
 
     fn two_node_harness() -> (Harness<TestConfig>, Sinks) {
@@ -339,11 +379,7 @@ mod tests {
     fn nodes_run_on_their_own_threads() {
         let (harness, sinks) = two_node_harness();
         for (id, byte) in [(NodeId(0), b'0'), (NodeId(1), b'1')] {
-            for (index, word) in uart_program(byte).into_iter().enumerate() {
-                harness
-                    .state(id, write_word_cmd(0x8000_0000 + 4 * index, word))
-                    .unwrap();
-            }
+            load_program(&harness, id, uart_program(byte));
         }
 
         // Start both before waiting on either so the two runs overlap.
@@ -359,6 +395,36 @@ mod tests {
     }
 
     #[test]
+    fn run_all_steps_every_node() {
+        let (harness, sinks) = two_node_harness();
+        for (id, byte) in [(NodeId(0), b'0'), (NodeId(1), b'1')] {
+            load_program(&harness, id, uart_program(byte));
+        }
+
+        let ids: Vec<NodeId> = harness.node_ids().collect();
+        let outcome = harness.run_all(ids, Some(4)).unwrap();
+
+        assert_eq!(outcome, RunOutcome::Stopped(HaltReason::StepLimit));
+        assert_eq!(&*sinks[0].lock().unwrap(), b"0");
+        assert_eq!(&*sinks[1].lock().unwrap(), b"1");
+        for id in harness.node_ids() {
+            assert_eq!(harness.node_state(id), Some(NodeState::Halted));
+        }
+    }
+
+    #[test]
+    fn run_all_prefers_a_bad_exit() {
+        let (harness, _sinks) = two_node_harness();
+        load_program(&harness, NodeId(0), exit_program(0x5555));
+        load_program(&harness, NodeId(1), exit_program(0x3333));
+
+        let ids: Vec<NodeId> = harness.node_ids().collect();
+        let outcome = harness.run_all(ids, None).unwrap();
+
+        assert_eq!(outcome, RunOutcome::ProgramExit(ExitCode::Bad));
+    }
+
+    #[test]
     fn stop_halts_every_running_node() {
         let (harness, _sinks) = two_node_harness();
         // `jal x0, 0`: spin forever so only a stop can end the run.
@@ -370,14 +436,9 @@ mod tests {
 
         harness.start(NodeId(0), None).unwrap();
         harness.start(NodeId(1), None).unwrap();
-        harness.stop();
 
         assert_eq!(
-            harness.wait(NodeId(0)).unwrap(),
-            RunOutcome::Stopped(HaltReason::User)
-        );
-        assert_eq!(
-            harness.wait(NodeId(1)).unwrap(),
+            harness.stop().unwrap(),
             RunOutcome::Stopped(HaltReason::User)
         );
     }

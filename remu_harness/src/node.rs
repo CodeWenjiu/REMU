@@ -85,6 +85,8 @@ pub(crate) struct Node {
     evt_rx: Receiver<NodeEvent>,
     state: Arc<AtomicU8>,
     stop: Arc<AtomicBool>,
+    /// A `Run` was started and its outcome has not been collected yet.
+    pending: AtomicBool,
     join: Option<JoinHandle<()>>,
 }
 
@@ -154,6 +156,7 @@ pub(crate) fn spawn<C: PlatformConfig>(
         evt_rx,
         state,
         stop,
+        pending: AtomicBool::new(false),
         join: Some(join),
     }
 }
@@ -173,10 +176,29 @@ impl Node {
         // A stop only applies to a run that is already under way; drop any
         // stale request from the idle period before queueing the new run.
         self.stop.store(false, Ordering::SeqCst);
-        self.send(NodeCmd::Run(max_steps))
+        self.pending.store(true, Ordering::SeqCst);
+        if let Err(e) = self.send(NodeCmd::Run(max_steps)) {
+            self.pending.store(false, Ordering::SeqCst);
+            return Err(e);
+        }
+        Ok(())
     }
 
     pub(crate) fn wait(&self) -> Result<RunOutcome, HarnessError> {
+        self.pending.store(false, Ordering::SeqCst);
+        self.wait_event()
+    }
+
+    /// Wait for an outstanding [`Node::start`], if any.
+    pub(crate) fn wait_if_pending(&self) -> Result<RunOutcome, HarnessError> {
+        if self.pending.swap(false, Ordering::SeqCst) {
+            self.wait_event()
+        } else {
+            Ok(RunOutcome::Done)
+        }
+    }
+
+    fn wait_event(&self) -> Result<RunOutcome, HarnessError> {
         match self.evt_rx.recv() {
             Ok(NodeEvent::Ran(result)) => result,
             Ok(NodeEvent::Replied(result)) => result.map(|()| RunOutcome::Done),
@@ -190,7 +212,7 @@ impl Node {
     }
 
     #[inline(always)]
-    pub(crate) fn stop(&self) {
+    pub(crate) fn trip_stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
     }
 
@@ -203,7 +225,7 @@ impl Node {
 
 impl Drop for Node {
     fn drop(&mut self) {
-        self.stop();
+        self.trip_stop();
         let _ = self.cmd_tx.send(NodeCmd::Shutdown);
         if let Some(join) = self.join.take() {
             let _ = join.join();

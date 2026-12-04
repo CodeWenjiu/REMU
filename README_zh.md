@@ -32,8 +32,8 @@
 **复现方式**（本仓库内）：
 
 ```bash
-just run-app microbench riscv32im --platform remu --app-args ref -- --platform remu --batch --startup continue
-just run-app microbench riscv32im --platform spike --app-args ref
+just run-app microbench --target riscv32im --app-args ref --batch
+just run-app microbench --target riscv32im --platform spike --app-args ref
 ```
 
 ---
@@ -103,7 +103,7 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 | `just run -- 参数…` | **release** 运行 `remu_cli`，带 `RUST_BACKTRACE=1` |
 | `just dev -- 参数…` | **debug** 运行 `remu_cli`，带 `RUST_BACKTRACE=1` |
 | `just build-app APP [TARGET]` | 通过 **xtask** 构建嵌入式包 `remu_app_{APP}`（默认目标 `riscv32i`） |
-| `just run-app APP [TARGET]` | 构建并在 remu 下运行该应用；`TARGET` 见 [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md)（如 `riscv32im_zve32x_zvl128b`） |
+| `just run-app APP… [--target TARGET]` | 构建每个应用，并每个应用一个 node 在 remu 下运行；`TARGET` 见 [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md)（如 `riscv32im_zve32x_zvl128b`） |
 | `just clean-app` | 删除 `target/app` 与 `target/app_zve32x` |
 | `just clean-all` | `cargo clean` |
 
@@ -112,7 +112,8 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 ```bash
 just run -- --help
 just run-app hello_world
-just run-app mnist riscv32im_zve32x_zvl128b
+just run-app mnist --target riscv32im_zve32x_zvl128b
+just run-app hello_world timer --batch    # 两个 node，各一个 app
 ```
 
 **`run-app` 平台选择：** `--platform` 配方参数会路由到不同的运行方式：
@@ -124,25 +125,33 @@ just run-app mnist riscv32im_zve32x_zvl128b
 | `qemu` | 用 `qemu-system-riscv32` 运行 |
 | `host` | 在宿主机上原生运行应用（Rust `std`），不经过模拟器 |
 
-**临时环境变量（`run-app` / 嵌入式 `cargo run`）：** 应用由 `remu_app/hal/remu_hal/scripts/remu-cargo-runner.sh` 拉起，其中通过 **xtask** 生成 `remu_cli` 命令。在与 **`just` 同一行**（或当前 shell）设置下列变量，即可传入对应 CLI 选项（需在 runner 执行时可见）：
+**`run-app` 参数：** 配方使用显式选项；先写应用名，再跟选项。
 
-| 变量 | 作用 |
+| 参数 | 作用 |
 |------|------|
-| **`REMU_APP_ARGS`** | 通过 app-args 桥把参数传给嵌入式应用（`--app-args`）；例如 microbench 用 `REMU_APP_ARGS=ref` |
-| **`DIFFTEST`** | 打开差分测试并指定参考模型：`spike` 或 `remu`；**不设 / 清空 = 关闭** |
-| **`DEV`** | 若设置（任意值），`print run-remu` 用 **debug** 版宿主 `remu_cli`（`cargo run -p remu_cli` 不加 `--release`）。**嵌入式 `remu_app_*` 仍为 `--release`**（`run-app` / `build-app` 不变） |
-| **`BATCH`** | 只要已设置（任意值），会加上 `--batch --startup continue`，用于非交互跑完 |
+| `--target TARGET` | 所有节点共享的应用目标/ISA（默认 `riscv32i`） |
+| `--app-args ARGS` | 通过 app-args 桥把参数传给嵌入式应用；例如 microbench 用 `--app-args ref` |
+| `--dev` | 宿主 `remu_cli` 用 **debug** 版（`cargo run` 不加 `--release`）；嵌入式 `remu_app_*` 仍为 `--release` |
+| `--difftest REF` | 打开差分测试并指定参考模型：`spike` 或 `remu` |
+| `--batch` | 非交互：加上 `--batch --startup continue all` |
+| `-- REMU_ARGS…` | 额外参数透传给 `remu_cli`（如 `--sim-opt`、`--startup`、不同的 `--platform`） |
 
 示例：在 **remu** 上以 `ref` 规模非交互跑 **microbench**：
 
 ```bash
-REMU_APP_ARGS=ref BATCH=true just run-app microbench riscv32im
+just run-app microbench --target riscv32im --app-args ref --batch
 ```
 
 示例：以 **Spike** 为 difftest 参考跑 **mnist**：
 
 ```bash
-DIFFTEST=spike just run-app mnist riscv32im_zve32x_zvl128b
+just run-app mnist --target riscv32im_zve32x_zvl128b --difftest spike
+```
+
+示例：两个 node，并给 `remu_cli` 透传额外参数：
+
+```bash
+just run-app hello_world timer --target riscv32im --batch -- --difftest remu
 ```
 
 另有 `look`、`step-sizes` 等用于汇编 / 体量分析，执行 **`just --list`** 查看。

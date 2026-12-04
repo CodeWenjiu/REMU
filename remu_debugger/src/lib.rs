@@ -9,13 +9,15 @@ remu_macro::mod_prv!(error, compound_command, output);
 
 pub use compound_command::{CommandExpr, Op, ParseError, parse_expression, startup_to_expr};
 pub use error::DebuggerError;
-pub use flow::command::{BreakpointCmd, Command, DebuggerCommand, get_command_graph};
+pub use flow::command::{
+    BreakpointCmd, Command, ContinueTarget, DebuggerCommand, get_command_graph,
+};
 pub use flow::generic::DebuggerRunner;
-pub use flow::option::DebuggerOption;
+pub use flow::option::{DebuggerOption, NodeSpec};
 
 pub use remu_harness::ErrorStyle;
 pub use remu_harness::{HaltReason, Interrupt, PlatformConfig, RunOutcome, StatArgs, StatOutput};
-use remu_harness::{Harness, NodeId};
+use remu_harness::{Harness, NodeId, NodeState};
 
 use crate::output::{HubConsole, OutputHub};
 pub use remu_types::ExitCode;
@@ -46,7 +48,7 @@ impl<C: PlatformConfig> Debugger<C> {
         make_tracer: impl Fn() -> TracerDyn + Send + Sync + 'static,
         interrupt: Arc<Interrupt>,
     ) -> Self {
-        let harness = Harness::new(opt.sim, make_tracer, interrupt);
+        let harness = Harness::with_nodes(opt.harness_options(), make_tracer, interrupt);
         let output = Arc::new(OutputHub::new(
             harness.node_ids().count(),
             Box::new(std::io::stdout()),
@@ -76,6 +78,9 @@ impl<C: PlatformConfig> Debugger<C> {
             .map_err(DebuggerError::from)
             .and_then(|expr| self.execute_command_expr(&expr));
         if matches!(result, Err(DebuggerError::ExitRequested)) {
+            if opt.batch {
+                let _ = self.output.flush_all();
+            }
             return StartupDecision::Exit(RunOutcome::Done);
         }
         let batch_decision = match &result {
@@ -86,6 +91,7 @@ impl<C: PlatformConfig> Debugger<C> {
             }
         };
         if opt.batch {
+            let _ = self.output.flush_all();
             batch_decision
         } else {
             StartupDecision::EnterRepl
@@ -136,15 +142,37 @@ impl<C: PlatformConfig> Debugger<C> {
     }
 
     fn execute_parsed(&mut self, command: Command) -> Result<RunOutcome, DebuggerError> {
+        if matches!(
+            &command,
+            Command::Func { .. }
+                | Command::State { .. }
+                | Command::RefState { .. }
+                | Command::Breakpoint { .. }
+                | Command::Stat(_)
+        ) {
+            self.ensure_idle(&[self.focus])?;
+        }
+
         match command {
-            Command::Step { times } => self
-                .harness
-                .run(self.focus, Some(times))
-                .map_err(DebuggerError::CommandExec),
-            Command::Continue => self
-                .harness
-                .run(self.focus, None)
-                .map_err(DebuggerError::CommandExec),
+            Command::Step { times } => {
+                self.ensure_idle(&[self.focus])?;
+                self.harness
+                    .run(self.focus, Some(times))
+                    .map_err(DebuggerError::CommandExec)
+            }
+            Command::Continue { target } => {
+                let ids = match target {
+                    ContinueTarget::Focus => vec![self.focus],
+                    ContinueTarget::All => self.harness.node_ids().collect(),
+                };
+                self.ensure_idle(&ids)?;
+                match target {
+                    ContinueTarget::Focus => self.harness.run(self.focus, None),
+                    ContinueTarget::All => self.harness.run_all(ids, None),
+                }
+                .map_err(DebuggerError::CommandExec)
+            }
+            Command::Stop => self.harness.stop().map_err(DebuggerError::CommandExec),
             Command::Select { node } => {
                 let id = NodeId(node);
                 if !self.harness.contains(id) {
@@ -194,6 +222,15 @@ impl<C: PlatformConfig> Debugger<C> {
                 .map(|()| RunOutcome::Done),
             Command::Quit => Err(DebuggerError::ExitRequested),
         }
+    }
+
+    fn ensure_idle(&self, ids: &[NodeId]) -> Result<(), DebuggerError> {
+        for &id in ids {
+            if self.harness.node_state(id) == Some(NodeState::Running) {
+                return Err(DebuggerError::NodeRunning(id));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -262,5 +299,30 @@ mod tests {
     fn select_parses() {
         let parsed = DebuggerCommand::try_parse_from(["remu_debugger", "select", "0"]).unwrap();
         assert!(matches!(parsed.command, Command::Select { node: 0 }));
+    }
+
+    #[test]
+    fn continue_defaults_to_focus_and_accepts_all() {
+        let parsed = DebuggerCommand::try_parse_from(["remu_debugger", "continue"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Continue {
+                target: ContinueTarget::Focus
+            }
+        ));
+
+        let parsed = DebuggerCommand::try_parse_from(["remu_debugger", "continue", "all"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Command::Continue {
+                target: ContinueTarget::All
+            }
+        ));
+    }
+
+    #[test]
+    fn stop_parses() {
+        let parsed = DebuggerCommand::try_parse_from(["remu_debugger", "stop"]).unwrap();
+        assert!(matches!(parsed.command, Command::Stop));
     }
 }

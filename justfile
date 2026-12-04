@@ -19,38 +19,89 @@ build-app APP target="riscv32i":
     cd "{{ justfile_directory() }}"
     eval "$(cargo run -p xtask -- print build-app "{{ APP }}" "{{ target }}")"
 
+[arg("target", long="target")]
 [arg("app_args", long="app-args")]
 [arg("dev", long="dev", value="1")]
 [arg("platform", long="platform")]
-run-app APP target="riscv32i" platform="remu" dev='' app_args='' *remu_cli_args:
+[arg("difftest", long="difftest")]
+[arg("batch", long="batch", value="1")]
+run-app target="riscv32i" platform="remu" dev='' app_args='' difftest='' batch='' *args:
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{ justfile_directory() }}"
     export REMU_APP_ARGS="{{ app_args }}"
+    apps=""
+    cli_args=""
+    in_cli=0
+    for arg in {{ args }}; do
+        if [ "$arg" = "--" ]; then
+            continue
+        fi
+        case "$arg" in
+            -*) in_cli=1 ;;
+        esac
+        if [ "$in_cli" -eq 0 ]; then
+            apps="$apps $arg"
+        else
+            cli_args="$cli_args $arg"
+        fi
+    done
+    set -- $apps
+    if [ "$#" -eq 0 ]; then
+        echo "run-app: at least one app is required (one per node)" >&2
+        exit 1
+    fi
+    if [ -n "{{ difftest }}" ]; then
+        cli_args="$cli_args --difftest {{ difftest }}"
+    fi
+    if [ -n "{{ batch }}" ]; then
+        cli_args="$cli_args --batch --startup continue all"
+    fi
     if [ "{{ platform }}" = "rcore" ]; then
         # rcore: the app runs as a U-mode user program under the kernel;
         # xtask injects firmware + kernel (M/S mode) and passes the app as
-        # `--app`. Only the remu backend is supported.
+        # `--app`. Only one app (single node) is supported.
+        if [ "$#" -ne 1 ]; then
+            echo "run-app: --platform rcore supports exactly one app" >&2
+            exit 1
+        fi
         {{ if dev != '' { "export DEV=1;" } else { "" } }}
-        eval "$(cargo run -p xtask -- print run-app "{{ APP }}" "{{ target }}" --platform {{ platform }} -- {{ remu_cli_args }})"
+        script="$(cargo run -p xtask -- print run-app --platform rcore --target "{{ target }}" "$1" -- $cli_args)"
+        eval "$script"
     elif [ "{{ platform }}" = "host" ]; then
-        cargo run -p xtask -- print check-app "{{ APP }}" host
-        eval "$(cargo run -p xtask -- print app-env "{{ APP }}")"
-        cargo run --release -p "remu_app_{{ APP }}" -- {{ app_args }}
+        if [ "$#" -ne 1 ]; then
+            echo "run-app: --platform host supports exactly one app" >&2
+            exit 1
+        fi
+        cargo run -p xtask -- print check-app "$1" host
+        script="$(cargo run -p xtask -- print app-env "$1")"
+        eval "$script"
+        cargo run --release -p "remu_app_$1" -- {{ app_args }}
     elif [ "{{ platform }}" = "qemu" ]; then
-        eval "$(cargo run -p xtask -- print build-app "{{ APP }}" "{{ target }}" --platform qemu)"
-        ELF="target/app/{{ target }}-unknown-none-elf/release/remu_app_{{ APP }}"
+        if [ "$#" -ne 1 ]; then
+            echo "run-app: --platform qemu supports exactly one app" >&2
+            exit 1
+        fi
+        script="$(cargo run -p xtask -- print build-app "$1" "{{ target }}" --platform qemu)"
+        eval "$script"
+        ELF="target/app/{{ target }}-unknown-none-elf/release/remu_app_$1"
         qemu-system-riscv32 -M virt -m 256M -nographic -bios none -kernel "$ELF"
     elif [ "{{ platform }}" = "spike" ]; then
-        eval "$(cargo run -p xtask -- print build-app "{{ APP }}" "{{ target }}" --platform spike)"
-        ELF="target/app/{{ target }}-unknown-none-elf/release/remu_app_{{ APP }}"
+        if [ "$#" -ne 1 ]; then
+            echo "run-app: --platform spike supports exactly one app" >&2
+            exit 1
+        fi
+        script="$(cargo run -p xtask -- print build-app "$1" "{{ target }}" --platform spike)"
+        eval "$script"
+        ELF="target/app/{{ target }}-unknown-none-elf/release/remu_app_$1"
         SPIKE_ISA="$(echo {{ target }} | sed 's/^riscv/RV/' | tr '[:lower:]' '[:upper:]')"
         # --real-time-clint: mtime tracks wall clock (like remu's CLINT), so
         # guest-reported times / microbench scores are comparable across platforms.
         spike --real-time-clint --isa "$SPIKE_ISA" -m0x80000000:0x08000000 "$ELF"
     else
         {{ if dev != '' { "export DEV=1;" } else { "" } }}
-        eval "$(cargo run -p xtask -- print run-app "{{ APP }}" "{{ target }}" --platform {{ platform }} -- {{ remu_cli_args }})"
+        script="$(cargo run -p xtask -- print run-app --platform {{ platform }} --target "{{ target }}" "$@" -- $cli_args)"
+        eval "$script"
     fi
 
 clean-app:

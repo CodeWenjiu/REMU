@@ -52,18 +52,20 @@ pub struct BusOption {
     )]
     pub devices: Vec<DeviceConfig>,
 
-    #[arg(long = "elf", alias = "bin", value_name = "PATH", value_parser = file_exists, value_hint = ValueHint::FilePath)]
+    /// Program image for this bus. The CLI fills it per node (`--node`), so it
+    /// is not a clap argument of its own.
+    #[arg(skip)]
     pub elf: Option<PathBuf>,
 
     /// Firmware image (e.g. an SBI implementation) loaded **in addition to**
-    /// `--elf`. Its ELF entry becomes the reset PC, so the firmware runs first
+    /// `--node`. Its ELF entry becomes the reset PC, so the firmware runs first
     /// and hands over to the program without any address being configured here.
     /// Optional: without it, `--init-pc` is the reset PC as before.
     #[arg(long = "firmware", value_name = "PATH", value_parser = file_exists, value_hint = ValueHint::FilePath)]
     pub firmware: Option<PathBuf>,
 
     /// Extra user-program image (ch2: the rcore app) loaded **in addition to**
-    /// `--firmware` and `--elf`. Its ELF entry is published in the boot info
+    /// `--firmware` and `--node`. Its ELF entry is published in the boot info
     /// (`app_entry`) for the kernel to run. Optional.
     #[arg(long = "app", value_name = "PATH", value_parser = file_exists, value_hint = ValueHint::FilePath)]
     pub app: Option<PathBuf>,

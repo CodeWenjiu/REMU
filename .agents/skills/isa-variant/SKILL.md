@@ -131,15 +131,14 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
 
 # remu backend (use --batch to avoid the interactive prompt)
-just run-app hello_world <target> --platform remu -- --batch --startup continue
+just run-app hello_world --target <target> --platform remu --batch
 
 # nzea backend, for a supported variant
-just run-app hello_world <target> --platform remu -- \
+just run-app hello_world --target <target> --platform remu -- \
     --platform nzea --batch --startup continue --sim-opt watchdog=3x5
 
 # microbench sanity
-just run-app microbench riscv32im --platform remu --app-args ref -- \
-    --platform remu --batch --startup continue
+just run-app microbench --target riscv32im --app-args ref --batch
 ```
 
 The first nzea run may rebuild its model; a failure in nzea's RTL dump is an

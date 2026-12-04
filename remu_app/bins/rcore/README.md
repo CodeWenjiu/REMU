@@ -70,9 +70,9 @@ package built as a U-mode program:
 
 ```sh
 just build-app hello_world riscv64im --platform rcore   # build firmware + kernel + user app
-just run-app hello_world riscv64im --platform rcore     # interactive REPL (continue / step / inspect)
+just run-app hello_world --target riscv64im --platform rcore     # interactive REPL (continue / step / inspect)
 # Non-interactive run once:
-just run-app hello_world riscv64im --platform rcore -- --batch --startup continue
+just run-app hello_world --target riscv64im --platform rcore --batch
 ```
 
 Only the remu backend is supported for now, and the target must be
@@ -90,13 +90,13 @@ Quiting...
 
 ### Firmware (`--firmware`): a real M-mode firmware
 
-`--firmware <PATH>` loads an extra ELF image **besides** `--elf`. It is
+`--firmware <PATH>` loads an extra ELF image **besides** `--node`. It is
 optional; when given, the firmware's ELF entry becomes the reset PC, so no
 address needs to be configured — the firmware runs first and hands over to the
 program itself.
 
 ```sh
-remu_cli --firmware remu_firmware --elf kernel.elf --app hello.elf --isa riscv64im --platform remu ...
+remu_cli --firmware remu_firmware --node kernel.elf --app hello.elf --isa riscv64im --platform remu ...
 ```
 
 All images load at their own link addresses (firmware at the reset region

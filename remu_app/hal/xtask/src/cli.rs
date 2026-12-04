@@ -58,7 +58,11 @@ pub(crate) struct BuildAppArgs {
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct RunAppArgs {
-    pub app: String,
+    /// One app per simulated node.
+    #[arg(required = true, num_args = 1..)]
+    pub apps: Vec<String>,
+    /// Shared app target/ISA shorthand for every node.
+    #[arg(long = "target", default_value = "riscv32i")]
     pub target: String,
     /// Target platform.
     #[arg(long = "platform", default_value = "remu")]

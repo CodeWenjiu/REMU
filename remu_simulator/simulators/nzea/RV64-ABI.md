@@ -135,14 +135,16 @@ diagnostic (`unmapped`, `UnsupportedAccessWidth`, …).
 ## 8. Acceptance — measured
 
 ```
-just run-app hello_world riscv64im --platform remu -- --platform nzea --difftest remu --batch \
+just run-app hello_world --target riscv64im --platform remu -- \
+    --platform nzea --difftest remu --batch \
     --startup '{' continue '}' --sim-opt watchdog=3x5
 ```
 → `Hello World` / `Answer: 42`, exit 0, no difftest mismatch (was: hang in the finisher spin).
 
 ```
-just run-app microbench riscv64im --platform remu -- --platform nzea --difftest remu --batch \
-    --app-args test --startup '{' continue '}' and '{' stat ipc '}' --sim-opt watchdog=3x5
+just run-app microbench --target riscv64im --platform remu --app-args test -- \
+    --platform nzea --difftest remu --batch \
+    --startup '{' continue '}' and '{' stat ipc '}' --sim-opt watchdog=3x5
 ```
 → all benchmarks PASS; `stat_cycle` 2288740, `stat_inst_commit` 536994, `ipc` 0.2346 (RV32 reference:
 0.2173 — same range).

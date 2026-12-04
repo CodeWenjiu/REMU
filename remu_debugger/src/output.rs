@@ -68,6 +68,18 @@ impl OutputHub {
         Ok(())
     }
 
+    /// Print every node's buffered tail (batch runs flush before exiting).
+    pub(crate) fn flush_all(&self) -> io::Result<()> {
+        let ids: Vec<NodeId> = {
+            let inner = self.inner.lock().expect("output hub poisoned");
+            (0..inner.nodes.len()).map(NodeId).collect()
+        };
+        for id in ids {
+            self.flush(id)?;
+        }
+        Ok(())
+    }
+
     /// Print a node's buffered tail (called after switching the focus to it).
     pub(crate) fn flush(&self, node: NodeId) -> io::Result<()> {
         let mut guard = self.inner.lock().expect("output hub poisoned");
@@ -155,5 +167,17 @@ mod tests {
         let (hub, captured) = hub(1);
         hub.publish(NodeId(0), b"live\n").unwrap();
         assert_eq!(&*captured.lock().unwrap(), b"live\n");
+    }
+
+    #[test]
+    fn flush_all_prints_buffered_nodes() {
+        let (hub, captured) = hub(2);
+        hub.publish(NodeId(1), b"one\n").unwrap();
+
+        hub.flush_all().unwrap();
+
+        let text = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("--- node 1 ---"));
+        assert!(text.contains("one\n"));
     }
 }
