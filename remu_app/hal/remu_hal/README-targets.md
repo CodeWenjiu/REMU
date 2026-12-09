@@ -24,7 +24,7 @@ Optional **`remu_app/hal/remu_hal/<name>.json`** targets still work; printed com
 ### `xtask print` (stdout; `eval` at repo root)
 
 ```bash
-eval "$(cargo run -p xtask -- print run-app --target riscv32im_zve32x_zvl128b <name>)"
+eval "$(cargo run -p xtask -- print run-app <name> target=riscv32im_zve32x_zvl128b)"
 eval "$(cargo run -p xtask -- print build-app <name> riscv32im_zve32x_zvl128b)"
 ```
 

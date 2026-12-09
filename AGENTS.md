@@ -147,7 +147,7 @@ Use `just` recipes for day-to-day work:
 - `just dev -- <args>`: run debug CLI with backtraces.
 - `just run -- <args>`: run release CLI with backtraces.
 - `just build-app <app> [target]`: build embedded app via `xtask`.
-- `just run-app <app>... [--target <target>]`: build one app per node and run them under the selected platform/ISA target.
+- `just run-app <app> [target=...]...`: build one app per CPU and run them under the selected platform/ISA target.
 - `just clean-app` / `just clean-all`: remove app artifacts / full workspace artifacts.
 
 Direct Cargo examples: `cargo test --workspace`, `cargo run -p remu_cli --release -- --help`.

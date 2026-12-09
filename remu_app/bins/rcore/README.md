@@ -70,9 +70,9 @@ package built as a U-mode program:
 
 ```sh
 just build-app hello_world riscv64im --platform rcore   # build firmware + kernel + user app
-just run-app hello_world --target riscv64im --platform rcore     # interactive REPL (continue / step / inspect)
+just run-app hello_world target=riscv64im --platform rcore     # interactive REPL (continue / step / inspect)
 # Non-interactive run once:
-just run-app hello_world --target riscv64im --platform rcore --batch
+just run-app hello_world target=riscv64im --platform rcore --batch
 ```
 
 Only the remu backend is supported for now, and the target must be

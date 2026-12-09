@@ -102,9 +102,9 @@ Status and constraints:
   `REQUIRE_FLAKE=1 direnv exec . sh -c '...'`.
 - `just build-app <app> <isa>`, `just run-app ...`.
 - A remu run must use `--batch` and a startup containing `continue`:
-  `just run-app robot_arm --target riscv32i --batch`.
+  `just run-app robot_arm target=riscv32i --batch`.
   The first run after a core change recompiles the stack: give it 180 s, not 45.
-- Host run: `just run-app robot_arm --target riscv32i --platform host` (no `--batch`).
+- Host run: `just run-app robot_arm target=riscv32i --platform host` (no `--batch`).
 - Do not commit without explicit permission.
 - Modules go through `remu_macro::mod_prv!/mod_pub!`; no bare `mod`.
 - Validate with

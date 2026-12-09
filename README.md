@@ -32,8 +32,8 @@ Scores vary with CPU frequency scaling (check your `scaling_governor`), compiler
 **Reproduce** (from this repository):
 
 ```bash
-just run-app microbench --target riscv32im --app-args ref --batch
-just run-app microbench --target riscv32im --platform spike --app-args ref
+just run-app microbench target=riscv32im app-args=ref --batch
+just run-app microbench target=riscv32im app-args=ref --platform spike
 ```
 
 ---
@@ -43,9 +43,9 @@ just run-app microbench --target riscv32im --platform spike --app-args ref
 remu **separates the debugger / CLI (front-end) from the execution engine (back-end)**:
 
 - **Multiple simulators** plug in as backends: `remu` (built-in Rust ISA model), `spike` (vendored C++ reference), and `nzea` (Verilator RTL co-simulation).
-- **Differential testing (difftest)** is integrated: the DUT and a **reference model** advance in lockstep; register and memory state are compared to catch semantic mismatches early (`--difftest remu` / `--difftest spike`).
+- **Differential testing (difftest)** is integrated: the DUT and a **reference model** advance in lockstep; register and memory state are compared to catch semantic mismatches early (per-node `difftest=remu` / `difftest=spike`).
 - **Hardware / RTL** participates through `nzea`: a Verilator-generated cycle model of the custom core, communicating with the front-end over DPI. The same difftest and interactive front-end drives it.
-- `--platform none` runs the front-end without a simulator (e.g. for debugging commands only).
+- `platform=none` runs the front-end without a simulator (e.g. for debugging commands only).
 
 This layout keeps the UI and debugging workflow stable while you swap or combine **fast functional models**, **cycle-accurate RTL**, and **golden references**.
 
@@ -53,9 +53,9 @@ This layout keeps the UI and debugging workflow stable while you swap or combine
 
 ## Supported ISAs
 
-**RV32** (default `--isa riscv32i`):
+**RV32** (the per-node default is `isa=riscv32i`):
 
-| `--isa` example | M | Vector (Zve32x, VLEN 128) |
+| `isa` example | M | Vector (Zve32x, VLEN 128) |
 |-----------------|---|---------------------------|
 | `riscv32i` / `rv32i` | | |
 | `riscv32im` / `rv32im` | ✓ | |
@@ -103,7 +103,7 @@ Day-to-day commands go through **[just](https://github.com/casey/just)** using t
 | `just run -- ARGS…` | **Release** `remu_cli` with `RUST_BACKTRACE=1` |
 | `just dev -- ARGS…` | **Debug** `remu_cli` with `RUST_BACKTRACE=1` |
 | `just build-app APP [TARGET]` | Build embedded crate `remu_app_{APP}` via **xtask** (default target `riscv32i`) |
-| `just run-app APP… [--target TARGET]` | Build every app and run one node per app under remu (see [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md) for `TARGET` e.g. `riscv32im_zve32x_zvl128b`) |
+| `just run-app APP…` | Build one app per CPU and run them under remu; per-CPU keys: `target`, `backend`, `difftest`, `sim-opt` (see [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md) for target shorthands e.g. `riscv32im_zve32x_zvl128b`) |
 | `just clean-app` | Remove `target/app` and `target/app_zve32x` |
 | `just clean-all` | `cargo clean` |
 
@@ -112,8 +112,10 @@ Examples:
 ```bash
 just run -- --help
 just run-app hello_world
-just run-app mnist --target riscv32im_zve32x_zvl128b
+just run-app mnist target=riscv32im_zve32x_zvl128b
 just run-app hello_world timer --batch    # two nodes, one app each
+just run-app mailbox_tx target=riscv32i mailbox_rx target=riscv32im --batch    # per-node target
+just run-app microbench target=riscv32im backend=nzea difftest=remu --batch    # per-CPU config
 just run-app mailbox_tx mailbox_rx --batch    # cross-node mailbox + RX interrupt
 ```
 
@@ -130,29 +132,28 @@ just run-app mailbox_tx mailbox_rx --batch    # cross-node mailbox + RX interrup
 
 | Flag | Effect |
 |------|--------|
-| `--target TARGET` | App target/ISA shared by every node (default `riscv32i`) |
-| `--app-args ARGS` | Passed to the embedded app via the app-args bridge; e.g. `--app-args ref` for microbench |
 | `--dev` | Run the host `remu_cli` in debug mode (`cargo run` without `--release`); the embedded `remu_app_*` stays `--release` |
-| `--difftest REF` | Enable difftest with reference model: `spike` or `remu` |
 | `--batch` | Non-interactive: adds `--batch --startup continue all` |
-| `-- REMU_ARGS…` | Forward extra flags to `remu_cli` (e.g. `--sim-opt`, `--startup`, a different `--platform`) |
+| `-- REMU_ARGS…` | Forward extra flags to `remu_cli` (e.g. `--startup`, another `--node`) |
+
+Each `APP` is one self-contained CPU; following `KEY=VALUE` tokens configure it: `target`, `backend`, `difftest`, `app-args`, `sim-opt`. There are no shared runtime defaults.
 
 Example: run **microbench** on **remu** at `ref` scale, non-interactively:
 
 ```bash
-just run-app microbench --target riscv32im --app-args ref --batch
+just run-app microbench target=riscv32im app-args=ref --batch
 ```
 
 Example: run **mnist** with **Spike** as difftest reference:
 
 ```bash
-just run-app mnist --target riscv32im_zve32x_zvl128b --difftest spike
+just run-app mnist target=riscv32im_zve32x_zvl128b difftest=spike
 ```
 
-Example: two nodes with extra `remu_cli` flags:
+Example: two nodes with difftest enabled:
 
 ```bash
-just run-app hello_world timer --target riscv32im --batch -- --difftest remu
+just run-app hello_world target=riscv32im difftest=remu timer target=riscv32im difftest=remu --batch
 ```
 
 Other recipes (`look`, `step-sizes`, …) are for profiling / asm inspection—run **`just --list`**.

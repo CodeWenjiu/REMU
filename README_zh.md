@@ -32,8 +32,8 @@
 **复现方式**（本仓库内）：
 
 ```bash
-just run-app microbench --target riscv32im --app-args ref --batch
-just run-app microbench --target riscv32im --platform spike --app-args ref
+just run-app microbench target=riscv32im app-args=ref --batch
+just run-app microbench target=riscv32im app-args=ref --platform spike
 ```
 
 ---
@@ -43,9 +43,9 @@ just run-app microbench --target riscv32im --platform spike --app-args ref
 remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 
 - **多种模拟器** 可作为后端接入：`remu`（内置 Rust ISA 模型）、`spike`（随仓库提供的 C++ 参考实现）、`nzea`（Verilator RTL 协同仿真）。
-- 内置 **差分测试（difftest）**：DUT 与 **参考模型** 同步推进，对比寄存器与内存状态，尽早发现语义偏差（`--difftest remu` / `--difftest spike`）。
+- 内置 **差分测试（difftest）**：DUT 与 **参考模型** 同步推进，对比寄存器与内存状态，尽早发现语义偏差（每个 node 用 `difftest=remu` / `difftest=spike`）。
 - **硬件 / RTL** 通过 `nzea` 参与：Verilator 生成的定制核心周期模型，经 DPI 与前端通信，复用同一套 difftest 与交互前端。
-- `--platform none` 可在不带模拟器的情况下运行前端（例如仅调试命令）。
+- `platform=none` 可在不带模拟器的情况下运行前端（例如仅调试命令）。
 
 这样在更换或组合 **快速功能级模型**、**周期精确 RTL** 与 **黄金参考模型** 时，交互与调试流程可以保持稳定。
 
@@ -53,9 +53,9 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 
 ## 支持的 ISA
 
-仅 **RV32**（默认 `--isa riscv32i`）：
+仅 **RV32**（每个 node 默认 `isa=riscv32i`）：
 
-| `--isa` 示例 | M | 向量（Zve32x，VLEN 128） |
+| `isa` 示例 | M | 向量（Zve32x，VLEN 128） |
 |-------------|---|-------------------------|
 | `riscv32i` / `rv32i` | | |
 | `riscv32im` / `rv32im` | ✓ | |
@@ -103,7 +103,7 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 | `just run -- 参数…` | **release** 运行 `remu_cli`，带 `RUST_BACKTRACE=1` |
 | `just dev -- 参数…` | **debug** 运行 `remu_cli`，带 `RUST_BACKTRACE=1` |
 | `just build-app APP [TARGET]` | 通过 **xtask** 构建嵌入式包 `remu_app_{APP}`（默认目标 `riscv32i`） |
-| `just run-app APP… [--target TARGET]` | 构建每个应用，并每个应用一个 node 在 remu 下运行；`TARGET` 见 [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md)（如 `riscv32im_zve32x_zvl128b`） |
+| `just run-app APP…` | 每个 CPU 构建一个应用并在 remu 下运行；per-CPU 键：`target`、`backend`、`difftest`、`sim-opt`（`TARGET` 见 [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md)，如 `riscv32im_zve32x_zvl128b`） |
 | `just clean-app` | 删除 `target/app` 与 `target/app_zve32x` |
 | `just clean-all` | `cargo clean` |
 
@@ -112,8 +112,10 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 ```bash
 just run -- --help
 just run-app hello_world
-just run-app mnist --target riscv32im_zve32x_zvl128b
+just run-app mnist target=riscv32im_zve32x_zvl128b
 just run-app hello_world timer --batch    # 两个 node，各一个 app
+just run-app mailbox_tx target=riscv32i mailbox_rx target=riscv32im --batch    # 每个 node 自己的 target
+just run-app microbench target=riscv32im backend=nzea difftest=remu --batch    # 每个 CPU 独立配置
 just run-app mailbox_tx mailbox_rx --batch    # 跨 node mailbox + RX 中断
 ```
 
@@ -130,29 +132,28 @@ just run-app mailbox_tx mailbox_rx --batch    # 跨 node mailbox + RX 中断
 
 | 参数 | 作用 |
 |------|------|
-| `--target TARGET` | 所有节点共享的应用目标/ISA（默认 `riscv32i`） |
-| `--app-args ARGS` | 通过 app-args 桥把参数传给嵌入式应用；例如 microbench 用 `--app-args ref` |
 | `--dev` | 宿主 `remu_cli` 用 **debug** 版（`cargo run` 不加 `--release`）；嵌入式 `remu_app_*` 仍为 `--release` |
-| `--difftest REF` | 打开差分测试并指定参考模型：`spike` 或 `remu` |
 | `--batch` | 非交互：加上 `--batch --startup continue all` |
-| `-- REMU_ARGS…` | 额外参数透传给 `remu_cli`（如 `--sim-opt`、`--startup`、不同的 `--platform`） |
+| `-- REMU_ARGS…` | 额外参数透传给 `remu_cli`（如 `--startup`、另一个 `--node`） |
+
+每个 `APP` 就是一个自包含的 CPU；后面的 `KEY=VALUE` 参数都属于它：`target`、`backend`、`difftest`、`app-args`、`sim-opt`，没有共享的运行期默认值。
 
 示例：在 **remu** 上以 `ref` 规模非交互跑 **microbench**：
 
 ```bash
-just run-app microbench --target riscv32im --app-args ref --batch
+just run-app microbench target=riscv32im app-args=ref --batch
 ```
 
 示例：以 **Spike** 为 difftest 参考跑 **mnist**：
 
 ```bash
-just run-app mnist --target riscv32im_zve32x_zvl128b --difftest spike
+just run-app mnist target=riscv32im_zve32x_zvl128b difftest=spike
 ```
 
-示例：两个 node，并给 `remu_cli` 透传额外参数：
+示例：两个 node，并打开 difftest：
 
 ```bash
-just run-app hello_world timer --target riscv32im --batch -- --difftest remu
+just run-app hello_world target=riscv32im difftest=remu timer target=riscv32im difftest=remu --batch
 ```
 
 另有 `look`、`step-sizes` 等用于汇编 / 体量分析，执行 **`just --list`** 查看。
