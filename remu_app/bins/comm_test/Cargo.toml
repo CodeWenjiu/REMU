@@ -1,5 +1,5 @@
 [package]
-name = "remu_app_mailbox_rx"
+name = "remu_app_comm_test"
 version = "0.1.0"
 edition = "2024"
 
@@ -10,4 +10,7 @@ remu_hal = { path = "../../hal/remu_hal" }
 workspace = true
 
 [package.metadata.remu]
-dev-addons = ["configs/devices/mailbox.conf"]
+dev-addons = [
+    "configs/devices/mailbox.conf",
+    "configs/devices/i2c.conf",
+]

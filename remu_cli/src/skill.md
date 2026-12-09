@@ -88,7 +88,10 @@ just run-app \
   --batch
 
 # Cross-node mailbox (RX is interrupt-driven):
-just run-app mailbox_tx mailbox_rx --batch
+just run-app comm_test app-args=mailbox:tx comm_test app-args=mailbox:rx --batch
+
+# Cross-node I2C (shared register target):
+just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch
 
 # Full difftest (RTL/nzea runs must use app-args=test instead of ref):
 just run-app microbench target=riscv32im difftest=remu app-args=ref --batch

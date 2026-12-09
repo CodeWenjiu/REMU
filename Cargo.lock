@@ -4052,6 +4052,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "remu_app_comm_test"
+version = "0.1.0"
+dependencies = [
+ "remu_hal",
+]
+
+[[package]]
 name = "remu_app_display"
 version = "0.1.0"
 dependencies = [
@@ -4060,20 +4067,6 @@ dependencies = [
 
 [[package]]
 name = "remu_app_hello_world"
-version = "0.1.0"
-dependencies = [
- "remu_hal",
-]
-
-[[package]]
-name = "remu_app_mailbox_rx"
-version = "0.1.0"
-dependencies = [
- "remu_hal",
-]
-
-[[package]]
-name = "remu_app_mailbox_tx"
 version = "0.1.0"
 dependencies = [
  "remu_hal",

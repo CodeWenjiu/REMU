@@ -75,7 +75,7 @@ Full matrix details and target-string handling live in [`remu_app/hal/remu_hal/R
 | `remu_state`, `remu_types`, `remu_isa` | Architectural state, buses/devices, ISA typing |
 | `remu_app/{hal,libs,bins}` | Embedded HAL (`riscv-rt`, `embedded-hal`, `embedded-io`, …) and runnable `no_std` apps: `hello_world`, `collection`, `display`/`shader`, `microbench`, `mnist`, `nes`, `slint` — **[remu_app/hal/remu_hal/README.md](remu_app/hal/remu_hal/README.md)** · [中文](remu_app/hal/remu_hal/README_zh.md) |
 
-The `remu_state` bus models memory regions and devices (UART 16550, SiFive test finisher, CLINT, plus interactive `display`/`mouse`/`keyboard` backed by a winit window, and a cross-node `mailbox` FIFO whose RX-ready line is a machine external interrupt). Device/memory configs can come from files via `--dev-base` / `--mem-base`.
+The `remu_state` bus models memory regions and devices (UART 16550, SiFive test finisher, CLINT, plus interactive `display`/`mouse`/`keyboard` backed by a winit window, a cross-node `mailbox` FIFO whose RX-ready line is a machine external interrupt, and a byte-level I2C bus with a built-in register target). Device/memory configs can come from files via `--dev-base` / `--mem-base`.
 
 ---
 
@@ -114,9 +114,10 @@ just run -- --help
 just run-app hello_world
 just run-app mnist target=riscv32im_zve32x_zvl128b
 just run-app hello_world timer --batch    # two nodes, one app each
-just run-app mailbox_tx target=riscv32i mailbox_rx target=riscv32im --batch    # per-node target
+just run-app comm_test app-args=mailbox:tx target=riscv32i comm_test app-args=mailbox:rx target=riscv32im --batch    # per-node target
 just run-app microbench target=riscv32im backend=nzea difftest=remu --batch    # per-CPU config
-just run-app mailbox_tx mailbox_rx --batch    # cross-node mailbox + RX interrupt
+just run-app comm_test app-args=mailbox:tx comm_test app-args=mailbox:rx --batch    # cross-node mailbox + RX interrupt
+just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # cross-node I2C
 ```
 
 **`run-app` platform selection:** the `--platform` recipe argument routes to different runners:
