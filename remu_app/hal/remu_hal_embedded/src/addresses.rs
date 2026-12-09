@@ -6,6 +6,9 @@ pub(crate) const UART16550_BASE: usize = 0x1000_0000;
 /// Mailbox base address (dev-addon `configs/devices/mailbox.conf`).
 pub(crate) const MAILBOX_BASE: usize = 0x1000_2000;
 
+/// I2C master base address (dev-addon `configs/devices/i2c.conf`).
+pub(crate) const I2C_BASE: usize = 0x1000_3000;
+
 /// Display device base address (default: display@0x8800_0000).
 pub(crate) const DISPLAY_BASE: usize = 0x8800_0000;
 

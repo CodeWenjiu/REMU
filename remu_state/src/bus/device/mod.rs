@@ -6,6 +6,7 @@ remu_macro::mod_prv!(
     mouse,
     keyboard,
     mailbox,
+    i2c,
     uart_simple,
     uart16550,
     sifive_test_finisher,
@@ -19,8 +20,8 @@ use crate::bus::memory::MemRegionSpec;
 use crate::bus::{BusError, parse_usize_allow_hex_underscore};
 
 pub(crate) use crate::bus::resources::{
-    AuxRequest, AuxWindow, DeviceContext, DisplayState, KeyboardState, MailboxHost, MouseState,
-    WindowHost, WorldHost,
+    AuxRequest, AuxWindow, DeviceContext, DisplayState, I2cHost, KeyboardState, MailboxHost,
+    MouseState, WindowHost, WorldHost,
 };
 
 pub(crate) trait DeviceAccess: Send + Sync {
@@ -123,6 +124,7 @@ pub enum DeviceKind {
     Scan,
     Motion,
     Mailbox,
+    I2c,
 }
 
 impl DeviceKind {
@@ -140,6 +142,7 @@ impl DeviceKind {
             Self::Scan => "scan",
             Self::Motion => "motion",
             Self::Mailbox => "mailbox",
+            Self::I2c => "i2c",
         }
     }
 
@@ -173,8 +176,9 @@ impl FromStr for DeviceKind {
             "scan" => Ok(Self::Scan),
             "motion" => Ok(Self::Motion),
             "mailbox" => Ok(Self::Mailbox),
+            "i2c" => Ok(Self::I2c),
             _ => Err(format!(
-                "unknown device kind {s:?}; expected uart_simple, uart16550, clint, sifive_test_finisher, display, mouse, keyboard, arm, scan, motion, mailbox"
+                "unknown device kind {s:?}; expected uart_simple, uart16550, clint, sifive_test_finisher, display, mouse, keyboard, arm, scan, motion, mailbox, i2c"
             )),
         }
     }
@@ -219,6 +223,7 @@ pub(crate) fn instantiate_device(kind: DeviceKind, ctx: &DeviceContext) -> Box<d
         DeviceKind::Scan => Box::new(scan::Scan::new()),
         DeviceKind::Motion => Box::new(motion::Motion::new()),
         DeviceKind::Mailbox => Box::new(mailbox::Mailbox::new()),
+        DeviceKind::I2c => Box::new(i2c::I2c::new()),
     };
     // Uniform dependency injection: every device gets the context; only those
     // that need it pull from it.

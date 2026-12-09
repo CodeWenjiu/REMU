@@ -3,7 +3,7 @@
 //! resource table. Device interfaces live next to this module; each table entry
 //! declares a resource's scope and factory, and the resource is created lazily.
 
-remu_macro::mod_prv!(lazy_host, input, window, world, mailbox);
+remu_macro::mod_prv!(lazy_host, input, window, world, mailbox, i2c);
 
 use std::sync::Arc;
 
@@ -13,6 +13,7 @@ use crate::console::ConsoleSlot;
 
 pub(crate) use lazy_host::LazyHost;
 pub(crate) use input::{KeyboardState, MouseState};
+pub use i2c::I2cHost;
 pub use mailbox::MailboxHost;
 pub(crate) use window::{AuxRequest, AuxWindow, DisplayState, WindowHost};
 pub(crate) use world::WorldHost;
@@ -94,6 +95,7 @@ resources! {
     }
     system {
         mailbox: MailboxHost = || Arc::new(MailboxHost::new());
+        i2c: I2cHost = || Arc::new(I2cHost::new());
     }
 }
 

@@ -13,7 +13,7 @@ pub use memory::{
     try_load_elf_images, write_app_args_to_entries,
 };
 pub use observer::{BusObserver, DifftestObserver, FastObserver, ObserverEvent};
-pub use resources::{MailboxHost, SystemResources};
+pub use resources::{I2cHost, MailboxHost, SystemResources};
 pub(crate) use parse::parse_usize_allow_hex_underscore;
 use remu_isa::AllUsize;
 use remu_isa::isa::IsaDef;
