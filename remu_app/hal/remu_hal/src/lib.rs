@@ -34,7 +34,7 @@ extern crate alloc;
 
 // ── Re-exports (all platforms) ──
 remu_macro::mod_prv!(print);
-remu_macro::mod_pub!(timer);
+remu_macro::mod_pub!(mailbox, timer);
 #[cfg(not(target_os = "rcore"))]
 pub use alloc::{boxed::Box, string::String, vec::Vec};
 pub use print::write_fmt;

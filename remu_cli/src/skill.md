@@ -64,6 +64,9 @@ just run-app hello_world --target riscv32im
 # Two nodes, one app each:
 just run-app hello_world timer --batch
 
+# Cross-node mailbox (RX is interrupt-driven):
+just run-app mailbox_tx mailbox_rx --batch
+
 # Quick test (debug build, host native):
 just run-app microbench --target riscv32im --platform host --app-args ref
 
@@ -80,7 +83,7 @@ just run-app microbench --target riscv32im --platform spike
 
 | Arg | Default | Description |
 |-----|---------|-------------|
-| `APP…` | required | One app per node: hello_world, collection, mnist, microbench |
+| `APP…` | required | One app per node: hello_world, collection, mnist, microbench, mailbox_tx/mailbox_rx |
 | `--target` | `riscv32i` | Shared ISA target: riscv32i, riscv32im, riscv32imac |
 | `--platform` | `remu` | Runtime: remu, qemu, spike, host, rcore (qemu/spike/host/rcore take exactly one app) |
 | `--dev` | false | Debug build of the host `remu_cli` |

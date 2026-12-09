@@ -75,7 +75,7 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 | `remu_state`, `remu_types`, `remu_isa` | 体系结构状态、总线/设备、ISA 类型 |
 | `remu_app/{hal,libs,bins}` | 嵌入式 HAL（`riscv-rt`、`embedded-hal`、`embedded-io` 等）与可运行的 `no_std` 应用：`hello_world`、`collection`、`display`/`shader`、`microbench`、`mnist`、`nes`、`slint` — [English](remu_app/hal/remu_hal/README.md) · **[remu_app/hal/remu_hal/README_zh.md](remu_app/hal/remu_hal/README_zh.md)** |
 
-`remu_state` 的总线模型包含内存区域与设备（UART 16550、SiFive test finisher、CLINT，以及基于 winit 窗口的交互式 `display` / `mouse` / `keyboard`）。设备与内存配置可通过 `--dev-base` / `--mem-base` 从文件加载。
+`remu_state` 的总线模型包含内存区域与设备（UART 16550、SiFive test finisher、CLINT，基于 winit 窗口的交互式 `display` / `mouse` / `keyboard`，以及跨 node 的 `mailbox` FIFO，其 RX-ready 线为机器外部中断）。设备与内存配置可通过 `--dev-base` / `--mem-base` 从文件加载。
 
 ---
 
@@ -114,6 +114,7 @@ just run -- --help
 just run-app hello_world
 just run-app mnist --target riscv32im_zve32x_zvl128b
 just run-app hello_world timer --batch    # 两个 node，各一个 app
+just run-app mailbox_tx mailbox_rx --batch    # 跨 node mailbox + RX 中断
 ```
 
 **`run-app` 平台选择：** `--platform` 配方参数会路由到不同的运行方式：

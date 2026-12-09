@@ -4066,6 +4066,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "remu_app_mailbox_rx"
+version = "0.1.0"
+dependencies = [
+ "remu_hal",
+]
+
+[[package]]
+name = "remu_app_mailbox_tx"
+version = "0.1.0"
+dependencies = [
+ "remu_hal",
+]
+
+[[package]]
 name = "remu_app_microbench"
 version = "0.1.0"
 dependencies = [

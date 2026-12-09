@@ -1,0 +1,13 @@
+[package]
+name = "remu_app_mailbox_rx"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+remu_hal = { path = "../../hal/remu_hal" }
+
+[lints]
+workspace = true
+
+[package.metadata.remu]
+dev-addons = ["configs/devices/mailbox.conf"]

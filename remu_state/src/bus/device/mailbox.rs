@@ -2,7 +2,8 @@
 //! node. All nodes share the same [`MailboxHost`], so a word written to TX on
 //! one node is read from RX on another.
 //!
-//! Polled: STATUS reports whether a word is available; there is no IRQ yet.
+//! RX-ready raises `MEIP` while the FIFO is non-empty, so the line is level
+//! sensitive: a handler must drain RX before returning.
 
 use std::backtrace::Backtrace;
 use std::sync::Arc;
@@ -46,6 +47,14 @@ impl crate::bus::device::DeviceAccess for Mailbox {
         self.host = Some(Arc::clone(ctx.mailbox()));
     }
 
+    fn irq_pending(&self) -> u32 {
+        if self.host().is_empty() {
+            0
+        } else {
+            remu_isa::isa::reg::irq::MEIP
+        }
+    }
+
     fn read_32(&mut self, offset: usize) -> Result<u32, BusError> {
         match offset {
             REG_STATUS => {
@@ -85,6 +94,19 @@ mod tests {
 
     fn device(host: Arc<MailboxHost>) -> Mailbox {
         Mailbox { host: Some(host) }
+    }
+
+    #[test]
+    fn rx_ready_raises_meip_until_drained() {
+        let host = Arc::new(MailboxHost::new());
+        let mut receiver = device(Arc::clone(&host));
+
+        assert_eq!(receiver.irq_pending(), 0);
+        host.push(0x1234);
+        assert_eq!(receiver.irq_pending(), remu_isa::isa::reg::irq::MEIP);
+
+        assert_eq!(receiver.read_32(REG_RX).unwrap(), 0x1234);
+        assert_eq!(receiver.irq_pending(), 0);
     }
 
     #[test]

@@ -17,7 +17,7 @@ extern crate panic_halt;
 remu_macro::mod_prv!(
     addresses, app_args, arm, bench, cpu, display, heap, scan, motion, time, trap, uart, exit
 );
-remu_macro::mod_pub!(timer);
+remu_macro::mod_pub!(mailbox, timer);
 
 pub use alloc::{boxed::Box, string::String, vec::Vec};
 pub use app_args::app_args;

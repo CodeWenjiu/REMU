@@ -150,6 +150,8 @@ impl DeviceKind {
         match self {
             // Core-local software and timer interrupts.
             Self::Clint => remu_isa::isa::reg::irq::MSIP | remu_isa::isa::reg::irq::MTIP,
+            // RX-ready is delivered as a machine external interrupt.
+            Self::Mailbox => remu_isa::isa::reg::irq::MEIP,
             _ => 0,
         }
     }
