@@ -27,8 +27,8 @@ pub(crate) fn dev_mode_from_env() -> bool {
 }
 
 /// Host `remu_cli` only: `""` or `" --release"` for `cargo run -p remu_cli …`.
-pub(crate) fn remu_cli_cargo_release_suffix() -> &'static str {
-    if dev_mode_from_env() {
+pub(crate) fn remu_cli_cargo_release_suffix(dev: bool) -> &'static str {
+    if dev {
         ""
     } else {
         " --release"

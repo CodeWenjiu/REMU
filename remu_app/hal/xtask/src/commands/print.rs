@@ -1,12 +1,15 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::cli::{AppEnvArgs, BuildAppArgs, CheckAppArgs, PrintCmd, RunAppArgs, RunRemuArgs};
+use crate::cli::{
+    AppEnvArgs, AppSpec, BuildAppArgs, CheckAppArgs, PrintCmd, RunAppArgs, RunAppInvocation,
+    RunRemuArgs, DEFAULT_TARGET,
+};
 use crate::disasm::infer_isa_from_elf_path;
 use crate::paths::Paths;
 use crate::platform::{Platform, PlatformConfig};
 use crate::target::{
-    artifact_dir_name, cargo_target_dir_subdir, merge_cargo_target_rustflags,
+    artifact_dir_name, cargo_target_dir_subdir, dev_mode_from_env, merge_cargo_target_rustflags,
     remu_cli_cargo_release_suffix, resolve_for_hal_dir, resolve_for_workspace_root, REMU_ISA_ENV,
     ZVE32_TARGET_RUSTFLAGS,
 };
@@ -88,18 +91,25 @@ fn print_build_rcore(app: &str) -> ExitCode {
 }
 
 /// `just run-app APP riscv64im --platform rcore`: build firmware + kernel +
-/// user app, then run remu_cli with `--firmware` + `--node` + `--app` (the
-/// rcore boot flow).
+/// user app, then run remu_cli with the kernel as the node ELF and the user
+/// app as its `app` key (the rcore boot flow).
 ///
 /// Bare run drops into the interactive REPL (no `--startup`), for debugging;
 /// append `-- --batch --startup continue` for a non-interactive run.
-fn print_run_rcore(args: &RunAppArgs) -> ExitCode {
-    let app = &args.apps[0];
+fn print_run_rcore(
+    inv: &RunAppInvocation,
+    cli_args: &[String],
+) -> Result<(), String> {
+    let (app, target) = single_app(&inv.apps, DEFAULT_TARGET, "rcore")?;
+    check_rcore_platform(&app, &target)?;
     let paths = Paths::from_env();
     let ws = paths.workspace_canonical();
     let manifest = ws.join("Cargo.toml");
     let manifest_s = shell_escape(manifest.to_str().expect("utf-8"));
 
+    if let Some(args) = &inv.apps[0].app_args {
+        println!("export REMU_APP_ARGS={}", shell_escape(args));
+    }
     print_rcore_builds(&manifest_s);
     let pkg = format!("remu_app_{app}");
     let user_target = ws
@@ -123,45 +133,35 @@ fn print_run_rcore(args: &RunAppArgs) -> ExitCode {
         .join(RCORE_TARGET)
         .join("release")
         .join("rcore_kernel");
-    let firmware_s = shell_escape(firmware.to_str().expect("utf-8"));
-    let kernel_s = shell_escape(kernel.to_str().expect("utf-8"));
-    let app_s = shell_escape(
-        target_dir
-            .join(format!("remu_app_{app}"))
+    let firmware_s = firmware.to_str().expect("utf-8");
+    let kernel_s = kernel.to_str().expect("utf-8");
+    let app_path = target_dir.join(format!("remu_app_{app}"));
+    let app_s = app_path.to_str().expect("utf-8");
+    let mut node = format!(
+        "elf={kernel_s},firmware={firmware_s},app={app_s},isa=riscv64im,platform=remu"
+    );
+    for path in crate::app_caps::app_dev_addons(&ws, &app)? {
+        let path = path
             .to_str()
-            .expect("utf-8"),
-    );
-
-    let rel = remu_cli_cargo_release_suffix();
-    let env = match env_exports(&ws, app) {
-        Ok(vars) => vars,
-        Err(e) => {
-            eprintln!("xtask: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    let env_prefix = if env.is_empty() {
-        String::new()
-    } else {
-        format!("export {}; ", env.join("; export "))
-    };
-    print!(
-        "{env_prefix}cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- --firmware {firmware_s} --node {kernel_s} --app {app_s} --isa riscv64im --platform remu"
-    );
-    // `just` forwards the user's `--` separator verbatim into `remu_cli_args`;
-    // it is meaningless to remu_cli (each arg is already shell-delimited), so
-    // drop it before forwarding.
-    let mut remu_cli_args = args.remu_cli_args.clone();
-    if let Err(e) = append_dev_addons(&ws, app, &mut remu_cli_args) {
-        eprintln!("xtask: {e}");
-        return ExitCode::from(1);
+            .ok_or_else(|| format!("dev-addon path is not UTF-8: {}", path.display()))?;
+        node.push_str(&format!(",dev-addon={path}"));
     }
-    for arg in remu_cli_args.iter().filter(|a| a.as_str() != "--") {
+    if let Some(reference) = inv.apps[0].difftest.as_deref() {
+        node.push_str(&format!(",difftest={reference}"));
+    }
+
+    let rel = remu_cli_cargo_release_suffix(inv.dev);
+    let env_prefix = env_export_prefix(&crate::app_caps::app_env(&ws, &app)?);
+    print!(
+        "{env_prefix}cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- --node {}",
+        shell_escape(&node)
+    );
+    for arg in cli_args.iter().filter(|a| a.as_str() != "--") {
         print!(" {}", shell_escape(arg));
     }
     println!();
 
-    ExitCode::SUCCESS
+    Ok(())
 }
 
 /// Validation-only subcommand (prints nothing on success): usable from scripts
@@ -200,30 +200,16 @@ fn print_app_env(args: AppEnvArgs) -> ExitCode {
 
 /// rcore runs the app in U mode under a `riscv64im` kernel+firmware; the
 /// user app itself must be a `remu_app_*` package and target riscv64im.
-fn check_rcore_platform(args: &RunAppArgs) -> Result<(), String> {
-    if args.target != RCORE_TARGET && args.target != "riscv64im" {
+fn check_rcore_platform(app: &str, target: &str) -> Result<(), String> {
+    if target != RCORE_TARGET && target != "riscv64im" {
         return Err(format!(
-            "xtask: rcore platform requires target `riscv64im` (got `{}`): \
-             the kernel/firmware are built for {RCORE_TARGET}",
-            args.target
+            "rcore platform requires target `riscv64im` (got `{target}`): \
+             the kernel/firmware are built for {RCORE_TARGET}"
         ));
     }
     let paths = Paths::from_env();
     let ws = paths.workspace_canonical();
-    crate::app_caps::validate_app_target(&ws, &args.apps[0], "riscv64im")
-}
-
-/// Append the app's `[package.metadata.remu] dev-addons` to the remu CLI
-/// arguments as absolute `--dev-addon` paths.
-fn append_dev_addons(ws: &Path, app: &str, args: &mut Vec<String>) -> Result<(), String> {
-    for path in crate::app_caps::app_dev_addons(ws, app)? {
-        let path = path
-            .to_str()
-            .ok_or_else(|| format!("dev-addon path is not UTF-8: {}", path.display()))?;
-        args.push("--dev-addon".to_string());
-        args.push(path.to_string());
-    }
-    Ok(())
+    crate::app_caps::validate_app_target(&ws, app, "riscv64im")
 }
 
 /// Export fragments for the app's `[package.metadata.remu] env`: a value the
@@ -237,23 +223,26 @@ fn env_exports(ws: &Path, app: &str) -> Result<Vec<String>, String> {
 }
 
 fn print_run_app(args: RunAppArgs) -> ExitCode {
-    // rcore platform: firmware + kernel injected, app runs in U mode.
-    if is_rcore_platform(&args.platform) {
-        if args.apps.len() != 1 {
-            eprintln!("xtask: --platform rcore supports exactly one app");
+    let inv = match args.parse() {
+        Ok(inv) => inv,
+        Err(e) => {
+            eprintln!("xtask: {e}");
             return ExitCode::from(1);
         }
-        if let Err(e) = check_rcore_platform(&args) {
-            eprintln!("{e}");
-            return ExitCode::from(1);
-        }
-        return print_run_rcore(&args);
-    }
-    if args.platform != Platform::Remu {
-        eprintln!("xtask: run-app supports --platform remu or rcore");
-        return ExitCode::from(1);
-    }
-    match print_run_remu_apps(&args) {
+    };
+
+    // The output is eval'd by the caller: stop at the first failed build.
+    println!("set -e");
+    let cli_args = inv.forwarded_cli_args();
+
+    let result = match inv.platform {
+        Platform::Remu => print_run_remu_apps(&inv, &cli_args),
+        Platform::Rcore => print_run_rcore(&inv, &cli_args),
+        Platform::Host => print_run_host(&inv),
+        Platform::Qemu => print_run_qemu(&inv),
+        Platform::Spike => print_run_spike(&inv),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("xtask: {e}");
@@ -262,77 +251,192 @@ fn print_run_app(args: RunAppArgs) -> ExitCode {
     }
 }
 
-/// Build every app, then print one `remu_cli` invocation with one `--node` per
-/// app. All nodes share the target/ISA and the union of app device/env config.
-fn print_run_remu_apps(args: &RunAppArgs) -> Result<(), String> {
+
+fn single_app(
+    apps: &[AppSpec],
+    default_target: &str,
+    platform: &str,
+) -> Result<(String, String), String> {
+    let [app] = apps else {
+        return Err(format!("--platform {platform} supports exactly one app"));
+    };
+    Ok((app.name.clone(), app.target(default_target)))
+}
+
+fn print_run_host(inv: &RunAppInvocation) -> Result<(), String> {
+    let (app, _target) = single_app(&inv.apps, DEFAULT_TARGET, "host")?;
+    let paths = Paths::from_env();
+    let ws = paths.workspace_canonical();
+    crate::app_caps::validate_app_target(&ws, &app, "host")?;
+
+    for var in env_exports(&ws, &app)? {
+        println!("export {var}");
+    }
+    let runtime_args = inv.apps[0]
+        .app_args
+        .as_ref()
+        .map(|args| format!(" -- {args}"))
+        .unwrap_or_default();
+    let manifest = ws.join("Cargo.toml");
+    let manifest_s = shell_escape(manifest.to_str().expect("utf-8"));
+    println!(
+        "cargo run --release --manifest-path {manifest_s} -p remu_app_{app}{runtime_args}"
+    );
+    Ok(())
+}
+
+fn print_run_qemu(inv: &RunAppInvocation) -> Result<(), String> {
+    let (app, target) = single_app(&inv.apps, DEFAULT_TARGET, "qemu")?;
     let paths = Paths::from_env();
     let ws = paths.workspace_canonical();
     let hal = paths.hal_canonical();
-    let resolved = resolve_for_workspace_root(&ws, &args.target)?;
+
+    let (command, elf) = build_app_command(
+        &ws,
+        &hal,
+        &app,
+        &target,
+        Platform::Qemu,
+        inv.apps[0].app_args.as_deref(),
+    )?;
+    println!("{command}");
+    print_objdump(&elf);
+    let elf = elf
+        .to_str()
+        .ok_or_else(|| "ELF path is not UTF-8".to_string())?;
+    println!(
+        "qemu-system-riscv32 -M virt -m 256M -nographic -bios none -kernel {}",
+        shell_escape(elf)
+    );
+    Ok(())
+}
+
+fn print_run_spike(inv: &RunAppInvocation) -> Result<(), String> {
+    let (app, target) = single_app(&inv.apps, DEFAULT_TARGET, "spike")?;
+    let paths = Paths::from_env();
+    let ws = paths.workspace_canonical();
+    let hal = paths.hal_canonical();
+
+    let (command, elf) = build_app_command(
+        &ws,
+        &hal,
+        &app,
+        &target,
+        Platform::Spike,
+        inv.apps[0].app_args.as_deref(),
+    )?;
+    println!("{command}");
+    print_objdump(&elf);
+    let elf = elf
+        .to_str()
+        .ok_or_else(|| "ELF path is not UTF-8".to_string())?;
+    println!(
+        "spike --real-time-clint --isa {} -m0x80000000:0x08000000 {}",
+        shell_escape(&spike_isa(&target)),
+        shell_escape(elf)
+    );
+    Ok(())
+}
+
+fn spike_isa(target: &str) -> String {
+    match target.strip_prefix("riscv") {
+        Some(rest) => format!("RV{rest}"),
+        None => target.to_string(),
+    }
+    .to_ascii_uppercase()
+}
+
+/// Build every app, then print one `remu_cli` invocation with one `--node` per
+/// app. Each node spec is self-contained; recipe flags are process-global.
+fn print_run_remu_apps(
+    inv: &RunAppInvocation,
+    cli_args: &[String],
+) -> Result<(), String> {
+    let paths = Paths::from_env();
+    let ws = paths.workspace_canonical();
+    let hal = paths.hal_canonical();
 
     // Validate every app before printing a single build command, so a bad app
     // name never leaves a half-executed build script behind.
-    for app in &args.apps {
+    let mut specs = Vec::with_capacity(inv.apps.len());
+    for spec in &inv.apps {
+        let app = spec.name.as_str();
+        let target = spec.target(DEFAULT_TARGET);
         if crate::app_caps::app_manifest(&ws, app).is_none() {
             let hint = if app
                 .strip_prefix("riscv")
                 .and_then(|rest| rest.as_bytes().first())
                 .is_some_and(|b| b.is_ascii_digit())
             {
-                format!("\n  did you mean `--target {app}`?")
+                format!("\n  targets are per-CPU keys, e.g. `hello_world,target={app}`")
             } else {
                 String::new()
             };
             return Err(format!("no such app `{app}`{hint}"));
         }
-        crate::app_caps::validate_app_target(&ws, app, &args.target)?;
+        crate::app_caps::validate_app_target(&ws, app, &target)?;
+        specs.push((spec, target));
     }
 
-    let mut elfs = Vec::new();
-    let mut dev_addons: Vec<PathBuf> = Vec::new();
+    let mut node_specs = Vec::with_capacity(specs.len());
     let mut runtime_env: Vec<(String, String)> = Vec::new();
 
-    for app in &args.apps {
-        let (command, elf) = build_app_command(&ws, &hal, app, &args.target, args.platform)?;
+    for (node, (spec, target)) in specs.iter().enumerate() {
+        let app = spec.name.as_str();
+        let (command, elf) =
+            build_app_command(&ws, &hal, app, target, inv.platform, spec.app_args.as_deref())?;
         println!("{command}");
         print_objdump(&elf);
-        for path in crate::app_caps::app_dev_addons(&ws, app)? {
-            if !dev_addons.contains(&path) {
-                dev_addons.push(path);
-            }
+
+        let elf_s = elf
+            .to_str()
+            .ok_or_else(|| "ELF path is not UTF-8".to_string())?;
+        let file_name = elf
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("ELF path is not UTF-8: {}", elf.display()))?;
+        let node_elf = elf.with_file_name(format!("{file_name}.node{node}"));
+        let node_elf_s = node_elf
+            .to_str()
+            .ok_or_else(|| "ELF path is not UTF-8".to_string())?;
+        println!("cp -f {elf_s} {}", shell_escape(node_elf_s));
+
+        let resolved = resolve_for_workspace_root(&ws, target)?;
+        let isa = match resolved.remu_isa {
+            Some(isa) => isa,
+            None => infer_isa_from_elf_path(elf_s),
+        };
+        let mut node_spec = format!("elf={node_elf_s},isa={isa}");
+        if let Some(backend) = spec.backend.as_deref() {
+            node_spec.push_str(&format!(",platform={backend}"));
         }
+        for opt in &spec.sim_opts {
+            node_spec.push_str(&format!(",sim-opt={opt}"));
+        }
+        for path in crate::app_caps::app_dev_addons(&ws, app)? {
+            let path = path
+                .to_str()
+                .ok_or_else(|| format!("dev-addon path is not UTF-8: {}", path.display()))?;
+            node_spec.push_str(&format!(",dev-addon={path}"));
+        }
+        if let Some(reference) = spec.difftest.as_deref() {
+            node_spec.push_str(&format!(",difftest={reference}"));
+        }
+        node_specs.push(node_spec);
+
         for (name, value) in crate::app_caps::app_env(&ws, app)? {
             if !runtime_env.iter().any(|(n, _)| *n == name) {
                 runtime_env.push((name, value));
             }
         }
-        elfs.push(elf);
     }
 
-    let isa = match resolved.remu_isa {
-        Some(isa) => isa,
-        None => infer_isa_from_elf_path(
-            elfs[0]
-                .to_str()
-                .ok_or_else(|| "ELF path is not UTF-8".to_string())?,
-        ),
-    };
-
-    let mut extra: Vec<String> = Vec::new();
-    for path in &dev_addons {
-        let path = path
-            .to_str()
-            .ok_or_else(|| format!("dev-addon path is not UTF-8: {}", path.display()))?;
-        extra.push("--dev-addon".to_string());
-        extra.push(path.to_string());
-    }
-    extra.extend(args.remu_cli_args.iter().cloned());
-    let extra_s = if extra.is_empty() {
+    let extra_s = if cli_args.is_empty() {
         String::new()
     } else {
         format!(
             " {}",
-            extra
+            cli_args
                 .iter()
                 .map(|s| shell_escape(s))
                 .collect::<Vec<_>>()
@@ -340,27 +444,18 @@ fn print_run_remu_apps(args: &RunAppArgs) -> Result<(), String> {
         )
     };
 
-    let nodes = elfs
+    let nodes = node_specs
         .iter()
-        .map(|elf| {
-            Ok(format!(
-                "--node {}",
-                shell_escape(
-                    elf.to_str()
-                        .ok_or_else(|| "ELF path is not UTF-8".to_string())?
-                )
-            ))
-        })
-        .collect::<Result<Vec<_>, String>>()?
+        .map(|spec| format!("--node {}", shell_escape(spec)))
+        .collect::<Vec<_>>()
         .join(" ");
 
     let manifest = ws.join("Cargo.toml");
     let manifest_s = shell_escape(manifest.to_str().expect("utf-8"));
-    let rel = remu_cli_cargo_release_suffix();
+    let rel = remu_cli_cargo_release_suffix(inv.dev);
     let env_prefix = env_export_prefix(&runtime_env);
-    let isa_s = shell_escape(&isa);
     println!(
-        "{env_prefix}cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- {nodes} --isa {isa_s}{extra_s}"
+        "{env_prefix}cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- {nodes}{extra_s}"
     );
     Ok(())
 }
@@ -383,15 +478,13 @@ fn print_objdump(elf: &Path) {
 }
 
 fn print_build_app(args: BuildAppArgs) -> ExitCode {
+    // The output is eval'd by the caller: stop at the first failed build.
+    println!("set -e");
+
     // rcore platform: firmware + kernel + user app (U mode) all built.
     if is_rcore_platform(&args.platform) {
-        if let Err(e) = check_rcore_platform(&RunAppArgs {
-            apps: vec![args.app.clone()],
-            target: args.target.clone(),
-            platform: args.platform,
-            remu_cli_args: vec![],
-        }) {
-            eprintln!("{e}");
+        if let Err(e) = check_rcore_platform(&args.app, &args.target) {
+            eprintln!("xtask: {e}");
             return ExitCode::from(1);
         }
         return print_build_rcore(&args.app);
@@ -399,7 +492,7 @@ fn print_build_app(args: BuildAppArgs) -> ExitCode {
     let paths = Paths::from_env();
     let hal = paths.hal_canonical();
     let ws = paths.workspace_canonical();
-    match build_app_command(&ws, &hal, &args.app, &args.target, args.platform) {
+    match build_app_command(&ws, &hal, &args.app, &args.target, args.platform, None) {
         Ok((command, elf)) => {
             println!("{command}");
             print_objdump(&elf);
@@ -419,6 +512,7 @@ fn build_app_command(
     app: &str,
     target: &str,
     platform: Platform,
+    app_args: Option<&str>,
 ) -> Result<(String, PathBuf), String> {
     let resolved = resolve_for_hal_dir(target)?;
     crate::app_caps::validate_app_target(ws, app, target)?;
@@ -432,6 +526,9 @@ fn build_app_command(
         "CARGO_TARGET_DIR={}",
         shell_escape(target_dir.to_str().expect("utf-8 path"))
     )];
+    if let Some(args) = app_args {
+        env_parts.push(format!("REMU_APP_ARGS={}", shell_escape(args)));
+    }
 
     let rustflags_parts: Vec<String> = platform.rustflags();
     let platform_env_key = if rustflags_parts.is_empty() {
@@ -505,15 +602,16 @@ fn print_run_remu(args: RunRemuArgs) -> ExitCode {
 
     let isa: String = std::env::var(REMU_ISA_ENV)
         .unwrap_or_else(|_| infer_isa_from_elf_path(elf_abs.to_str().expect("utf-8")));
-    let isa_s = shell_escape(&isa);
 
     let paths = Paths::from_env();
     let manifest = paths.workspace_root.join("Cargo.toml");
     let manifest_s = shell_escape(manifest.to_str().expect("utf-8"));
+    let node = format!("elf={},isa={isa}", elf_abs.display());
 
-    let rel = remu_cli_cargo_release_suffix();
+    let rel = remu_cli_cargo_release_suffix(dev_mode_from_env());
     print!(
-        "cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- --node {elf_s} --isa {isa_s}"
+        "cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- --node {}",
+        shell_escape(&node)
     );
 
     for arg in args.remu_cli_args {

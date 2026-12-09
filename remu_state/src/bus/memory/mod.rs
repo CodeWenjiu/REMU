@@ -45,7 +45,7 @@ impl Memory {
         try_load_elf_images(self.entries_mut(), images, tracer)
     }
 
-    /// Write `--app-args` payload at the convention address (top of first RAM
+    /// Write `app-args` payload at the convention address (top of first RAM
     /// region - 4 KiB). No-op when `app_args` is `None`.
     pub fn write_app_args(&mut self, app_args: &Option<String>) {
         write_app_args_to_entries(self.entries_mut(), app_args);
@@ -394,7 +394,7 @@ impl Memory {
     }
 }
 
-/// Write the `--app-args` payload at the convention address (top of first RAM
+/// Write the `app-args` payload at the convention address (top of first RAM
 /// region - 4 KiB: `0x87FF_F000`). Shared by the DUT bus and reference
 /// simulators so both sides observe the same arguments. No-op when `None`.
 pub fn write_app_args_to_entries(memory: &mut [MemoryEntry], app_args: &Option<String>) {
