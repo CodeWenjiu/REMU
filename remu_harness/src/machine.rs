@@ -13,7 +13,7 @@ use crate::error::HarnessError;
 use crate::func;
 use crate::run_state::{HaltReason, RunOutcome, RunState};
 use crate::stat_json;
-use crate::{PlatformConfig, SimulatorCore, SimulatorDut, SimulatorRef};
+use crate::{CpuOption, PlatformConfig, SimulatorCore, SimulatorDut, SimulatorRef};
 
 /// One simulated machine: its DUT/ref pair plus the command state that drives
 /// it (trace flags, breakpoints, run state).
@@ -27,9 +27,9 @@ pub(crate) struct Machine<C: PlatformConfig> {
 }
 
 impl<C: PlatformConfig> Machine<C> {
-    pub(crate) fn new(opt: crate::HarnessOption, tracer: TracerDyn, interrupt: Arc<AtomicBool>) -> Self {
-        let mut dut_model = C::create_dut(&opt.sim, tracer.clone(), Arc::clone(&interrupt));
-        let mut ref_model = C::create_ref(&opt.sim, tracer.clone(), Arc::clone(&interrupt));
+    pub(crate) fn new(opt: CpuOption, tracer: TracerDyn, interrupt: Arc<AtomicBool>) -> Self {
+        let mut dut_model = C::create_dut(&opt, tracer.clone(), Arc::clone(&interrupt));
+        let mut ref_model = C::create_ref(&opt, tracer.clone(), Arc::clone(&interrupt));
         <C::Dut as SimulatorCore<C::Policy>>::init(&mut dut_model);
         <C::Ref as SimulatorCore<C::Policy>>::init(&mut ref_model);
         Self {

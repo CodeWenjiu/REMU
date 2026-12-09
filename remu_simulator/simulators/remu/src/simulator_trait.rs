@@ -5,7 +5,7 @@ use remu_state::{State, StateCmd, StateError};
 use remu_types::{DifftestGroup, DifftestMismatchItem, DifftestRegGroup, TracerDyn};
 
 use remu_simulator::{
-    BreakpointErrorKind, SimulatorCore, SimulatorDut, SimulatorInnerError, SimulatorOption,
+    BreakpointErrorKind, CpuOption, SimulatorCore, SimulatorDut, SimulatorInnerError,
     SimulatorPolicy, SimulatorRef, from_state_error,
 };
 
@@ -181,7 +181,7 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorRemu<P, IS_DUT> {
 
 impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorCore<P> for SimulatorRemu<P, IS_DUT> {
     fn new(
-        opt: SimulatorOption,
+        opt: CpuOption,
         tracer: TracerDyn,
         _interrupt: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
@@ -528,7 +528,7 @@ mod tests {
         use remu_simulator::SimulatorCore;
 
         let tracer: remu_types::TracerDyn = Rc::new(RefCell::new(NoTracer));
-        let opt = remu_simulator::SimulatorOption {
+        let opt = remu_simulator::CpuOption {
             state: remu_state::StateOption {
                 bus: remu_state::bus::BusOption {
                     mem_base: None,
@@ -547,7 +547,7 @@ mod tests {
                     init_pc: 0x8000_0000,
                 },
             },
-            sim_opt: Vec::new(),
+            ..Default::default()
         };
         let mut sim =
             super::SimulatorRemu::<P, true>::new(opt, tracer, Arc::new(AtomicBool::new(false)));

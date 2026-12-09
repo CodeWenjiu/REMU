@@ -1,6 +1,7 @@
 use clap::builder::styling;
-use remu_harness::HarnessOption;
+use remu_harness::{BackendArgKv, CpuOption, SimulatorOption};
 use remu_isa::isa::IsaSpec;
+use remu_state::bus::{DeviceConfig, MemRegionSpec};
 use remu_types::{DifftestRef, Platform};
 use std::path::PathBuf;
 
@@ -16,30 +17,16 @@ use std::path::PathBuf;
     .placeholder(styling::AnsiColor::Cyan.on_default())
 )]
 pub struct DebuggerOption {
-    /// Harness Option
-    #[command(flatten)]
-    pub sim: HarnessOption,
-
-    /// ISA Option
-    #[arg(long, default_value = "riscv32i")]
-    pub isa: IsaSpec,
-
-    /// Platform (DUT simulator): remu, spike, nzea
-    #[arg(long, default_value = "remu")]
-    pub platform: Platform,
-
-    /// Difftest Option
-    #[arg(long, value_name = "REF")]
-    pub difftest: Option<DifftestRef>,
-
-    /// One processor per occurrence. `--node ELF` loads an image; a bare
-    /// `--node` starts it without one. Memory/device options are shared.
+    /// One processor per occurrence: comma-separated `KEY=VALUE` overrides
+    /// (e.g. `--node elf=app.elf,isa=riscv32im`). A bare `--node` starts a CPU
+    /// with no image.
     #[arg(
         long = "node",
-        value_name = "ELF",
+        value_name = "KEY=VALUE",
         num_args = 0..=1,
         default_missing_value = "",
-        value_parser = parse_node_spec
+        value_parser = parse_node_spec,
+        required = true
     )]
     pub node: Vec<NodeSpec>,
 
@@ -54,39 +41,165 @@ pub struct DebuggerOption {
     pub startup: Vec<String>,
 }
 
-/// One simulated processor: its image, if any.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One simulated processor. Every field is optional: unset entries start from
+/// [`CpuOption::default`], and only this CPU is changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NodeSpec {
     pub elf: Option<PathBuf>,
+    pub isa: Option<IsaSpec>,
+    pub platform: Option<Platform>,
+    /// `Some(None)` clears the default reference; `None` keeps it.
+    pub difftest: Option<Option<DifftestRef>>,
+    pub init_pc: Option<u32>,
+    pub firmware: Option<PathBuf>,
+    pub app: Option<PathBuf>,
+    pub app_args: Option<String>,
+    pub mem_base: Option<PathBuf>,
+    pub dev_base: Option<PathBuf>,
+    pub mem_addon: Vec<PathBuf>,
+    pub dev_addon: Vec<PathBuf>,
+    pub mem: Vec<MemRegionSpec>,
+    pub devices: Vec<DeviceConfig>,
+    pub sim_opt: Vec<BackendArgKv>,
+}
+
+impl NodeSpec {
+    fn apply(&self, cpu: &mut CpuOption) {
+        if let Some(isa) = self.isa {
+            cpu.isa = isa;
+        }
+        if let Some(platform) = self.platform {
+            cpu.platform = platform;
+        }
+        if let Some(difftest) = self.difftest {
+            cpu.difftest = difftest;
+        }
+        if let Some(init_pc) = self.init_pc {
+            cpu.state.reg.init_pc = init_pc;
+        }
+        if !self.sim_opt.is_empty() {
+            cpu.sim_opt.extend(self.sim_opt.iter().cloned());
+        }
+
+        let bus = &mut cpu.state.bus;
+        bus.elf = self.elf.clone();
+        if let Some(path) = &self.firmware {
+            bus.firmware = Some(path.clone());
+        }
+        if let Some(path) = &self.app {
+            bus.app = Some(path.clone());
+        }
+        if let Some(args) = &self.app_args {
+            bus.app_args = Some(args.clone());
+        }
+        if let Some(path) = &self.mem_base {
+            bus.mem_base = Some(path.clone());
+        }
+        if let Some(path) = &self.dev_base {
+            bus.dev_base = Some(path.clone());
+        }
+        if !self.mem_addon.is_empty() {
+            bus.mem_addon.extend(self.mem_addon.iter().cloned());
+        }
+        if !self.dev_addon.is_empty() {
+            bus.dev_addon.extend(self.dev_addon.iter().cloned());
+        }
+        if !self.mem.is_empty() {
+            bus.mem.extend(self.mem.iter().cloned());
+        }
+        if !self.devices.is_empty() {
+            bus.devices.extend(self.devices.iter().cloned());
+        }
+    }
 }
 
 fn parse_node_spec(s: &str) -> Result<NodeSpec, String> {
-    if s.is_empty() {
-        return Ok(NodeSpec { elf: None });
+    if s.trim().is_empty() {
+        return Ok(NodeSpec::default());
     }
+
+    let mut spec = NodeSpec::default();
+    let mut elf_seen = false;
+    for part in s.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (key, value) = part.split_once('=').ok_or_else(|| {
+            format!("invalid --node entry {part:?}: expected KEY=VALUE")
+        })?;
+
+        match key {
+            "elf" => {
+                if elf_seen {
+                    return Err("--node: elf specified twice".to_string());
+                }
+                spec.elf = if value.is_empty() {
+                    None
+                } else {
+                    Some(existing_file(value)?)
+                };
+                elf_seen = true;
+            }
+            "isa" => spec.isa = Some(value.parse()?),
+            "platform" => spec.platform = Some(value.parse()?),
+            "difftest" => spec.difftest = Some(parse_difftest(value)?),
+            "init-pc" => {
+                spec.init_pc =
+                    Some(remu_fmt::parse_prefixed_uint::<u32>(value).map_err(|e| e.to_string())?)
+            }
+            "firmware" => spec.firmware = Some(existing_file(value)?),
+            "app" => spec.app = Some(existing_file(value)?),
+            "app-args" => spec.app_args = Some(value.to_string()),
+            "mem-base" => spec.mem_base = Some(PathBuf::from(value)),
+            "dev-base" => spec.dev_base = Some(PathBuf::from(value)),
+            "mem-addon" => spec.mem_addon.push(PathBuf::from(value)),
+            "dev-addon" => spec.dev_addon.push(PathBuf::from(value)),
+            "mem" => spec.mem.push(value.parse()?),
+            "dev" => spec.devices.push(value.parse()?),
+            "sim-opt" => spec.sim_opt.push(value.parse()?),
+            other => {
+                return Err(format!(
+                    "unknown --node key {other:?}; expected elf, isa, platform, difftest, init-pc, \
+                     firmware, app, app-args, mem-base, dev-base, mem-addon, dev-addon, mem, dev, \
+                     sim-opt"
+                ));
+            }
+        }
+    }
+    Ok(spec)
+}
+
+fn parse_difftest(s: &str) -> Result<Option<DifftestRef>, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "none" | "off" => Ok(None),
+        _ => Ok(Some(s.parse()?)),
+    }
+}
+
+fn existing_file(s: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(s);
     if path.is_file() {
-        Ok(NodeSpec { elf: Some(path) })
+        Ok(path)
     } else {
-        Err(format!("File Does Not Exist or It is Not a File: '{s}'"))
+        Err(format!("File Does Not Exist or It Is Not a File: '{s}'"))
     }
 }
 
 impl DebuggerOption {
-    /// One harness option per `--node`; without `--node`, one processor with
-    /// no image (the pre-multi-node default).
-    pub(crate) fn harness_options(&self) -> Vec<HarnessOption> {
-        if self.node.is_empty() {
-            return vec![self.sim.clone()];
-        }
-        self.node
+    /// One per `--node`, each starting from [`CpuOption::default`] and
+    /// applying that node's overrides.
+    pub fn simulator_option(&self) -> SimulatorOption {
+        let cpus = self
+            .node
             .iter()
             .map(|node| {
-                let mut opt = self.sim.clone();
-                opt.sim.state.bus.elf = node.elf.clone();
-                opt
+                let mut cpu = CpuOption::default();
+                node.apply(&mut cpu);
+                cpu
             })
-            .collect()
+            .collect();
+        SimulatorOption { cpus }
     }
 }
 
@@ -98,24 +211,34 @@ mod tests {
 
     const A: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
     const B: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs");
+    const CONF: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../configs/devices/mailbox.conf"
+    );
+
+    fn elf(path: &str) -> String {
+        format!("elf={path}")
+    }
 
     #[test]
     fn node_options_expand_one_per_spec() {
+        let (a, b) = (elf(A), elf(B));
         let opt = DebuggerOption::try_parse_from([
-            "remu_debugger", "--node", A, "--node", B,
+            "remu_debugger", "--node", &a, "--node", &b,
         ])
         .unwrap();
 
-        let options = opt.harness_options();
-        assert_eq!(options.len(), 2);
-        assert_eq!(options[0].sim.state.bus.elf, Some(PathBuf::from(A)));
-        assert_eq!(options[1].sim.state.bus.elf, Some(PathBuf::from(B)));
+        let cpus = opt.simulator_option().cpus;
+        assert_eq!(cpus.len(), 2);
+        assert_eq!(cpus[0].state.bus.elf, Some(PathBuf::from(A)));
+        assert_eq!(cpus[1].state.bus.elf, Some(PathBuf::from(B)));
     }
 
     #[test]
     fn bare_node_adds_a_processor_without_an_image() {
+        let (a, b) = (elf(A), elf(B));
         let opt = DebuggerOption::try_parse_from([
-            "remu_debugger", "--node", A, "--node", "--node", B,
+            "remu_debugger", "--node", &a, "--node", "--node", &b,
         ])
         .unwrap();
 
@@ -123,26 +246,70 @@ mod tests {
             opt.node,
             vec![
                 NodeSpec {
-                    elf: Some(PathBuf::from(A))
+                    elf: Some(PathBuf::from(A)),
+                    ..Default::default()
                 },
-                NodeSpec { elf: None },
+                NodeSpec::default(),
                 NodeSpec {
-                    elf: Some(PathBuf::from(B))
+                    elf: Some(PathBuf::from(B)),
+                    ..Default::default()
                 },
             ]
         );
-        let options = opt.harness_options();
-        assert_eq!(options.len(), 3);
-        assert_eq!(options[1].sim.state.bus.elf, None);
+        let cpus = opt.simulator_option().cpus;
+        assert_eq!(cpus.len(), 3);
+        assert_eq!(cpus[1].state.bus.elf, None);
     }
 
     #[test]
-    fn no_node_flag_creates_one_empty_processor() {
-        let opt = DebuggerOption::try_parse_from(["remu_debugger"]).unwrap();
+    fn no_node_flag_is_an_error() {
+        assert!(DebuggerOption::try_parse_from(["remu_debugger"]).is_err());
+    }
 
-        let options = opt.harness_options();
-        assert_eq!(options.len(), 1);
-        assert_eq!(options[0].sim.state.bus.elf, None);
+    #[test]
+    fn node_spec_rejects_a_bare_elf_path() {
+        assert!(DebuggerOption::try_parse_from(["remu_debugger", "--node", A]).is_err());
+    }
+
+    #[test]
+    fn node_spec_overrides_cpu_and_bus_per_node() {
+        let spec = format!("elf={B},isa=riscv32im,platform=nzea,difftest=spike,init-pc=0x8000_1000");
+        let opt = DebuggerOption::try_parse_from(["remu_debugger", "--node", &spec]).unwrap();
+
+        let cpu = &opt.simulator_option().cpus[0];
+        assert_eq!(cpu.isa, "riscv32im".parse().unwrap());
+        assert_eq!(cpu.platform, Platform::Nzea);
+        assert_eq!(cpu.difftest, Some(DifftestRef::Spike));
+        assert_eq!(cpu.state.reg.init_pc, 0x8000_1000);
+        assert_eq!(cpu.state.bus.elf, Some(PathBuf::from(B)));
+    }
+
+    #[test]
+    fn node_spec_collects_repeated_bus_entries() {
+        let spec = format!(
+            "elf={A},dev-addon={CONF},dev=uart_simple@0x1000_3000,dev=mailbox@0x1000_2000,\
+             mem=ram@0x8000_0000:0x8000_1000,sim-opt=watchdog=5"
+        );
+        let opt = DebuggerOption::try_parse_from(["remu_debugger", "--node", &spec]).unwrap();
+
+        let cpu = &opt.simulator_option().cpus[0];
+        let bus = &cpu.state.bus;
+        assert_eq!(bus.dev_addon, vec![PathBuf::from(CONF)]);
+        assert_eq!(
+            bus.devices,
+            vec![
+                DeviceConfig {
+                    kind: remu_state::bus::DeviceKind::UartSimple,
+                    start: 0x1000_3000,
+                },
+                DeviceConfig {
+                    kind: remu_state::bus::DeviceKind::Mailbox,
+                    start: 0x1000_2000,
+                },
+            ]
+        );
+        assert_eq!(bus.mem.len(), 1);
+        assert_eq!(cpu.sim_opt.len(), 1);
     }
 
     #[test]

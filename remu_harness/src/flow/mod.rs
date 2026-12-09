@@ -1,4 +1,3 @@
-remu_macro::mod_prv!(option, generic);
+remu_macro::mod_prv!(generic);
 
 pub use generic::HarnessPolicy;
-pub use option::HarnessOption;

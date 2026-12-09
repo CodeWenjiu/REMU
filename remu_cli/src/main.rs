@@ -13,8 +13,9 @@ use std::sync::Arc;
 use crate::boot::boot;
 use remu_debugger::{
     DebuggerError, DebuggerOption, DebuggerRunner, ErrorStyle, ExitCode, HaltReason, Interrupt,
-    PlatformConfig, RunOutcome, StartupDecision,
+    RunOutcome, StartupDecision,
 };
+use remu_harness::{CpuOption, NodeSpawner};
 use remu_types::{Platform, TracerDyn};
 use std::error::Error;
 use std::{cell::RefCell, rc::Rc};
@@ -100,16 +101,17 @@ fn hello() {
 struct APPRunner;
 
 impl DebuggerRunner for APPRunner {
-    fn run_with_config<C: PlatformConfig>(
+    fn run(
         self,
         option: DebuggerOption,
         interrupt: Arc<Interrupt>,
+        spawner: Arc<NodeSpawner>,
     ) -> anyhow::Result<()> {
-        let isa = option.isa;
-        let make_tracer = move || -> TracerDyn { Rc::new(RefCell::new(CLITracer::new(isa))) };
+        let make_tracer =
+            |cpu: &CpuOption| -> TracerDyn { Rc::new(RefCell::new(CLITracer::new(cpu.isa))) };
 
         let mut debugger =
-            remu_debugger::Debugger::<C>::new(option.clone(), make_tracer, interrupt);
+            remu_debugger::Debugger::new(option.clone(), make_tracer, interrupt, spawner);
 
         // Run startup commands; the decision is made inside run_startup based on --batch.
         match debugger.run_startup(&option) {
@@ -130,14 +132,14 @@ impl DebuggerRunner for APPRunner {
             StartupDecision::EnterRepl => {}
         }
 
-        let mut line_editor = get_editor(option.platform);
+        let mut line_editor = get_editor(debugger.focus_platform());
 
         if option.startup.is_empty() {
             hello();
         }
 
         loop {
-            let prompt = get_prompt(option.platform, debugger.focus());
+            let prompt = get_prompt(debugger.focus_platform(), debugger.focus());
             let sig = line_editor.read_line(&prompt);
             match sig {
                 Ok(Signal::Success(buffer)) => {
@@ -211,11 +213,6 @@ fn main() -> Result<()> {
     }
 
     let option = cli.debugger;
-    if option.node.len() > 1 && option.platform == Platform::Nzea {
-        anyhow::bail!(
-            "multiple --node processors are not supported on nzea yet: its DPI context is process-global"
-        );
-    }
 
     let interrupt = Interrupt::new();
     let interrupt_clone = Arc::clone(&interrupt);

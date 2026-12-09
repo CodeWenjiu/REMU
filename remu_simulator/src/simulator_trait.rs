@@ -6,14 +6,14 @@ use remu_state::reg::riscv::RiscvReg;
 use remu_state::{State, StateCmd, StatePolicy};
 use remu_types::{DifftestMismatchItem, TraceKind, TracerDyn};
 
+use crate::CpuOption;
 use crate::SimulatorInnerError;
-use crate::SimulatorOption;
 use crate::SimulatorPolicy;
 use crate::StatCmd;
 use crate::StatGroup;
 
 pub trait SimulatorCore<P: StatePolicy> {
-    fn new(opt: SimulatorOption, tracer: TracerDyn, interrupt: Arc<AtomicBool>) -> Self;
+    fn new(opt: CpuOption, tracer: TracerDyn, interrupt: Arc<AtomicBool>) -> Self;
 
     #[inline(always)]
     fn init(&mut self) {}
@@ -141,7 +141,7 @@ pub trait SimulatorRef<P: SimulatorPolicy>: SimulatorCore<P> {
 }
 
 impl<P: StatePolicy> SimulatorCore<P> for () {
-    fn new(_opt: SimulatorOption, _tracer: TracerDyn, _interrupt: Arc<AtomicBool>) -> Self {
+    fn new(_opt: CpuOption, _tracer: TracerDyn, _interrupt: Arc<AtomicBool>) -> Self {
         ()
     }
 

@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use remu_isa::isa::IsaSpec;
 use remu_state::StateOption;
+use remu_types::{DifftestRef, Platform};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendArgKv {
@@ -12,6 +14,14 @@ impl BackendArgKv {
     #[inline]
     fn new(key: String, value: String) -> Self {
         Self { key, value }
+    }
+}
+
+impl std::str::FromStr for BackendArgKv {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        parse_backend_arg_kv(raw)
     }
 }
 
@@ -87,19 +97,44 @@ impl BackendArgs {
     }
 }
 
-#[derive(clap::Args, Debug, Clone)]
+/// One simulation system: every CPU it contains, in spawn order.
+#[derive(Debug, Clone)]
 pub struct SimulatorOption {
-    /// State Option
-    #[command(flatten)]
+    pub cpus: Vec<CpuOption>,
+}
+
+// One processor: everything that may differ between CPUs of one system.
+#[derive(Debug, Clone)]
+pub struct CpuOption {
+    /// ISA for this processor.
+    pub isa: IsaSpec,
+
+    /// Backend platform for this processor: remu, spike, nzea.
+    pub platform: Platform,
+
+    /// Difftest reference for this processor.
+    pub difftest: Option<DifftestRef>,
+
+    /// State of this processor.
     pub state: StateOption,
 
-    /// Backend-specific simulator option in KEY=VALUE form (e.g. watchdog=5).
-    /// Repeat this flag to set multiple options, or pass multiple KEY=VALUE pairs space-separated.
-    #[arg(long = "sim-opt", value_name = "KEY=VALUE", value_parser = parse_backend_arg_kv, num_args = 1..)]
+    /// Backend-specific simulator options (e.g. watchdog=5).
     pub sim_opt: Vec<BackendArgKv>,
 }
 
-impl SimulatorOption {
+impl Default for CpuOption {
+    fn default() -> Self {
+        Self {
+            isa: "riscv32i".parse().expect("built-in default ISA"),
+            platform: Platform::Remu,
+            difftest: None,
+            state: StateOption::default(),
+            sim_opt: Vec::new(),
+        }
+    }
+}
+
+impl CpuOption {
     pub fn backend_args(&self) -> Result<BackendArgs, String> {
         BackendArgs::try_from_kv(&self.sim_opt)
     }

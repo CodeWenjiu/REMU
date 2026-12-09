@@ -14,8 +14,7 @@ use remu_state::{State, StateCmd};
 use remu_types::{DifftestGroup, DifftestMismatchItem, DifftestRegGroup, TracerDyn};
 
 use remu_simulator::{
-    RefErrorKind, SimulatorCore, SimulatorInnerError, SimulatorOption, SimulatorPolicy,
-    SimulatorRef,
+    CpuOption, RefErrorKind, SimulatorCore, SimulatorInnerError, SimulatorPolicy, SimulatorRef,
 };
 
 use crate::ffi::{DifftestMemLayout, DifftestRegs, SpikeApi, SpikeDifftestCtx};
@@ -38,7 +37,7 @@ pub struct SimulatorSpike<P: SimulatorPolicy> {
 
 impl<P: SimulatorPolicy> SimulatorCore<P> for SimulatorSpike<P> {
     fn new(
-        opt: SimulatorOption,
+        opt: CpuOption,
         tracer: TracerDyn,
         _interrupt: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {

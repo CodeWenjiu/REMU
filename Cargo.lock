@@ -4206,6 +4206,7 @@ dependencies = [
  "remu_harness",
  "remu_isa",
  "remu_macro",
+ "remu_state",
  "remu_types",
  "thiserror 2.0.21",
  "winnow 1.0.4",
@@ -4288,7 +4289,6 @@ dependencies = [
 name = "remu_harness"
 version = "0.1.0"
 dependencies = [
- "clap",
  "remu_isa",
  "remu_macro",
  "remu_simulator",

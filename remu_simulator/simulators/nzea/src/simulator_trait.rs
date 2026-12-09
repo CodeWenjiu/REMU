@@ -11,7 +11,7 @@ use remu_state::{State, StateCmd, StateError, StatePolicy};
 use remu_types::{ExitCode, TraceFlags, TraceKind, TracerDyn};
 
 use remu_simulator::{
-    BreakpointErrorKind, SimulatorCore, SimulatorDut, SimulatorInnerError, SimulatorOption,
+    BreakpointErrorKind, CpuOption, SimulatorCore, SimulatorDut, SimulatorInnerError,
     SimulatorPolicy, StatCmd, StatEntry, StatGroup, from_state_error,
 };
 
@@ -185,7 +185,7 @@ where
     P::ISA: NzeaIsa,
 {
     fn new(
-        opt: SimulatorOption,
+        opt: CpuOption,
         tracer: TracerDyn,
         interrupt: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {

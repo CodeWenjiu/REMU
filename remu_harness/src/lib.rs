@@ -12,13 +12,13 @@ remu_macro::mod_prv!(
 );
 
 pub use error::{ErrorStyle, HarnessError};
-pub use flow::{HarnessOption, HarnessPolicy};
+pub use flow::HarnessPolicy;
 pub use interrupt::Interrupt;
 pub use isa_dispatch::RemuIsaKind;
-pub use node::NodeState;
+pub use node::{Node, NodeState, spawn as spawn_node};
 pub use remu_simulator::{
-    FuncCmd, PlatformConfig, SimulatorCore, SimulatorDut, SimulatorOption, SimulatorRef, StatArgs,
-    StatCmd, StatOutput,
+    BackendArgKv, CpuOption, FuncCmd, PlatformConfig, SimulatorCore, SimulatorDut, SimulatorOption,
+    SimulatorRef, StatArgs, StatCmd, StatOutput,
 };
 pub use remu_simulator_nzea::SimulatorNzea;
 pub use remu_simulator_remu::SimulatorRemu;
@@ -26,13 +26,13 @@ pub use remu_simulator_spike::SimulatorSpike;
 pub use remu_state::{Console, StateCmd};
 pub use run_state::{HaltReason, RunOutcome, RunState};
 
-use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use remu_state::bus::SystemResources;
 use remu_types::{ExitCode, TracerDyn};
 
-use node::{Node, NodeCmd};
+use node::NodeCmd;
 
 /// Identifies one simulated machine inside a [`Harness`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -44,48 +44,55 @@ impl std::fmt::Display for NodeId {
     }
 }
 
+/// Builds one node's tracer inside that node's thread, from its CPU option.
+pub type TracerFactory = dyn Fn(&CpuOption) -> TracerDyn + Send + Sync;
+
+/// Creates a node thread with the backend chosen by its CPU option.
+pub type NodeSpawner =
+    dyn Fn(NodeId, CpuOption, Arc<TracerFactory>, Arc<AtomicBool>) -> Node + Send + Sync;
+
 /// The harness drives one or more simulated machines, each on its own thread.
 /// Selection is the debugger's session state, not the execution layer's: the
 /// harness is addressed by node.
-pub struct Harness<C: PlatformConfig> {
+pub struct Harness {
     nodes: Vec<Node>,
     /// Keeps the system's lazy resource cells alive for every node.
     _system_resources: SystemResources,
-    _config: PhantomData<fn() -> C>,
 }
 
-impl<C: PlatformConfig> Harness<C> {
+impl Harness {
     pub fn new(
-        opt: HarnessOption,
-        make_tracer: impl Fn() -> TracerDyn + Send + Sync + 'static,
+        opt: SimulatorOption,
+        make_tracer: impl Fn(&CpuOption) -> TracerDyn + Send + Sync + 'static,
         interrupt: Arc<Interrupt>,
+        spawner: Arc<NodeSpawner>,
     ) -> Self {
-        Self::with_nodes([opt], make_tracer, interrupt)
+        Self::with_cpus(opt.cpus, make_tracer, interrupt, spawner)
     }
 
-    /// Build a harness from `options`, spawning one thread per node.
+    /// Build a harness from `cpus`, spawning one thread per processor.
     /// `make_tracer` runs inside each node's thread so every machine can own
     /// its output frontend.
-    pub fn with_nodes(
-        options: impl IntoIterator<Item = HarnessOption>,
-        make_tracer: impl Fn() -> TracerDyn + Send + Sync + 'static,
+    pub fn with_cpus(
+        cpus: impl IntoIterator<Item = CpuOption>,
+        make_tracer: impl Fn(&CpuOption) -> TracerDyn + Send + Sync + 'static,
         interrupt: Arc<Interrupt>,
+        spawner: Arc<NodeSpawner>,
     ) -> Self {
-        let make_tracer: Arc<dyn Fn() -> TracerDyn + Send + Sync> = Arc::new(make_tracer);
-        let mut options: Vec<HarnessOption> = options.into_iter().collect();
-        let system_resources = share_resources(&mut options);
-        let nodes = options
+        let make_tracer: Arc<TracerFactory> = Arc::new(make_tracer);
+        let mut cpus: Vec<CpuOption> = cpus.into_iter().collect();
+        let system_resources = share_resources(&mut cpus);
+        let nodes = cpus
             .into_iter()
             .enumerate()
-            .map(|(index, opt)| {
+            .map(|(index, cpu)| {
                 let id = NodeId(index);
-                node::spawn::<C>(id, opt, Arc::clone(&make_tracer), interrupt.arm())
+                spawner(id, cpu, Arc::clone(&make_tracer), interrupt.arm())
             })
             .collect();
         Self {
             nodes,
             _system_resources: system_resources,
-            _config: PhantomData,
         }
     }
 
@@ -194,10 +201,10 @@ impl<C: PlatformConfig> Harness<C> {
 
 /// Create one lazy resource set for the whole system and inject the same cells
 /// into every node, so shared resources resolve to one instance across nodes.
-fn share_resources(options: &mut [HarnessOption]) -> SystemResources {
+fn share_resources(cpus: &mut [CpuOption]) -> SystemResources {
     let system = SystemResources::default();
-    for opt in options {
-        opt.sim.state.bus.system_resources = system.clone();
+    for cpu in cpus {
+        cpu.state.bus.system_resources = system.clone();
     }
     system
 }
@@ -229,9 +236,7 @@ mod tests {
     use remu_isa::isa::RV32IM;
     use remu_isa::isa::reg::Gpr;
     use remu_state::StateFastProfile;
-    use remu_state::StateOption;
-    use remu_state::bus::{BusCmd, BusOption, DeviceConfig, DeviceKind, WriteCommand};
-    use remu_state::reg::RegOption;
+    use remu_state::bus::{BusCmd, DeviceConfig, DeviceKind, WriteCommand};
     use remu_types::{DynDiagError, ExitCode, Tracer, TracerDyn};
 
     use super::*;
@@ -272,43 +277,20 @@ mod tests {
         type Dut = SimulatorRemu<Self::Policy, true>;
         type Ref = ();
 
-        fn create_dut(
-            opt: &SimulatorOption,
-            tracer: TracerDyn,
-            interrupt: Arc<AtomicBool>,
-        ) -> Self::Dut {
+        fn create_dut(opt: &CpuOption, tracer: TracerDyn, interrupt: Arc<AtomicBool>) -> Self::Dut {
             let mut dut =
                 <Self::Dut as SimulatorCore<Self::Policy>>::new(opt.clone(), tracer, interrupt);
             <Self::Dut as SimulatorCore<Self::Policy>>::init(&mut dut);
             dut
         }
 
-        fn create_ref(_: &SimulatorOption, _: TracerDyn, _: Arc<AtomicBool>) -> Self::Ref {}
+        fn create_ref(_: &CpuOption, _: TracerDyn, _: Arc<AtomicBool>) -> Self::Ref {}
     }
 
-    fn harness_option() -> HarnessOption {
-        HarnessOption {
-            sim: SimulatorOption {
-                state: StateOption {
-                    bus: BusOption {
-                        mem_base: None,
-                        mem_addon: Vec::new(),
-                        dev_base: None,
-                        dev_addon: Vec::new(),
-                        mem: Vec::new(),
-                        devices: Vec::new(),
-                        elf: None,
-                        system_resources: Default::default(),
-                        firmware: None,
-                        app: None,
-                        app_args: None,
-                    },
-                    reg: RegOption {
-                        init_pc: 0x8000_0000,
-                    },
-                },
-                sim_opt: Vec::new(),
-            },
+    fn cpu_option() -> CpuOption {
+        CpuOption {
+            isa: "riscv32im".parse().expect("test ISA"),
+            ..Default::default()
         }
     }
 
@@ -372,11 +354,7 @@ mod tests {
         ]
     }
 
-    fn load_program(
-        harness: &Harness<TestConfig>,
-        id: NodeId,
-        program: impl IntoIterator<Item = u32>,
-    ) {
+    fn load_program(harness: &Harness, id: NodeId, program: impl IntoIterator<Item = u32>) {
         for (index, word) in program.into_iter().enumerate() {
             harness
                 .state(id, write_word_cmd(0x8000_0000 + 4 * index, word))
@@ -386,11 +364,12 @@ mod tests {
 
     type Sinks = Vec<Arc<Mutex<Vec<u8>>>>;
 
-    fn two_node_harness_with(options: [HarnessOption; 2]) -> (Harness<TestConfig>, Sinks) {
-        let harness = Harness::<TestConfig>::with_nodes(
+    fn two_node_harness_with(options: [CpuOption; 2]) -> (Harness, Sinks) {
+        let harness = Harness::with_cpus(
             options,
-            || -> TracerDyn { Rc::new(RefCell::new(NoTracer)) },
+            |_cpu| -> TracerDyn { Rc::new(RefCell::new(NoTracer)) },
             Interrupt::new(),
+            Arc::new(|id, opt, tracer, stop| spawn_node::<TestConfig>(id, opt, tracer, stop)),
         );
         let sinks: Vec<Arc<Mutex<Vec<u8>>>> =
             (0..2).map(|_| Arc::new(Mutex::new(Vec::new()))).collect();
@@ -405,8 +384,8 @@ mod tests {
         (harness, sinks)
     }
 
-    fn two_node_harness() -> (Harness<TestConfig>, Sinks) {
-        two_node_harness_with([harness_option(), harness_option()])
+    fn two_node_harness() -> (Harness, Sinks) {
+        two_node_harness_with([cpu_option(), cpu_option()])
     }
 
     #[test]
@@ -429,9 +408,9 @@ mod tests {
 
     #[test]
     fn mailbox_carries_a_word_between_nodes() {
-        let mut options = [harness_option(), harness_option()];
+        let mut options = [cpu_option(), cpu_option()];
         for opt in &mut options {
-            opt.sim.state.bus.devices = vec![DeviceConfig {
+            opt.state.bus.devices = vec![DeviceConfig {
                 kind: DeviceKind::Mailbox,
                 start: MAILBOX_BASE,
             }];

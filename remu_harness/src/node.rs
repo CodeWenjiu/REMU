@@ -12,12 +12,11 @@ use std::thread::{self, JoinHandle};
 
 use remu_simulator::{FuncCmd, StatArgs};
 use remu_state::{Console, StateCmd};
-use remu_types::TracerDyn;
 
 use crate::error::HarnessError;
 use crate::machine::Machine;
 use crate::run_state::{RunOutcome, RunState};
-use crate::{HarnessOption, NodeId, PlatformConfig};
+use crate::{CpuOption, NodeId, PlatformConfig, TracerFactory};
 
 /// Coarse lifecycle state of a node, mirrored from its thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +78,7 @@ pub(crate) enum NodeEvent {
     Replied(Result<(), HarnessError>),
 }
 
-pub(crate) struct Node {
+pub struct Node {
     id: NodeId,
     cmd_tx: Sender<NodeCmd>,
     evt_rx: Receiver<NodeEvent>,
@@ -90,10 +89,10 @@ pub(crate) struct Node {
     join: Option<JoinHandle<()>>,
 }
 
-pub(crate) fn spawn<C: PlatformConfig>(
+pub fn spawn<C: PlatformConfig>(
     id: NodeId,
-    option: HarnessOption,
-    make_tracer: Arc<dyn Fn() -> TracerDyn + Send + Sync>,
+    option: CpuOption,
+    make_tracer: Arc<TracerFactory>,
     stop: Arc<AtomicBool>,
 ) -> Node {
     // The default 2 MiB thread stack cannot hold a full SoC construction
@@ -109,7 +108,8 @@ pub(crate) fn spawn<C: PlatformConfig>(
         .name(format!("remu-node-{id}"))
         .stack_size(STACK_SIZE)
         .spawn(move || {
-            let mut machine = Machine::<C>::new(option, make_tracer(), stop_thread);
+            let tracer = make_tracer(&option);
+            let mut machine = Machine::<C>::new(option, tracer, stop_thread);
             while let Ok(cmd) = cmd_rx.recv() {
                 let event = match cmd {
                     NodeCmd::Run(max_steps) => {

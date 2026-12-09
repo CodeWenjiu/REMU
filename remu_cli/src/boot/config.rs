@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use remu_harness::{
-    PlatformConfig, SimulatorCore, SimulatorNzea, SimulatorOption, SimulatorRemu, SimulatorSpike,
+    CpuOption, PlatformConfig, SimulatorCore, SimulatorNzea, SimulatorRemu, SimulatorSpike,
 };
 use remu_state::{StateFastProfile, StateMmioProfile};
 use remu_types::TracerDyn;
@@ -31,13 +31,13 @@ where
     type Dut = Dut;
     type Ref = Ref;
 
-    fn create_dut(opt: &SimulatorOption, tracer: TracerDyn, irq: Arc<AtomicBool>) -> Dut {
+    fn create_dut(opt: &CpuOption, tracer: TracerDyn, irq: Arc<AtomicBool>) -> Dut {
         let mut dut = Dut::new(opt.clone(), tracer, irq);
         <Dut as SimulatorCore<Dut::Policy>>::init(&mut dut);
         dut
     }
 
-    fn create_ref(opt: &SimulatorOption, tracer: TracerDyn, irq: Arc<AtomicBool>) -> Ref {
+    fn create_ref(opt: &CpuOption, tracer: TracerDyn, irq: Arc<AtomicBool>) -> Ref {
         let mut r = Ref::new(opt.clone(), tracer, irq);
         <Ref as SimulatorCore<Dut::Policy>>::init(&mut r);
         r

@@ -16,12 +16,12 @@ pub use flow::generic::DebuggerRunner;
 pub use flow::option::{DebuggerOption, NodeSpec};
 
 pub use remu_harness::ErrorStyle;
+use remu_harness::{CpuOption, Harness, NodeId, NodeSpawner, NodeState};
 pub use remu_harness::{HaltReason, Interrupt, PlatformConfig, RunOutcome, StatArgs, StatOutput};
-use remu_harness::{Harness, NodeId, NodeState};
 
 use crate::output::{HubConsole, OutputHub};
 pub use remu_types::ExitCode;
-use remu_types::TracerDyn;
+use remu_types::{Platform, TracerDyn};
 
 /// What the CLI should do after running startup commands.
 pub enum StartupDecision {
@@ -34,21 +34,26 @@ pub enum StartupDecision {
     ExitErr,
 }
 
-pub struct Debugger<C: PlatformConfig> {
-    harness: Harness<C>,
+pub struct Debugger {
+    harness: Harness,
     /// Processor that inspection commands target; changed by `select`.
     focus: NodeId,
     /// Per-node console output (live view + buffered tails).
     output: Arc<OutputHub>,
+    /// Backend platform of every CPU, in node order (for the prompt).
+    platforms: Vec<Platform>,
 }
 
-impl<C: PlatformConfig> Debugger<C> {
+impl Debugger {
     pub fn new(
         opt: DebuggerOption,
-        make_tracer: impl Fn() -> TracerDyn + Send + Sync + 'static,
+        make_tracer: impl Fn(&CpuOption) -> TracerDyn + Send + Sync + 'static,
         interrupt: Arc<Interrupt>,
+        spawner: Arc<NodeSpawner>,
     ) -> Self {
-        let harness = Harness::with_nodes(opt.harness_options(), make_tracer, interrupt);
+        let sim = opt.simulator_option();
+        let platforms = sim.cpus.iter().map(|cpu| cpu.platform).collect();
+        let harness = Harness::new(sim, make_tracer, interrupt, spawner);
         let output = Arc::new(OutputHub::new(
             harness.node_ids().count(),
             Box::new(std::io::stdout()),
@@ -60,7 +65,14 @@ impl<C: PlatformConfig> Debugger<C> {
             harness,
             focus: NodeId(0),
             output,
+            platforms,
         }
+    }
+
+    /// The backend platform of the focused processor.
+    #[inline(always)]
+    pub fn focus_platform(&self) -> Platform {
+        self.platforms[self.focus.0]
     }
 
     /// The processor that inspection commands target.
