@@ -1,117 +1,27 @@
 remu_macro::mod_prv!(
     arm,
-    uart_simple,
-    uart16550,
-    sifive_test_finisher,
-    clint,
+    scan,
+    motion,
     display,
     mouse,
     keyboard,
-    scan,
-    motion,
-    window,
-    world
+    mailbox,
+    uart_simple,
+    uart16550,
+    sifive_test_finisher,
+    clint
 );
 
 use std::backtrace::Backtrace;
 use std::str::FromStr;
-use std::sync::Arc;
-
-use remu_state_mujoco::MotionHost;
 
 use crate::bus::memory::MemRegionSpec;
 use crate::bus::{BusError, parse_usize_allow_hex_underscore};
-use crate::console::ConsoleSlot;
 
-pub(crate) use window::WindowHost;
-pub(crate) use world::WorldHost;
-
-/// Device dependencies container, built by `Bus::new` and injected into every
-/// device via [`DeviceAccess::attach_context`]. Devices pull the dependencies
-/// they need; unrelated devices ignore it. This is the unified mechanism for
-/// cross-device services (currently: the shared window host and the shared
-/// MuJoCo world), so no device is special-cased in `Bus::new`.
-#[derive(Clone, Default)]
-pub(crate) struct DeviceContext {
-    /// Shared window host (display/mouse/keyboard). None = no window needed.
-    window: Option<Arc<WindowHost>>,
-    /// Shared MuJoCo world (arm/scan register surfaces over one session).
-    /// None = no world device configured.
-    world: Option<Arc<WorldHost>>,
-    /// Shared motion mailbox (arm view ↔ motion device).
-    motion: Option<Arc<MotionHost>>,
-    /// Per-node device console (UART output).
-    console: Option<Arc<ConsoleSlot>>,
-}
-
-impl DeviceContext {
-    /// The shared window host. Panics if not initialized (a device that
-    /// `needs_window` should only be instantiated when the host exists).
-    pub(crate) fn window(&self) -> &Arc<WindowHost> {
-        self.window
-            .as_ref()
-            .expect("window host not initialized but device needs it")
-    }
-
-    /// The window host when one exists; unit tests inject a world without a
-    /// window so devices can exercise their register surface headlessly.
-    pub(crate) fn maybe_window(&self) -> Option<&Arc<WindowHost>> {
-        self.window.as_ref()
-    }
-
-    pub(crate) fn set_window(&mut self, w: Arc<WindowHost>) {
-        self.window = Some(w);
-    }
-
-    /// The shared world. Panics if not initialized (a device that
-    /// `needs_world` should only be instantiated when it exists).
-    pub(crate) fn world(&self) -> &Arc<WorldHost> {
-        self.world
-            .as_ref()
-            .expect("world not initialized but device needs it")
-    }
-
-    pub(crate) fn set_world(&mut self, w: Arc<WorldHost>) {
-        self.world = Some(w);
-    }
-
-    /// The shared motion mailbox. Panics if not initialized (a device that
-    /// `needs_motion` should only be instantiated when it exists).
-    pub(crate) fn motion(&self) -> &Arc<MotionHost> {
-        self.motion
-            .as_ref()
-            .expect("motion host not initialized but device needs it")
-    }
-
-    pub(crate) fn set_motion(&mut self, motion: Arc<MotionHost>) {
-        self.motion = Some(motion);
-    }
-
-    pub(crate) fn console(&self) -> &Arc<ConsoleSlot> {
-        self.console
-            .as_ref()
-            .expect("console not initialized but device needs it")
-    }
-
-    pub(crate) fn set_console(&mut self, console: Arc<ConsoleSlot>) {
-        self.console = Some(console);
-    }
-
-    /// Whether any device in `kinds` needs the motion mailbox.
-    pub(crate) fn needs_motion(kinds: &[DeviceKind]) -> bool {
-        kinds.iter().any(|k| k.needs_motion())
-    }
-
-    /// Whether any device in `kinds` needs the window host.
-    pub(crate) fn needs_window(kinds: &[DeviceKind]) -> bool {
-        kinds.iter().any(|k| k.needs_window())
-    }
-
-    /// Whether any device in `kinds` needs the shared world.
-    pub(crate) fn needs_world(kinds: &[DeviceKind]) -> bool {
-        kinds.iter().any(|k| k.needs_world())
-    }
-}
+pub(crate) use crate::bus::resources::{
+    AuxRequest, AuxWindow, DeviceContext, DisplayState, KeyboardState, MailboxHost, MouseState,
+    WindowHost, WorldHost,
+};
 
 pub(crate) trait DeviceAccess: Send + Sync {
     fn name(&self) -> &str;
@@ -212,6 +122,7 @@ pub enum DeviceKind {
     Arm,
     Scan,
     Motion,
+    Mailbox,
 }
 
 impl DeviceKind {
@@ -228,6 +139,7 @@ impl DeviceKind {
             Self::Arm => "arm",
             Self::Scan => "scan",
             Self::Motion => "motion",
+            Self::Mailbox => "mailbox",
         }
     }
 
@@ -240,27 +152,6 @@ impl DeviceKind {
             Self::Clint => remu_isa::isa::reg::irq::MSIP | remu_isa::isa::reg::irq::MTIP,
             _ => 0,
         }
-    }
-
-    /// Whether this device kind depends on the shared window host.
-    #[inline]
-    pub const fn needs_window(self) -> bool {
-        matches!(
-            self,
-            Self::Display | Self::Mouse | Self::Keyboard | Self::Arm
-        )
-    }
-
-    /// Whether this device kind depends on the shared MuJoCo world.
-    #[inline]
-    pub const fn needs_world(self) -> bool {
-        matches!(self, Self::Arm | Self::Scan)
-    }
-
-    /// Whether this device kind depends on the shared motion mailbox.
-    #[inline]
-    pub const fn needs_motion(self) -> bool {
-        matches!(self, Self::Arm | Self::Motion)
     }
 }
 
@@ -279,8 +170,9 @@ impl FromStr for DeviceKind {
             "arm" => Ok(Self::Arm),
             "scan" => Ok(Self::Scan),
             "motion" => Ok(Self::Motion),
+            "mailbox" => Ok(Self::Mailbox),
             _ => Err(format!(
-                "unknown device kind {s:?}; expected uart_simple, uart16550, clint, sifive_test_finisher, display, mouse, keyboard, arm, scan, motion"
+                "unknown device kind {s:?}; expected uart_simple, uart16550, clint, sifive_test_finisher, display, mouse, keyboard, arm, scan, motion, mailbox"
             )),
         }
     }
@@ -313,30 +205,6 @@ impl FromStr for DeviceConfig {
 }
 
 pub(crate) fn instantiate_device(kind: DeviceKind, ctx: &DeviceContext) -> Box<dyn DeviceAccess> {
-    // Construction-time validation: a device that needs a shared service must
-    // have it in the context. This fails fast at Bus build time (a programmer
-    // error) instead of panicking later on the first MMIO access.
-    if kind.needs_window() && ctx.window.is_none() {
-        panic!(
-            "device {:?} requires the window host but no window was created; \
-             this is a Bus/DeviceKind.needs_window configuration bug",
-            kind
-        );
-    }
-    if kind.needs_world() && ctx.world.is_none() {
-        panic!(
-            "device {:?} requires the shared world but none was created; \
-             this is a Bus/DeviceKind.needs_world configuration bug",
-            kind
-        );
-    }
-    if kind.needs_motion() && ctx.motion.is_none() {
-        panic!(
-            "device {:?} requires the motion mailbox but none was created; \
-             this is a Bus/DeviceKind.needs_motion configuration bug",
-            kind
-        );
-    }
     let mut dev: Box<dyn DeviceAccess> = match kind {
         DeviceKind::UartSimple => Box::new(uart_simple::SimpleUart::new()),
         DeviceKind::Uart16550 => Box::new(uart16550::Uart16550::new()),
@@ -348,6 +216,7 @@ pub(crate) fn instantiate_device(kind: DeviceKind, ctx: &DeviceContext) -> Box<d
         DeviceKind::Arm => Box::new(arm::Arm::new()),
         DeviceKind::Scan => Box::new(scan::Scan::new()),
         DeviceKind::Motion => Box::new(motion::Motion::new()),
+        DeviceKind::Mailbox => Box::new(mailbox::Mailbox::new()),
     };
     // Uniform dependency injection: every device gets the context; only those
     // that need it pull from it.

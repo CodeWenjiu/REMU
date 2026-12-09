@@ -455,6 +455,7 @@ mod tests {
                         mem: Vec::new(),
                         devices: Vec::new(),
                         elf: None,
+                        system_resources: Default::default(),
                         firmware: None,
                         app: None,
                         app_args: None,
@@ -487,6 +488,7 @@ mod tests {
                     // sifive_test_finisher, clint) applies.
                     devices: Vec::new(),
                     elf: None,
+                    system_resources: Default::default(),
                     firmware: None,
                     app: None,
                     app_args: None,
@@ -536,6 +538,7 @@ mod tests {
                     mem: Vec::new(),
                     devices: Vec::new(),
                     elf: None,
+                    system_resources: Default::default(),
                     firmware: None,
                     app: None,
                     app_args: None,

@@ -17,9 +17,9 @@ use std::sync::Arc;
 
 use remu_state_mujoco::{ScanParams, Scanner};
 
-use crate::bus::{BusError, device::DeviceContext};
+use crate::bus::BusError;
 
-use super::WorldHost;
+use super::{DeviceContext, WorldHost};
 
 /// Register-map capacity of the range block; a sensor may report fewer rays.
 const MAX_RAYS: usize = 64;
@@ -36,7 +36,7 @@ const REG_ORIGIN_Z: usize = 0x1C;
 const REG_RANGES: usize = 0x20; // r: surface distances (metres), stride 4
 const SCAN_REG_SIZE: usize = REG_RANGES + 4 * MAX_RAYS;
 
-pub(super) struct Scan {
+pub(crate) struct Scan {
     /// The shared world; attached at bus build time.
     world: Option<Arc<WorldHost>>,
     /// The sensor model (params + lazily refreshed frame).
@@ -44,7 +44,7 @@ pub(super) struct Scan {
 }
 
 impl Scan {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let scanner = Scanner::new(ScanParams::default());
         assert!(
             scanner.params().n_rays <= MAX_RAYS,
@@ -65,7 +65,7 @@ impl Scan {
     }
 }
 
-impl super::DeviceAccess for Scan {
+impl crate::bus::device::DeviceAccess for Scan {
     fn name(&self) -> &str {
         "scan"
     }
@@ -117,9 +117,7 @@ mod tests {
 
     /// A test context over the built-in toy-arm world, no window.
     fn test_ctx() -> DeviceContext {
-        let mut ctx = DeviceContext::default();
-        ctx.set_world(Arc::new(WorldHost::new()));
-        ctx
+        DeviceContext::with_world(Arc::new(WorldHost::new()))
     }
 
     fn scan(ctx: &DeviceContext) -> Scan {

@@ -28,8 +28,7 @@ use winit::event::MouseScrollDelta;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
-use super::keyboard::KeyboardState;
-use super::mouse::MouseState;
+use super::input::{KeyboardState, MouseState};
 
 /// Framebuffer capacity (matches the display device).
 pub(super) const FB_WIDTH: usize = 2048;
@@ -38,13 +37,13 @@ pub(super) const FB_HEIGHT: usize = 2048;
 /// Shared active display resolution, written by the render thread on resize and
 /// read by the display device via MMIO.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct DisplayState {
+pub(crate) struct DisplayState {
     pub disp_w: usize,
     pub disp_h: usize,
 }
 
 impl DisplayState {
-    pub(super) fn initial() -> Self {
+    pub(crate) fn initial() -> Self {
         Self {
             disp_w: FB_WIDTH,
             disp_h: FB_HEIGHT,
@@ -183,19 +182,19 @@ impl WindowHost {
     }
 
     /// Raw framebuffer pointer for the render thread.
-    pub(super) fn fb_addr(&self) -> Option<usize> {
+    pub(crate) fn fb_addr(&self) -> Option<usize> {
         *self.fb.lock().unwrap()
     }
 
-    pub(super) fn disp(&self) -> &Arc<Mutex<DisplayState>> {
+    pub(crate) fn disp(&self) -> &Arc<Mutex<DisplayState>> {
         &self.disp
     }
 
-    pub(super) fn mouse(&self) -> &Arc<Mutex<MouseState>> {
+    pub(crate) fn mouse(&self) -> &Arc<Mutex<MouseState>> {
         &self.mouse
     }
 
-    pub(super) fn keyboard(&self) -> &Arc<Mutex<KeyboardState>> {
+    pub(crate) fn keyboard(&self) -> &Arc<Mutex<KeyboardState>> {
         &self.keyboard
     }
 
@@ -570,7 +569,7 @@ fn render_loop(host: &Arc<WindowHost>) -> Result<(), Box<dyn std::error::Error>>
                 }
                 // ── Keyboard input → shared state. ──
                 WindowEvent::KeyboardInput { event, .. } => {
-                    use super::keyboard::KeyKind;
+                    use super::input::KeyKind;
                     use winit::event::KeyEvent;
                     use winit::keyboard::PhysicalKey;
                     let KeyEvent {

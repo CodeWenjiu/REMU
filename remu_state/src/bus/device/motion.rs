@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use remu_state_mujoco::{MOTION_MAX_POINTS, MotionCommand, MotionHost};
 
-use crate::bus::{BusError, device::DeviceContext};
+use crate::bus::BusError;
+
+use super::DeviceContext;
 
 pub(super) const REG_SEQ: usize = 0x00;
 pub(super) const REG_COUNT: usize = 0x04;
@@ -16,13 +18,13 @@ pub(super) const REG_ACK_SEQ: usize = 0x0c;
 pub(super) const REG_POINTS: usize = 0x10;
 pub(super) const MOTION_REG_SIZE: usize = REG_POINTS + 3 * 4 * MOTION_MAX_POINTS;
 
-pub(super) struct Motion {
+pub(crate) struct Motion {
     host: Option<Arc<MotionHost>>,
     latched: MotionCommand,
 }
 
 impl Motion {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             host: None,
             latched: MotionCommand::default(),
@@ -34,7 +36,7 @@ impl Motion {
     }
 }
 
-impl super::DeviceAccess for Motion {
+impl crate::bus::device::DeviceAccess for Motion {
     fn name(&self) -> &str {
         "motion"
     }
@@ -93,14 +95,13 @@ impl super::DeviceAccess for Motion {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::bus::device::DeviceAccess as _;
+
+    use super::*;
     use remu_state_mujoco::MOTION_RUNNING;
 
     fn ctx() -> DeviceContext {
-        let mut ctx = DeviceContext::default();
-        ctx.set_motion(Arc::new(MotionHost::new()));
-        ctx
+        DeviceContext::with_motion(Arc::new(MotionHost::new()))
     }
 
     fn device(ctx: &DeviceContext) -> Motion {

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use clap::ValueHint;
 
-use crate::bus::{MemRegionSpec, device::DeviceConfig};
+use crate::bus::{MemRegionSpec, SystemResources, device::DeviceConfig};
 
 #[derive(clap::Args, Debug, Clone)]
 pub struct BusOption {
@@ -56,6 +56,11 @@ pub struct BusOption {
     /// is not a clap argument of its own.
     #[arg(skip)]
     pub elf: Option<PathBuf>,
+
+    /// Resources shared with the other nodes of the system. The system layer
+    /// injects the same lazy cells into every node's bus; empty = standalone.
+    #[arg(skip)]
+    pub system_resources: SystemResources,
 
     /// Firmware image (e.g. an SBI implementation) loaded **in addition to**
     /// `--node`. Its ELF entry becomes the reset PC, so the firmware runs first

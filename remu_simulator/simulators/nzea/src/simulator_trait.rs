@@ -751,6 +751,7 @@ mod tests {
                     mem: Vec::new(),
                     devices: Vec::new(),
                     elf: None,
+                    system_resources: Default::default(),
                     firmware: None,
                     app: None,
                     app_args: None,

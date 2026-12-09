@@ -1,11 +1,11 @@
-remu_macro::mod_pub!(crate, device, memory);
+remu_macro::mod_pub!(crate, device, memory, resources);
 remu_macro::mod_pub!(crate, flow);
 remu_macro::mod_prv!(error, parse, access, observer);
 
 use std::{marker::PhantomData, ops::Range, sync::Arc};
 
 pub use access::BusWord;
-pub use device::DeviceKind;
+pub use device::{DeviceConfig, DeviceKind};
 pub use error::BusError;
 pub use flow::{BusCmd, BusOption, ReadArgs, ReadCommand, WriteCommand};
 pub use memory::{
@@ -13,15 +13,14 @@ pub use memory::{
     try_load_elf_images, write_app_args_to_entries,
 };
 pub use observer::{BusObserver, DifftestObserver, FastObserver, ObserverEvent};
+pub use resources::{MailboxHost, SystemResources};
 pub(crate) use parse::parse_usize_allow_hex_underscore;
 use remu_isa::AllUsize;
 use remu_isa::isa::IsaDef;
-use remu_state_mujoco::MotionHost;
 use remu_types::DynDiagError;
 
-use crate::bus::device::{
-    DeviceAccess, DeviceConfig, DeviceContext, WindowHost, WorldHost, instantiate_device,
-};
+use crate::bus::device::{DeviceAccess, instantiate_device};
+use crate::bus::resources::{DeviceContext, LazyHost, WindowHost};
 use crate::console::{Console, ConsoleSlot, StdoutConsole};
 
 /// Validate that no memory region overlaps another memory region or a device
@@ -70,9 +69,9 @@ pub struct Bus<I: IsaDef, O: BusObserver> {
     /// Address of the boot-info block handed to a loaded firmware in `a1`
     /// (RISC-V boot convention: `a0` = hartid). `None` without firmware.
     boot_info_addr: Option<usize>,
-    /// Shared window host (if any device needs it). Owned by this Bus; devices
-    /// hold clones. Dropped with the Bus, tearing down the window thread.
-    window: Option<Arc<WindowHost>>,
+    /// Shared window host cell (if any device needs it). Owned by this Bus;
+    /// devices hold host clones. Dropped with the Bus, tearing down the thread.
+    window: Option<Arc<LazyHost<WindowHost>>>,
     /// Device console sink; devices hold clones of this slot.
     console: Arc<ConsoleSlot>,
     tracer: remu_types::TracerDyn,
@@ -102,37 +101,11 @@ impl<I: IsaDef, O: BusObserver> Bus<I, O> {
             Vec::new()
         };
 
-        // Build the dependency context: if any device needs a shared service,
-        // create it (owned by this Bus). Only the DUT bus has devices, so only
-        // it can have a window or a world.
-        let kinds: Vec<DeviceKind> = dev_configs.iter().map(|(_, k)| *k).collect();
-        let window = if DeviceContext::needs_window(&kinds) {
-            Some(WindowHost::new())
-        } else {
-            None
-        };
-        let world = if DeviceContext::needs_world(&kinds) {
-            Some(Arc::new(WorldHost::new()))
-        } else {
-            None
-        };
-        let motion = if DeviceContext::needs_motion(&kinds) {
-            Some(Arc::new(MotionHost::new()))
-        } else {
-            None
-        };
-        let mut ctx = DeviceContext::default();
+        // Build the dependency context. Resources are lazily created on first
+        // use by a device; the system-injected ones come from `system_resources`.
         let console = Arc::new(ConsoleSlot::new(Arc::new(StdoutConsole)));
-        ctx.set_console(Arc::clone(&console));
-        if let Some(w) = &window {
-            ctx.set_window(Arc::clone(w));
-        }
-        if let Some(w) = &world {
-            ctx.set_world(Arc::clone(w));
-        }
-        if let Some(m) = &motion {
-            ctx.set_motion(Arc::clone(m));
-        }
+        let ctx = DeviceContext::new(&opt.system_resources, Arc::clone(&console));
+        let window = ctx.window_cell().cloned();
 
         let mut devices: Vec<(DeviceConfig, Box<dyn DeviceAccess>)> = dev_configs
             .into_iter()
@@ -412,10 +385,8 @@ impl<I: IsaDef, O: BusObserver> Bus<I, O> {
 
 impl<I: IsaDef, O: BusObserver> Drop for Bus<I, O> {
     fn drop(&mut self) {
-        // Tear down the window host when the bus is dropped: signal the render
-        // thread to stop and join it, so the window closes with the bus. This
-        // also exercises the `window` field (its lifetime is owned here).
-        if let Some(w) = &self.window {
+        // Close the window only if a window-backed device actually created it.
+        if let Some(w) = self.window.as_ref().and_then(|cell| cell.get_if_init()) {
             w.request_shutdown();
         }
     }
@@ -548,6 +519,7 @@ mod tests {
             mem: Vec::new(),
             devices: Vec::new(),
             elf: None,
+            system_resources: SystemResources::default(),
             firmware: None,
             app: None,
             app_args: None,

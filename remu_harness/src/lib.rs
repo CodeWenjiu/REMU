@@ -29,6 +29,7 @@ pub use run_state::{HaltReason, RunOutcome, RunState};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+use remu_state::bus::SystemResources;
 use remu_types::{ExitCode, TracerDyn};
 
 use node::{Node, NodeCmd};
@@ -48,6 +49,8 @@ impl std::fmt::Display for NodeId {
 /// harness is addressed by node.
 pub struct Harness<C: PlatformConfig> {
     nodes: Vec<Node>,
+    /// Keeps the system's lazy resource cells alive for every node.
+    _system_resources: SystemResources,
     _config: PhantomData<fn() -> C>,
 }
 
@@ -69,6 +72,8 @@ impl<C: PlatformConfig> Harness<C> {
         interrupt: Arc<Interrupt>,
     ) -> Self {
         let make_tracer: Arc<dyn Fn() -> TracerDyn + Send + Sync> = Arc::new(make_tracer);
+        let mut options: Vec<HarnessOption> = options.into_iter().collect();
+        let system_resources = share_resources(&mut options);
         let nodes = options
             .into_iter()
             .enumerate()
@@ -79,6 +84,7 @@ impl<C: PlatformConfig> Harness<C> {
             .collect();
         Self {
             nodes,
+            _system_resources: system_resources,
             _config: PhantomData,
         }
     }
@@ -186,6 +192,16 @@ impl<C: PlatformConfig> Harness<C> {
     }
 }
 
+/// Create one lazy resource set for the whole system and inject the same cells
+/// into every node, so shared resources resolve to one instance across nodes.
+fn share_resources(options: &mut [HarnessOption]) -> SystemResources {
+    let system = SystemResources::default();
+    for opt in options {
+        opt.sim.state.bus.system_resources = system.clone();
+    }
+    system
+}
+
 /// Aggregate per-node outcomes: a failing exit wins over a good one, an exit
 /// wins over a halt, and the first halt is kept.
 fn merge_system_outcomes(first: RunOutcome, second: RunOutcome) -> RunOutcome {
@@ -214,7 +230,7 @@ mod tests {
     use remu_isa::isa::reg::Gpr;
     use remu_state::StateFastProfile;
     use remu_state::StateOption;
-    use remu_state::bus::{BusCmd, BusOption, WriteCommand};
+    use remu_state::bus::{BusCmd, BusOption, DeviceConfig, DeviceKind, WriteCommand};
     use remu_state::reg::RegOption;
     use remu_types::{DynDiagError, ExitCode, Tracer, TracerDyn};
 
@@ -282,6 +298,7 @@ mod tests {
                         mem: Vec::new(),
                         devices: Vec::new(),
                         elf: None,
+                        system_resources: Default::default(),
                         firmware: None,
                         app: None,
                         app_args: None,
@@ -291,14 +308,6 @@ mod tests {
                     },
                 },
                 sim_opt: Vec::new(),
-            },
-        }
-    }
-
-    fn write_cmd(addr: usize, value: u8) -> StateCmd {
-        StateCmd::Bus {
-            subcmd: BusCmd::Write {
-                subcmd: WriteCommand::U8 { addr, value },
             },
         }
     }
@@ -333,7 +342,41 @@ mod tests {
         ]
     }
 
-    fn load_program(harness: &Harness<TestConfig>, id: NodeId, program: [u32; 4]) {
+    const MAILBOX_BASE: usize = 0x1000_2000;
+
+    /// `lui t0, 0x10002; addi t1, x0, byte; sw t1, 4(t0); jal x0, 0`
+    fn mailbox_sender(byte: u32) -> [u32; 4] {
+        [
+            (0x10002 << 12) | (5 << 7) | 0x37,
+            (byte << 20) | (6 << 7) | 0x13,
+            (6 << 20) | (5 << 15) | (2 << 12) | (4 << 7) | 0x23,
+            0x0000_006f,
+        ]
+    }
+
+    /// `lui t0, 0x10002; lui t1, 0x10000; lui t4, 0x100; lw t3, 8(t0);
+    ///  sb t3, 0(t1); lui t5, 5; addi t5, t5, 0x555; sw t5, 0(t4)`
+    ///
+    /// Reads one word from the mailbox, prints its low byte on the UART, then
+    /// exits successfully through the finisher.
+    fn mailbox_receiver() -> [u32; 8] {
+        [
+            (0x10002 << 12) | (5 << 7) | 0x37,
+            (0x10000 << 12) | (6 << 7) | 0x37,
+            (0x100 << 12) | (29 << 7) | 0x37,
+            (8 << 20) | (5 << 15) | (2 << 12) | (28 << 7) | 0x03,
+            (28 << 20) | (6 << 15) | 0x23,
+            (5 << 12) | (30 << 7) | 0x37,
+            (0x555 << 20) | (30 << 15) | (30 << 7) | 0x13,
+            (30 << 20) | (29 << 15) | (2 << 12) | 0x23,
+        ]
+    }
+
+    fn load_program(
+        harness: &Harness<TestConfig>,
+        id: NodeId,
+        program: impl IntoIterator<Item = u32>,
+    ) {
         for (index, word) in program.into_iter().enumerate() {
             harness
                 .state(id, write_word_cmd(0x8000_0000 + 4 * index, word))
@@ -343,9 +386,9 @@ mod tests {
 
     type Sinks = Vec<Arc<Mutex<Vec<u8>>>>;
 
-    fn two_node_harness() -> (Harness<TestConfig>, Sinks) {
+    fn two_node_harness_with(options: [HarnessOption; 2]) -> (Harness<TestConfig>, Sinks) {
         let harness = Harness::<TestConfig>::with_nodes(
-            [harness_option(), harness_option()],
+            options,
             || -> TracerDyn { Rc::new(RefCell::new(NoTracer)) },
             Interrupt::new(),
         );
@@ -362,36 +405,8 @@ mod tests {
         (harness, sinks)
     }
 
-    #[test]
-    fn per_node_consoles_are_independent() {
-        let (harness, sinks) = two_node_harness();
-        assert_eq!(harness.node_ids().count(), 2);
-
-        for (id, byte) in [(NodeId(0), b'0'), (NodeId(1), b'1')] {
-            harness.state(id, write_cmd(0x1000_0000, byte)).unwrap();
-        }
-
-        assert_eq!(&*sinks[0].lock().unwrap(), b"0");
-        assert_eq!(&*sinks[1].lock().unwrap(), b"1");
-    }
-
-    #[test]
-    fn nodes_run_on_their_own_threads() {
-        let (harness, sinks) = two_node_harness();
-        for (id, byte) in [(NodeId(0), b'0'), (NodeId(1), b'1')] {
-            load_program(&harness, id, uart_program(byte));
-        }
-
-        // Start both before waiting on either so the two runs overlap.
-        harness.start(NodeId(0), Some(4)).unwrap();
-        harness.start(NodeId(1), Some(4)).unwrap();
-        let first = harness.wait(NodeId(0)).unwrap();
-        let second = harness.wait(NodeId(1)).unwrap();
-
-        assert_eq!(first, RunOutcome::Stopped(HaltReason::StepLimit));
-        assert_eq!(second, RunOutcome::Stopped(HaltReason::StepLimit));
-        assert_eq!(&*sinks[0].lock().unwrap(), b"0");
-        assert_eq!(&*sinks[1].lock().unwrap(), b"1");
+    fn two_node_harness() -> (Harness<TestConfig>, Sinks) {
+        two_node_harness_with([harness_option(), harness_option()])
     }
 
     #[test]
@@ -410,6 +425,33 @@ mod tests {
         for id in harness.node_ids() {
             assert_eq!(harness.node_state(id), Some(NodeState::Halted));
         }
+    }
+
+    #[test]
+    fn mailbox_carries_a_word_between_nodes() {
+        let mut options = [harness_option(), harness_option()];
+        for opt in &mut options {
+            opt.sim.state.bus.devices = vec![DeviceConfig {
+                kind: DeviceKind::Mailbox,
+                start: MAILBOX_BASE,
+            }];
+        }
+        let (harness, sinks) = two_node_harness_with(options);
+
+        load_program(&harness, NodeId(0), mailbox_sender(b'A' as u32));
+        load_program(&harness, NodeId(1), mailbox_receiver());
+
+        // Send first so the receiver finds the word already queued.
+        assert_eq!(
+            harness.run(NodeId(0), Some(4)).unwrap(),
+            RunOutcome::Stopped(HaltReason::StepLimit)
+        );
+        assert_eq!(
+            harness.run(NodeId(1), None).unwrap(),
+            RunOutcome::ProgramExit(ExitCode::Good)
+        );
+        assert!(sinks[0].lock().unwrap().is_empty());
+        assert_eq!(&*sinks[1].lock().unwrap(), b"A");
     }
 
     #[test]

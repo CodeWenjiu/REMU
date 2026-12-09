@@ -20,10 +20,9 @@ use std::sync::Arc;
 
 use remu_state_mujoco::ArmWindow;
 
-use crate::bus::{BusError, device::DeviceContext};
+use crate::bus::BusError;
 
-use super::WorldHost;
-use super::window::{AuxRequest, WindowHost};
+use super::{AuxRequest, DeviceContext, WindowHost, WorldHost};
 
 /// Register-map capacity of the target block; a model may use fewer channels
 /// (the `NU` register reports the truth).
@@ -44,7 +43,7 @@ const REG_STATUS: usize = 0x60; // r: bit 0 = armview monitor window alive
 const REG_TIMESTEP: usize = 0x64; // r: model timestep (seconds)
 const ARM_REG_SIZE: usize = 0x68;
 
-pub(super) struct Arm {
+pub(crate) struct Arm {
     /// The shared world; attached at bus build time.
     world: Option<Arc<WorldHost>>,
     /// The shared window host (holds the armview monitor window).
@@ -52,7 +51,7 @@ pub(super) struct Arm {
 }
 
 impl Arm {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             world: None,
             window: None,
@@ -60,7 +59,7 @@ impl Arm {
     }
 }
 
-impl super::DeviceAccess for Arm {
+impl crate::bus::device::DeviceAccess for Arm {
     fn name(&self) -> &str {
         "arm"
     }
@@ -135,7 +134,7 @@ impl super::DeviceAccess for Arm {
     }
 }
 
-impl super::window::AuxWindow for ArmWindow {
+impl super::AuxWindow for ArmWindow {
     fn redraw(&mut self) {
         ArmWindow::redraw(self);
     }
@@ -181,9 +180,7 @@ mod tests {
 
     /// A test context over the built-in toy-arm world, no window.
     fn test_ctx() -> DeviceContext {
-        let mut ctx = DeviceContext::default();
-        ctx.set_world(Arc::new(WorldHost::new()));
-        ctx
+        DeviceContext::with_world(Arc::new(WorldHost::new()))
     }
 
     fn arm(ctx: &DeviceContext) -> Arm {

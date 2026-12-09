@@ -5,30 +5,20 @@ use std::backtrace::Backtrace;
 use std::sync::{Arc, Mutex};
 
 use crate::bus::BusError;
-use crate::bus::device::DeviceContext;
+
+use super::{DeviceContext, MouseState};
 
 /// MMIO register offsets for the mouse device.
 pub(super) const REG_MOUSE_X: usize = 0; // read: mouse x (framebuffer px)
 pub(super) const REG_MOUSE_Y: usize = 4; // read: mouse y
 pub(super) const REG_MOUSE_BUTTONS: usize = 8; // read: bitmask (1=left,2=right,4=mid)
 pub(super) const MOUSE_REG_SIZE: usize = 12;
-
-/// Shared mouse position + buttons (render thread writes, this device reads).
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct MouseState {
-    pub x: i32,
-    pub y: i32,
-    pub buttons: u32,
-    /// Set once the mouse has moved (distinguishes "no mouse yet" from (0,0)).
-    pub valid: bool,
-}
-
-pub(super) struct Mouse {
+pub(crate) struct Mouse {
     mouse: Arc<Mutex<MouseState>>,
 }
 
 impl Mouse {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             mouse: Arc::new(Mutex::new(MouseState::default())),
         }
@@ -45,7 +35,7 @@ impl Mouse {
     }
 }
 
-impl super::DeviceAccess for Mouse {
+impl crate::bus::device::DeviceAccess for Mouse {
     fn name(&self) -> &str {
         "mouse"
     }

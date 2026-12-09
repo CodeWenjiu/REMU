@@ -20,9 +20,10 @@
 
 use std::sync::Arc;
 
-use crate::bus::device::window::{DisplayState, WindowHost};
+use crate::bus::BusError;
 use crate::bus::memory::MemRegionSpec;
-use crate::bus::{BusError, device::DeviceContext};
+
+use super::{DeviceContext, DisplayState, WindowHost};
 
 /// Framebuffer capacity (fixed, generous). The window may be any size up to
 /// this; only the active display region (see `disp_w`/`disp_h`) is blitted.
@@ -48,7 +49,7 @@ pub(super) const REG_DISP_W: usize = 20; // read: current display width (logical
 pub(super) const REG_DISP_H: usize = 24; // read: current display height (logical px)
 pub(super) const DISPLAY_REG_SIZE: usize = 28;
 
-pub(super) struct Display {
+pub(crate) struct Display {
     /// Non-owning pointer into the framebuffer region of `Bus::Memory`.
     fb: Option<usize>,
     /// The shared window host (owns the render thread + shared display state).
@@ -56,7 +57,7 @@ pub(super) struct Display {
 }
 
 impl Display {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             fb: None,
             window: None,
@@ -64,7 +65,7 @@ impl Display {
     }
 }
 
-impl super::DeviceAccess for Display {
+impl crate::bus::device::DeviceAccess for Display {
     fn name(&self) -> &str {
         "display"
     }
