@@ -150,7 +150,7 @@ foc: iterations=2000 steps=1 cycles=25122090 cycles_per_iter=12561 checksum=2890
 - 一颗核控 6 路（顺序）：约 **663 Hz**；六颗核各控一路：每颗都差 5 倍。
 - 口径：软浮点 + 软件 sqrt + 查表 sin/cos，不是 ODrive 在 Cortex-M4F 上的原样性能；定点 Q15 / FPU 版本会低不少，还没量。
 
-细节、构建命令和 caveat 在 `report/2026-11-27/foc-2026-11-23/README.md`。
+细节、构建命令和 caveat 在 `report/2026-12-04/foc-2026-11-23/README.md`。
 
 由这组数得到的判断：
 
@@ -164,8 +164,8 @@ foc: iterations=2000 steps=1 cycles=25122090 cycles_per_iter=12561 checksum=2890
 ## 十三、真实机械臂负载：SERL 轴孔装配与力闭环（2026-11-25）
 
 导师要“调研一个真实的机械臂程序，加载进来”。最终落到一个开源项目上，细节和原始计数在
-`report/2026-11-27/robot_ik-2026-11-25/`。传感数据链路的带宽账和待确认问题在
-`report/2026-11-27/sensing-and-questions.md`。
+`report/2026-12-04/robot_ik-2026-11-25/`。传感数据链路的带宽账和待确认问题在
+`report/2026-12-04/sensing-and-questions.md`。
 
 ### 13.1 场景：SERL
 

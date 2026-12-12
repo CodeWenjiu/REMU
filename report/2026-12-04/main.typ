@@ -1,5 +1,5 @@
-// 周报 · 2026-11-27（覆盖 11-23 至 11-27）
-// 编译：typst compile report/2026-11-27/main.typ
+// 周报 · 2026-12-04（覆盖 11-23 至 12-04 两周）
+// 编译：typst compile report/2026-12-04/main.typ
 
 #let primary     = rgb("#1e4e79")
 #let primary-lt  = rgb("#eaf2f8")
@@ -23,7 +23,7 @@
       grid(
         columns: (1fr, auto),
         [真实机械臂负载 · 周报],
-        [2026-11-23 – 11-27],
+        [2026-11-23 – 12-04],
       )
       v(-2mm)
       line(length: 100%, stroke: 0.4pt + border)
@@ -211,30 +211,30 @@
 
 #v(10mm)
 
-#text(size: 30pt, weight: "bold")[2026-11-27 周报]
+#text(size: 30pt, weight: "bold")[2026-12-04 周报]
 #v(2mm)
-#text(size: 11pt, fill: white.transparentize(32%))[2026.11.23 – 11.27 · nzea]
+#text(size: 11pt, fill: white.transparentize(32%))[2026.11.23 – 12.04 · nzea]
 
 #v(10mm)
 #line(length: 100%, stroke: 0.6pt + white.transparentize(70%))
 #v(4mm)
 
-#text(size: 10pt, weight: "bold", tracking: 1.5pt, fill: accent)[本周要点]
+#text(size: 10pt, weight: "bold", tracking: 1.5pt, fill: accent)[本期要点]
 #v(3.5mm)
 
 #grid(
   columns: (9mm, 1fr),
   row-gutter: 4.5mm,
   text(size: 10pt, weight: "bold", fill: accent)[01],
-  text(size: 12pt)[*场景*：SERL Franka 轴孔装配，1 kHz 阻抗，参数公开],
+  text(size: 12pt)[*负载*：SERL 轴孔装配 + 完整阻抗/力闭环，862,258 拍/周期],
   text(size: 10pt, weight: "bold", fill: accent)[02],
-  text(size: 12pt)[*适配*：完整阻抗律 + 三维力闭环，搬到裸机核],
+  text(size: 12pt)[*关节*：ODrive FOC 12,561 拍/次，50 MHz 下 3.98 kHz],
   text(size: 10pt, weight: "bold", fill: accent)[03],
-  text(size: 12pt)[*实测*：mean 862,258 拍/周期，超 1 ms 预算 17.2 倍],
+  text(size: 12pt)[*结构*：电机层定为 6 颗独立 MCU + 1 主控（形态 1）],
   text(size: 10pt, weight: "bold", fill: accent)[04],
-  text(size: 12pt)[*开销*：零空间 38% / RNEA 32% / FK 20%，三角 5.1%],
+  text(size: 12pt)[*remu*：多节点落地，7 个提交 / +2,084/−474 行 / 23 个新增测试],
   text(size: 10pt, weight: "bold", fill: accent)[05],
-  text(size: 12pt)[*选择*：关节层不做 FOC 加速，宽并行在上层],
+  text(size: 12pt)[*下一步*：全局虚拟时间 + chiplink，先做 2 节点 MVP],
 )
 
 #set page(fill: white, margin: (x: 16mm, y: 14mm))
@@ -506,37 +506,6 @@
 ]
 
 // ================================================================
-// 三、思考与选择
-// ================================================================
-= 三、思考与选择
-
-#grid(
-  columns: (1fr, 1fr),
-  gutter: 5mm,
-  row-gutter: 5mm,
-  card(title: "FOC（ODrive）", title-c: muted)[
-    真实代码，但关节层并行维度窄，也不带任务负载。
-  ],
-  card(title: "合成拾放路径", title-c: muted)[
-    路径参数是拍的，不算真实程序。
-  ],
-  card(title: "NYU 录制轨迹", title-c: muted)[
-    数据真实，但没有对应任务与参数。
-  ],
-  card(title: "SERL 轴孔装配", fill: good-lt, stroke-c: good, title-c: good)[
-    任务、位姿、增益、力接口全部公开，能指到具体文件与常量。
-  ],
-)
-
-#v(4mm)
-
-#card(title: "筛选标准")[
-  - 有真实任务与参数；
-  - 每个数字能指到公开出处；
-  - 能落到 1 kHz 实时控制回路。
-]
-
-// ================================================================
 // 关节层
 // ================================================================
 = 关节层
@@ -548,12 +517,6 @@
     #bar-row("20 kHz 预算", "2,500 拍", 0.199, color: good, note: "50 µs")
     #bar-row("一次迭代", "12,561 拍", 1.0, color: accent, note: "差 5 倍")
     #text(size: 8.5pt, fill: muted)[50 MHz、软浮点；定点 / FPU 版还没量。]
-  ],
-  card(title: "为什么不做 FOC 加速")[
-    - 并行维度窄：3 相、2 个 dq、6 轴；
-    - 电流环是固定串行链，判据是单路延迟；
-    - TI C2000 + CLA/TMU 已经做到位；
-    - 6 合 1 的价值在集成，不在 FOC 加速。
   ],
 )
 
@@ -652,3 +615,132 @@
 #v(3mm)
 
 #text(size: 9.5pt)[不含协议、打包、转发排队，也不含采样/转换和下行命令。1 Mbit/s 下串行化占 67.2%，10 Mbit/s 降到 6.7%；862 MHz 的控制器本身就要 1 ms，I/O 必须与计算重叠。]
+
+// ================================================================
+// 四、电机层仿真
+// ================================================================
+= 四、电机层仿真
+
+#text(size: 10pt, fill: muted)[选中形态：6 颗独立 MCU + 1 个主控。]
+
+#v(3mm)
+
+#grid(
+  columns: (1.2fr, auto, 1fr),
+  gutter: 5mm,
+  align: horizon,
+  card(title: "6 个关节节点", fill: primary-lt, stroke-c: primary.lighten(50%))[
+    - 每个节点一颗 MCU；
+    - 私有 CLINT、定时器、PWM / ADC；
+    - 本地 I2C / UART / CAN；
+    - 不共享内存。
+  ],
+  [→ #text(size: 8.5pt, fill: muted)[chiplink]],
+  card(title: "1 个主控", fill: good-lt, stroke-c: good, title-c: good)[
+    - 大模型 / 规划 / 视觉；
+    - 通过消息访问关节节点；
+    - 不直接读写节点内存。
+  ],
+)
+
+#v(4mm)
+
+#grid(
+  columns: (1.2fr, 1fr),
+  gutter: 6mm,
+  card(title: "为什么选它", fill: good-lt, stroke-c: good, title-c: good)[
+    - 与实验室"6 个电机端 + 1 个主控"的物理形态一致；
+    - 每个节点私有 CLINT、定时器和设备，避开共享内存与缓存一致性；
+    - remu 一个实例一个节点，先把时间语义跑对，再谈加速。
+  ],
+  card(title: "仿真落点")[
+    - 单核 remu × 7 + 主机 plant；
+    - 1 ms barrier；
+    - chiplink 只走消息，不共享内存。
+  ],
+)
+
+// ================================================================
+// remu 多节点
+// ================================================================
+= remu 多节点
+
+#grid(
+  columns: (1fr, 1fr, 1fr, 1fr),
+  gutter: 4mm,
+  mini("7", "个提交", "6 个多节点 + 1 个格式化"),
+  mini("41", "个文件", "+2,084 / −474 行"),
+  mini("23", "个测试", "diff 中新增"),
+  mini("256", "KiB", "每节点输出缓存"),
+)
+
+#v(4mm)
+
+#grid(
+  columns: (1.05fr, 1fr),
+  gutter: 6mm,
+  card(title: "已经能做什么")[
+    - `--node [ELF]`：一次一个处理器，`--elf/--bin` 移除；
+    - 每个节点独立线程，`stop` 广播到所有节点；
+    - `continue` 只跑焦点，`continue all` 跑全部；`select N` 切焦点；
+    - 焦点节点 UART 实时打印，其他节点缓存尾部，`select` 或 batch 退出时冲刷；
+    - 退出码合并：任一节点 bad exit 即失败，good exit 优先于 halt；
+    - `run-app` 一个 app 一个节点，`--batch` 就是 `continue all`。
+  ],
+  card(title: "还不能做什么")[
+    - nzea 后端只允许 1 个节点：DPI 上下文是进程全局的；
+    - 节点之间没有共享内存、消息通道、统一虚拟时钟；
+    - `continue all` 只是多线程并发，不是确定性 co-sim，跨节点时序不能当时间基准；
+    - 电机仿真要的协调器与 chiplink 仍然要自己做。
+  ],
+)
+
+#v(3mm)
+
+#text(size: 8.5pt, fill: muted)[证据：remu `006d6d6..54f77c5`（7 个提交，含 1 个格式化）；`git diff --shortstat` 41 files，2,084 insertions，474 deletions；新增测试按 diff 中的 `#[test]` 计。]
+#text(size: 8.5pt, fill: muted)[nzea 侧：`fd8caaf7`（11-23）已有定时器中断与 difftest 侧带，作为每节点 CLINT 的基础；本周两次提交为报告工具链与周报整理。]
+
+// ================================================================
+// 时间与链路
+// ================================================================
+= 时间与链路
+
+#text(size: 9.5pt, fill: muted)[设计稿：时间、设备和链路的语义，代码尚未落地。]
+
+#v(3mm)
+
+#grid(
+  columns: (1fr, auto, 1.4fr, auto, 1fr),
+  gutter: 2mm,
+  align: horizon,
+  step([协调器 \ 虚拟时间 + 路由]),
+  arrow(),
+  step([chiplink \ 延迟 / 带宽 / 顺序]),
+  arrow(),
+  step([节点 0..6 \ 核 + 设备]),
+)
+
+#v(4mm)
+
+#clean-table(
+  columns: (0.8fr, 3.4fr),
+  table.header([层], [约定]),
+  [时间], [全局虚拟时钟 T；每节点本地 CLINT，`mtime = T × ratio + offset`；`mtimecmp` 本地；1 ms barrier],
+  [设备], [每节点私有 MMIO；CLINT、I2C、UART、CAN 都留在节点内；设备不共享],
+  [通信], [跨节点只走消息；chiplink 只做传输层，不绑定 I2C；不共享内存],
+)
+
+#v(4mm)
+
+#grid(
+  columns: (1.1fr, 1fr),
+  gutter: 6mm,
+  card(title: "为什么 1 ms barrier")[
+    关节电流环 20 kHz（50 µs），1 ms 内正好 20 个周期；关节节点在本地自己跑，不需要每个电流环都全局同步。同步次数降到 1/20。
+  ],
+  card(title: "已有基础")[
+    - 11-23 完成 machine timer interrupt 与 difftest sideband（`fd8caaf7`），每节点可以有独立定时器；
+    - CLINT 的 10 MHz 时基只验证通路，不是电机环的中断源；
+    - PWM 中点触发 ADC 的中断链路还没接。
+  ],
+)
