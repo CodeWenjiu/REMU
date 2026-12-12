@@ -1,6 +1,6 @@
 ---
 name: remu
-description: Use this skill when you need to invoke remu for difftest debugging, run embedded apps, or understand remu CLI usage. Covers batch mode, watchdog, sim-options, and interactive commands.
+description: Use this skill when you need to invoke remu for difftest debugging, run embedded apps, or understand remu CLI usage. Covers batch mode, watchdog, sim-options, interactive commands, and multi-node runs.
 ---
 
 # remu
@@ -32,10 +32,14 @@ When working with remu as an AI agent, **always** apply these rules:
    0 means the run finished, non-zero means failure (a startup command failed, or
    the program reported a failing exit); the reason is on stderr. At the
    interactive prompt the same outcomes print as `GOOD EXIT` / `BAD EXIT`.
+   With several nodes the outcomes merge: a bad exit on any node fails the run,
+   a good exit outranks a halt.
 
 4. **`--batch` runs `--startup` then `quit`s, no implicit `continue`** — the
    startup script must end with `continue` or `step N` to drive program
-   execution; otherwise the program simply won't run (no error).
+   execution; otherwise the program simply won't run (no error). With several
+   `--node`s, plain `continue` runs only the focused node — use `continue all`
+   to run every node (`run-app --batch` does exactly that).
 
 5. **Always enable difftest for RTL verification** — append `--difftest remu`
    when `--platform nzea` is used. The DUT (nzea RTL) is only verified against
@@ -43,6 +47,11 @@ When working with remu as an AI agent, **always** apply these rules:
    produce `GOOD EXIT` and mask real bugs. Omit only when: (a) probing
    non-deterministic behavior impossible to compare, or (b) performance
    benchmarking where diff overhead matters.
+
+6. **Multi-node runs use the built-in `remu` backend** — one `--node` per
+   processor. `--platform nzea` rejects more than one node because its DPI
+   context is process-global, and `--sim-opt action=flash` needs exactly one
+   `--node ELF`.
 
 ### Platforms
 
@@ -57,49 +66,59 @@ remu supports multiple execution platforms for embedded apps:
 
 ### just Recipes
 
-#### `run-app APP [target]`
+#### `run-app APP… [--target TARGET]`
 
-Build and run an embedded app on any platform.
+Build and run one embedded app per node on any platform. Put application
+names first, then recipe flags, then `--` and any extra `remu_cli` flags.
 
 ```sh
-# Basic usage:
-just run-app hello_world riscv32im
+# Basic usage (one node):
+just run-app hello_world --target riscv32im
+
+# Two nodes, one app each, non-interactive:
+just run-app hello_world timer --batch
 
 # Quick test (debug build, host native):
-just run-app microbench riscv32im --platform host --app-args ref
+just run-app microbench --target riscv32im --platform host --app-args ref
 
 # Full difftest (release build, remu backend):
 # Software-platform tier; RTL (nzea) runs must use --app-args test instead of ref.
-just run-app microbench riscv32im --platform remu --app-args ref -- --batch --startup '{' continue '}' --difftest remu
+just run-app microbench --target riscv32im --app-args ref --batch --difftest remu
 
 # QEMU:
-just run-app microbench riscv32im --platform qemu
+just run-app microbench --target riscv32im --platform qemu
 
 # Spike:
-just run-app microbench riscv32im --platform spike
+just run-app microbench --target riscv32im --platform spike
 ```
 
 | Arg | Default | Description |
 |-----|---------|-------------|
-| `APP` | required | App name: hello_world, collection, mnist, microbench |
-| `target` | `riscv32i` | ISA target: riscv32i, riscv32im, riscv32imac |
-| `--platform` | `remu` | Runtime: remu, qemu, spike, host, rcore |
-| `--dev` | false | Debug build (faster compile, slower run) |
-| `--app-args ARGS` | none | Arguments passed to the embedded app |
-| `-- …` | — | All remaining args forwarded to `remu_cli` after `--` |
+| `APP…` | required | One app per `--node`: hello_world, timer, microbench, robot_ik, … |
+| `--target` | `riscv32i` | ISA target shared by every node: riscv32i, riscv32im, riscv32imac |
+| `--platform` | `remu` | App runner: remu, qemu, spike, host, rcore (`qemu`/`spike`/`host`/`rcore` take exactly one app) |
+| `--dev` | false | Debug build of the host `remu_cli` |
+| `--app-args ARGS` | none | Arguments passed to every embedded app |
+| `--difftest REF` | none | Reference model: `remu` or `spike` |
+| `--batch` | false | Non-interactive: adds `--batch --startup continue all` |
+| `-- REMU_ARGS…` | — | Extra flags forwarded to `remu_cli` (e.g. `--sim-opt`, `--startup`, another `--platform`) |
+
+`run-app` builds one `--node` per app in the order given. All nodes share the
+target/ISA and the union of the apps' device and env config; the app order
+defines the node ids (`select 0` is the first app).
 
 #### RTL simulation (nzea backend)
 
 To run against nzea RTL instead of a built-in simulator, pass `--platform nzea` to
-`remu_cli` **after** `--` (the `--platform` before `--` selects the host flow and
-only accepts remu/qemu/spike/host):
+`remu_cli` **after** `--` (the `--platform` before `--` selects the app runner:
+remu/qemu/spike/host/rcore):
 
 ```sh
-just run-app microbench riscv32im --platform remu --app-args test -- \
-  --platform nzea --sim-opt target=core --sim-opt watchdog=3x30 \
-  --batch --startup '{' continue '}' --difftest remu
+just run-app microbench --target riscv32im --app-args test --batch --difftest remu -- \
+  --platform nzea --sim-opt target=core --sim-opt watchdog=3x30
 ```
 
+- nzea takes exactly one `--node`; multi-node runs are not available on it.
 - `--app-args` is baked into the ELF at build time (`REMU_APP_ARGS` env) — always
   rebuild via `just run-app` after changing it; invoking `remu_cli` directly
   reuses the stale ELF.
@@ -133,11 +152,11 @@ remu_cli is the command-line interface to the remu simulator/debugger.
 
 ```sh
 # Via just (recommended):
-just run-app hello_world riscv32im -- --batch --startup '{' continue '}' --difftest remu
+just run-app hello_world --target riscv32im --batch --difftest remu
 
 # Via cargo directly:
 cargo run -p remu_cli --release -- \
-  --elf path/to/app.elf --isa riscv32im \
+  --node path/to/app.elf --isa riscv32im \
   --platform nzea --difftest remu \
   --batch --startup '{' continue '}' \
   --sim-opt watchdog=5
@@ -147,7 +166,7 @@ cargo run -p remu_cli --release -- \
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--elf PATH` | required | ELF file to load (alias: `--bin`) |
+| `--node [ELF]` | none | One processor per occurrence; `--node ELF` loads an image, bare `--node` starts it empty; no `--node` = one empty processor |
 | `--firmware PATH` | none | Extra M-mode firmware image; its entry becomes the reset PC |
 | `--app PATH` | none | Extra user image; its entry is published in the boot info (`app_entry`) |
 | `--isa SPEC` | `riscv32i` | ISA spec: riscv32i, riscv32im, etc. |
@@ -158,6 +177,28 @@ cargo run -p remu_cli --release -- \
 | `--sim-opt KEY=VALUE` | none | Backend-specific options |
 | `--app-args ARGS` | none | Arguments written to 0x87FF_F000 for the embedded app |
 | `--skill` | false | Print this document and exit |
+
+### Multiple Processors
+
+`--node` defines one processor per occurrence; every node runs on its own
+thread inside the harness.
+
+- Only the `--node` image is per-node. `--isa`, `--platform`, `--difftest`, `--sim-opt`,
+  `--firmware`, `--app`, and `--app-args` are cloned into every node; each node
+  still owns its own memory and devices. `run-app` additionally merges the
+  apps' device/env config into one shared set.
+- Nodes are numbered from 0. The prompt reads `(platform:node)`; `select N`
+  moves the focus, and inspection, `stat`, and breakpoints apply to the focus.
+- `continue` runs only the focused node; `continue all` runs every node until
+  all have halted or exited. `stop` stops all nodes at their next instruction
+  boundary. Commands that inspect a node that is still running are rejected.
+- The focused node's UART output prints live. Other nodes buffer a bounded tail
+  (256 KiB), flushed by `select N`, and every node's tail is flushed when a
+  batch run exits. Cross-node output order is not a timeline.
+- There is no shared memory, message channel, or common virtual clock between
+  nodes yet. `continue all` just runs the node threads concurrently, so
+  cross-node timing is not deterministic and must not be used as a time
+  reference.
 
 ### Backend Sim-Options (`--sim-opt`)
 
@@ -203,31 +244,37 @@ alternated. `target=core` rejects them.
 
 ```sh
 # Run to completion (drive program with explicit `continue`):
-remu_cli --elf app.elf --isa riscv32im --platform nzea --batch \
+remu_cli --node app.elf --isa riscv32im --platform nzea --batch \
   --startup '{' continue '}' --sim-opt watchdog=5
 
 # Step N then stop and dump register before quit:
-remu_cli --elf app.elf --isa riscv32im --platform nzea --batch \
+remu_cli --node app.elf --isa riscv32im --platform nzea --batch \
   --startup '{' step 10000 '}' and '{' state reg gpr read x10 '}' --sim-opt watchdog=5
 
 # Warm up, enable waveform, run to completion, print statistics:
-remu_cli --elf app.elf --isa riscv32im --platform nzea --batch \
+remu_cli --node app.elf --isa riscv32im --platform nzea --batch \
   --startup '{' step 10000 '}' and '{' func trace wave-form on '}' and '{' continue '}' and '{' stat print '}' --sim-opt watchdog=5
 
 # Write the same statistics as JSON to a file (no UART output mixed in):
-remu_cli --elf app.elf --isa riscv32im --platform nzea --batch \
+remu_cli --node app.elf --isa riscv32im --platform nzea --batch \
   --startup '{' step 10000 '}' and '{' stat json target/stats.json '}' --sim-opt watchdog=5
 
 # Watchdog with custom misses × interval (2 × 0.5s = 1s timeout):
-remu_cli --elf app.elf --isa riscv32im --platform nzea --batch \
+remu_cli --node app.elf --isa riscv32im --platform nzea --batch \
   --startup '{' continue '}' --sim-opt watchdog=2x0.5
+
+# Two processors: run both, then flush the second node's buffered output:
+remu_cli --node a.elf --node b.elf --batch \
+  --startup '{' continue all '}' and '{' select 1 '}'
 ```
 
 ### Interactive Commands
 
 | Command | Description |
 |---------|-------------|
-| `continue` | Run until exit/interrupt |
+| `continue [focus\|all]` | Run the focused processor (default), or every processor until all halt/exit |
+| `stop` | Stop every processor at its next instruction boundary |
+| `select N` | Focus node N (0-based); inspection and live output follow the focus |
 | `step [N]` | Step N instructions (default 1) |
 | `state reg gpr read X` | Read GPR register X |
 | `state reg pc write ADDR` | Set PC |
@@ -273,3 +320,5 @@ because stdout also carries the program's own UART prints.
 - exit code 0: success; non-zero: failure (check stderr for details) —
   `startup failed` for a failing startup command, `program exited with failure`
   for a program that reported `BAD EXIT`
+- with several nodes the status aggregates: a bad exit on any node fails the
+  run, a good exit outranks a halt
