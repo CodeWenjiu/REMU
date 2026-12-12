@@ -40,6 +40,23 @@
         # zaozi's pins (JDK 25, Mill, CIRCT/MLIR with shared libraries, jextract).
         zpkgs = zaozi.legacyPackages.${system};
 
+        # The course's LaTeX report template: medium TeX Live plus the packages
+        # main.tex pulls in beyond the medium scheme.
+        texlive = pkgs.texliveMedium.withPackages (ps: with ps; [
+          ctex
+          zhnumber
+          circuitikz
+          mdframed
+          cleveref
+          fontsize
+          subfigure
+          multirow
+          fandol
+          zref
+          needspace
+          wrapfig
+        ]);
+
         # icsprout55 PDK (ysyx branch for yosys-sta compatibility)
         icsprout55 = pkgs.fetchFromGitHub {
           owner = "openecos-projects";
@@ -105,9 +122,13 @@
             pkgs.openfpgaloader # Bitstream flashing via USB-C
 
             # === Reports ===
-            pkgs.typst # weekly reports and slides
+            pkgs.typst # weekly reports, slides and lab reports
+            pkgs.tinymist # Typst language server for the editor
             pkgs.pdfpc # the presenter `just report` opens
             pkgs.noto-fonts-cjk-sans # CJK glyphs typst cannot ship itself
+            pkgs.noto-fonts-cjk-serif
+            texlive # xelatex/latexmk for the course LaTeX template
+            pkgs.unzip # extract the template on first use
           ];
 
           env = {
@@ -121,7 +142,7 @@
             LIT_INSTALL_PATH = "${zpkgs.lit}";
             Z3_LIB = "${zpkgs.z3.lib}/lib/libz3.so";
             # typst reads fonts from here; the host's fontconfig is not this shell's.
-            TYPST_FONT_PATHS = "${pkgs.noto-fonts-cjk-sans}/share/fonts";
+            TYPST_FONT_PATHS = "${pkgs.noto-fonts-cjk-sans}/share/fonts:${pkgs.noto-fonts-cjk-serif}/share/fonts";
             # Share Mill outputs with the BSP so the language server sees SemanticDB.
             MILL_NO_SEPARATE_BSP_OUTPUT_DIR = "1";
           };
