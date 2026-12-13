@@ -1,10 +1,11 @@
 //! `pulse plot` — render a waveform window as SVG.
 //!
 //! Samples signal values per cycle (posedges of `clock`, or every time-table
-//! entry when the scope has no clock — same convention as `property`) and
-//! renders a step waveform with optional event mark lines (`--mark EXPR`,
-//! repeatable, same expression language as `--eval`). The preparation helpers
-//! here (`prepare_wave`, `sample`) are shared with `pulse diff`.
+//! entry when the scope has no clock — same convention as `property`) or per
+//! raw tick (`--at FROM-TO`), and renders a step waveform with optional event
+//! mark lines (`--mark EXPR`, repeatable, same expression language as
+//! `--eval`). The preparation helpers here (`prepare_wave`, `sample`) are
+//! shared with `pulse diff`.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -13,10 +14,12 @@ use std::path::Path;
 use crate::SerdeRange;
 use crate::WaveError;
 
+mod figure;
 mod svg;
 
-use self::svg::PlotData;
 pub(crate) use self::svg::Val;
+use self::svg::{PlotData, PlotDomain};
+pub use figure::render_figure;
 
 /// Resolved signals + full cycle list for one waveform (shared by plot/diff).
 pub(crate) struct PreparedWave {
@@ -55,17 +58,68 @@ pub(crate) fn sample(sig: &wellen::Signal, tt_idx: u32) -> Val {
     }
 }
 
+/// One plot point per raw tick in `range`; the stored index is the time-table
+/// entry at or before the tick (the sample `value --at` would read).
+fn tick_points(wav: &wellen::simple::Waveform, range: &SerdeRange<u64>) -> Vec<(usize, u64)> {
+    let last_tick = wav.time_table().last().copied().unwrap_or(0);
+    let ticks = crate::time_spec::resolve_tick_range(range, last_tick);
+    let tt = wav.time_table();
+    ticks
+        .into_iter()
+        .map(|t| {
+            let ti = tt.binary_search(&t).unwrap_or_else(|i| i.saturating_sub(1));
+            (ti, t)
+        })
+        .collect()
+}
+
+/// Match ranges are in ticks; a tick-domain plot indexes points, so clamp each
+/// range to the first/last point inside it.
+fn map_tick_ranges(win: &[(usize, u64)], ranges: &[SerdeRange<u64>]) -> Vec<SerdeRange<u64>> {
+    ranges
+        .iter()
+        .filter_map(|r| {
+            let start = win.iter().position(|&(_, t)| t >= *r.0.start())?;
+            let end = win.iter().rposition(|&(_, t)| t <= *r.0.end())?;
+            (start <= end).then_some(SerdeRange(start as u64..=end as u64))
+        })
+        .collect()
+}
+
 impl crate::Pulse {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn plot(
         &mut self,
         scope_path: &str,
         signal_names: &[String],
         cycles: Option<SerdeRange<u64>>,
+        at: Option<SerdeRange<u64>>,
         marks: &[String],
         out: Option<&Path>,
+        px_per_sample: f64,
     ) -> Result<(), WaveError> {
+        if !(px_per_sample.is_finite() && px_per_sample > 0.0) {
+            return Err(WaveError::Parse(format!(
+                "--px-per-sample must be positive, got {px_per_sample}"
+            )));
+        }
+
         let prepared = prepare_wave(&mut self.wav, scope_path, signal_names)?;
-        let win = slice_cycles(&prepared.cycles, cycles)?;
+
+        let (win, domain, unit) = match at {
+            Some(range) => {
+                let win = tick_points(&self.wav, &range);
+                if win.is_empty() {
+                    return Err(WaveError::Parse(format!("--at {range}: empty tick window")));
+                }
+                (win, PlotDomain::Tick, "ticks")
+            }
+            None => (
+                slice_cycles(&prepared.cycles, cycles)?,
+                PlotDomain::Cycle,
+                "cycles",
+            ),
+        };
 
         let signals: Vec<&wellen::Signal> = signal_names
             .iter()
@@ -82,27 +136,44 @@ impl crate::Pulse {
 
         let mut mark_data: Vec<(String, Vec<SerdeRange<u64>>)> = Vec::new();
         for expr in marks {
-            let matches = crate::cmd::engine::eval_matches(
-                &self.wav,
-                &win,
-                &prepared.name_to_sref,
-                expr,
-                &BTreeMap::new(),
-                "",
-            )?;
-            mark_data.push((
-                expr.clone(),
-                crate::cycle::local_cycle_ranges(&win, &matches),
-            ));
+            let ranges = match domain {
+                PlotDomain::Cycle => {
+                    let matches = crate::cmd::engine::eval_matches(
+                        &self.wav,
+                        &win,
+                        &prepared.name_to_sref,
+                        expr,
+                        &BTreeMap::new(),
+                        "",
+                    )?;
+                    crate::cycle::local_cycle_ranges(&win, &matches)
+                }
+                PlotDomain::Tick => {
+                    let matches = crate::cmd::engine::eval_matches(
+                        &self.wav,
+                        &prepared.cycles,
+                        &prepared.name_to_sref,
+                        expr,
+                        &BTreeMap::new(),
+                        "",
+                    )?;
+                    map_tick_ranges(&win, &matches)
+                }
+            };
+            mark_data.push((expr.clone(), ranges));
         }
 
+        let n_points = win.len();
+        let has_marks = !mark_data.is_empty();
         let data = PlotData {
             title: scope_path.to_string(),
             signals: signal_names.to_vec(),
-            cycles: win.clone(),
+            cycles: win,
             samples,
             marks: mark_data.iter().map(|(_, m)| m.clone()).collect(),
             mark_names: mark_data.iter().map(|(n, _)| n.clone()).collect(),
+            domain,
+            px_per_sample,
         };
         let svg = self::svg::render_svg(&data);
 
@@ -115,13 +186,13 @@ impl crate::Pulse {
                     ))
                 })?;
                 println!(
-                    "wrote {} ({} cycles, {} signals, {}×{} px)",
+                    "wrote {} ({} {}, {} signals, {}×{} px)",
                     path.display(),
-                    win.len(),
+                    n_points,
+                    unit,
                     signal_names.len(),
-                    // svg viewBox width/height, recomputed cheaply from layout.
-                    layout_size(win.len(), signal_names.len()).0,
-                    layout_size(win.len(), signal_names.len()).1,
+                    layout_size(n_points, signal_names.len(), px_per_sample, has_marks).0,
+                    layout_size(n_points, signal_names.len(), px_per_sample, has_marks).1,
                 );
             }
             None => {
@@ -134,9 +205,34 @@ impl crate::Pulse {
     }
 }
 
-fn layout_size(n_cycles: usize, n_signals: usize) -> (u32, u32) {
-    let w = (svg::LEFT + n_cycles.max(1) as f64 * svg::PX_PER_CYCLE) as u32;
-    let plot_top = 18.0 + 16.0; // marks header always reserved (cheap)
+fn layout_size(
+    n_points: usize,
+    n_signals: usize,
+    px_per_sample: f64,
+    has_marks: bool,
+) -> (u32, u32) {
+    let w = (svg::LEFT + n_points.max(1) as f64 * px_per_sample + svg::RIGHT) as u32;
+    let plot_top = 18.0 + if has_marks { 16.0 } else { 0.0 };
     let h = (plot_top + n_signals as f64 * svg::ROW_H + svg::AXIS_H) as u32;
     (w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tick_mark_ranges_clip_and_drop() {
+        let win = vec![(0, 100), (1, 110), (2, 120), (3, 130)];
+        let ranges = vec![
+            SerdeRange(90..=115),
+            SerdeRange(125..=200),
+            SerdeRange(0..=50),
+            SerdeRange(200..=300),
+        ];
+        let out = map_tick_ranges(&win, &ranges);
+        assert_eq!(out.len(), 2);
+        assert_eq!((*out[0].0.start(), *out[0].0.end()), (0, 1));
+        assert_eq!((*out[1].0.start(), *out[1].0.end()), (3, 3));
+    }
 }

@@ -126,6 +126,19 @@ pub struct PlotArgs {
     #[arg(long, value_name = "FROM-TO", allow_hyphen_values = true)]
     pub cycles: Option<SerdeRange<u64>>,
 
+    /// Tick window, e.g. "5330-5410" (bare numbers = ticks); conflicts with --cycles
+    #[arg(
+        long,
+        value_name = "FROM-TO",
+        allow_hyphen_values = true,
+        conflicts_with = "cycles"
+    )]
+    pub at: Option<SerdeRange<u64>>,
+
+    /// Horizontal pixels per sample (default: 8)
+    #[arg(long, value_name = "PX", default_value_t = 8.0)]
+    pub px_per_sample: f64,
+
     /// Event expression drawn as a mark line/band (repeatable; same language
     /// as --eval)
     #[arg(long, value_name = "EXPR")]

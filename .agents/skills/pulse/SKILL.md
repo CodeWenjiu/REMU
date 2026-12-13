@@ -302,22 +302,33 @@ loaded signals stay in the cache, so repeated queries are ~instant.
 ## Plotting (SVG output)
 
 `plot` renders a waveform window as an SVG document — for humans, commit
-messages, or docs. Same cycle semantics as `property` (posedges of `clock`, or
-every time-table entry when the scope has no clock, e.g. ILA exports):
+messages, or docs. The default x axis is the cycle domain (posedges of
+`clock`, or every time-table entry when the scope has no clock, e.g. ILA
+exports):
 
     pulse plot --scope <SCOPE> --signals a,b --cycles FROM-TO \
         --mark 'rise(a && b)' --out window.svg
 
+For a raw-tick window (e.g. a course VCD whose clock is named `clk`), use
+`--at` instead of `--cycles`:
+
+    pulse plot --wave dump.vcd --scope alu_test --signals ALUop,A,B,Result \
+        --at 5330-5410 --px-per-sample 6 --out alu_add.svg
+
 - `--signals` is comma-separated; each signal gets one row (top to bottom).
 - `--cycles` narrows the window (default: full trace); x axis = cycle index,
   with the tick underneath each axis label.
+- `--at FROM-TO` narrows a tick-domain window instead; x axis = raw tick, and
+  the axis labels ticks only. It conflicts with `--cycles`.
+- `--px-per-sample` sets the horizontal spacing (default 8). Raise it for wide
+  windows, lower it when a small window is embedded at a fixed page width.
 - `--mark EXPR` is repeatable: each expression's matches are drawn as dashed
   vertical lines (point events) or translucent bands (interval `~~` events),
   each in its own color with a top-left legend. Same expression language as
   `--eval`.
 - Waveforms are step polylines; `X/Z` samples render as a translucent band
-  (the line breaks across it); multi-bit vector values are labeled in hex at
-  each change point.
+  (the line breaks across it); multi-bit vector values are labeled in hex when
+  the value run is wide enough for the text, so dense windows do not overlap.
 - `--out FILE` writes the SVG to a file (default: stdout). Zero dependencies —
   the SVG is hand-generated, so it renders anywhere and has no image stack.
 

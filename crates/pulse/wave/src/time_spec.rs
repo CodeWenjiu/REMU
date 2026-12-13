@@ -202,6 +202,17 @@ pub(crate) fn ns_to_ticks(ns: u64, factor: u64, unit: wellen::TimescaleUnit) -> 
     (fs / u128::max(factor as u128, 1).saturating_mul(unit_fs)) as u64
 }
 
+/// Expand a bare tick range: a `~N` sentinel resolves against the last tick,
+/// open-ended ranges clamp to it. Shared by `value --at` and `plot --at`.
+pub(crate) fn resolve_tick_range(r: &SerdeRange<u64>, last_tick: u64) -> Vec<u64> {
+    if let Some(n) = r.tail_n() {
+        let start = last_tick.saturating_sub(n - 1);
+        return (start..=last_tick).collect();
+    }
+    let end = (*r.0.end()).min(last_tick);
+    SerdeRange(*r.0.start()..=end).resolve()
+}
+
 #[cfg(test)]
 mod tests {
     use super::SerdeRange;

@@ -81,6 +81,13 @@ today.
 - [x] `plot`: render a waveform window as hand-generated SVG (zero deps) —
   step polylines, X/Z bands, hex labels on vector changes, `--mark` event
   lines/bands, cycle+tick axis (2026-09-14)
+- [x] `plot --at FROM-TO`: tick-domain window (raw ticks, tick-only axis),
+  `--px-per-sample` spacing, and vector labels only on runs wide enough to
+  hold the text (2026-12-13)
+- [x] Typst plugin (`crates/pulse/plugin`): exports the `plot --at` renderer to
+  Typst's wasm sandbox for the lab reports — the host passes VCD/FST bytes and
+  a JSON spec, the plugin returns SVG, so the report build runs no external
+  tool (2026-12-13)
 - [x] `diff`: compare two waveforms aligned by cycle index — signal-level
   (`--signals`: first cycle with a value difference + diverged list) and
   event-level (`--eval`: first cycle where an expression disagrees); bypasses

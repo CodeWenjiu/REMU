@@ -1,6 +1,5 @@
-use crate::SerdeRange;
 use crate::WaveError;
-use crate::time_spec::{AtSpec, ns_to_ticks};
+use crate::time_spec::{AtSpec, ns_to_ticks, resolve_tick_range};
 
 impl crate::Pulse {
     pub(crate) fn value(
@@ -61,7 +60,7 @@ impl crate::Pulse {
             let mut out = Vec::new();
             for spec in &specs {
                 match spec {
-                    AtSpec::Ticks(r) => out.extend(resolve_ticks(r, last_tick)),
+                    AtSpec::Ticks(r) => out.extend(resolve_tick_range(r, last_tick)),
                     AtSpec::Cycles(r) => {
                         // Nth posedge-clock cycle → its tick.
                         let i = *r.0.start() as usize;
@@ -174,17 +173,6 @@ fn parse_at_tokens(tokens: &[String]) -> Result<Vec<AtSpec>, WaveError> {
         }
     }
     Ok(out)
-}
-
-/// Expand a bare tick range: a `~N` sentinel resolves against the last tick,
-/// open-ended ranges clamp to it.
-fn resolve_ticks(r: &SerdeRange<u64>, last_tick: u64) -> Vec<u64> {
-    if let Some(n) = r.tail_n() {
-        let start = last_tick.saturating_sub(n - 1);
-        return (start..=last_tick).collect();
-    }
-    let end = (*r.0.end()).min(last_tick);
-    SerdeRange(*r.0.start()..=end).resolve()
 }
 
 fn sig_val(sig: &wellen::Signal, tt_idx: u32, radix: crate::radix::Radix) -> super::output::Val {

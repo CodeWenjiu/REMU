@@ -124,8 +124,10 @@ impl Pulse {
                 &args.scope,
                 &args.signals,
                 args.cycles,
+                args.at,
                 &args.mark,
                 args.out.as_deref(),
+                args.px_per_sample,
             ),
             Command::Diff(args) => cmd::run_diff(self.json, &args),
             Command::Property(args) => self.property(
