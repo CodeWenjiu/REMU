@@ -1,7 +1,18 @@
-# 编译并打开实验报告；默认 prj1，可选 prj2。
-lab name="prj1":
-    typst compile exp/reports/{{name}}.typ
-    xdg-open exp/reports/{{name}}.pdf
+# 编译并打开实验报告；默认 lab1，波形由 Typst 插件从 reports/waves 读取。
+lab name="lab1":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    reports=exp/reports
+    if [[ ! -e "$reports/waves" ]]; then
+        ln -sfn "${CAPD_LAB:-$HOME/project/capd-lab}/fpga/sim_out" "$reports/waves"
+    fi
+    typst compile --root "$reports" "$reports/{{name}}/{{name}}.typ"
+    xdg-open "$reports/{{name}}/{{name}}.pdf"
+
+# 重新构建 Typst 波形插件；pulse_wave 的绘图代码改动后运行。
+wave-plugin:
+    cargo build --release -Zbuild-std=std,panic_abort --target wasm32-unknown-unknown -p pulse_plugin
+    install -m 644 ../../target/wasm32-unknown-unknown/release/pulse_plugin.wasm exp/reports/wave.wasm
 
 # 渲染并打开课程 LaTeX 模板示例。
 latex-example:

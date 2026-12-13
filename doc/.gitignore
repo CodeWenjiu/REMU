@@ -1,5 +1,5 @@
 # Course handouts, slides and generated artifacts are local inputs.
-# Text sources (report .typ/.md/.py and waveform .svg) are versioned.
+# Report sources and the committed Typst wasm plugin are versioned.
 *.pdf
 *.pptx
 *.zip
@@ -15,6 +15,9 @@
 *.log
 *.out
 *.toc
+
+# Symlink to the course simulation outputs, created by `just lab`.
+architecture/exp/reports/waves
 
 # Extracted copy of the course LaTeX template; the zip is the source of truth.
 ucas-cod-lab-report/

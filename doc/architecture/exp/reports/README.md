@@ -1,42 +1,47 @@
-# 实验项目 1 / 2 报告源文件
+# UCAS computer-architecture lab reports
 
-两份报告用 Typst 生成，版式与 `doc/architecture/exp/ucas-cod-lab-report.zip`
-里的 LaTeX 模板一致：A4、2 cm 左右边距、2.5 cm 上下边距、封面信息表、
-三条提交说明和四节正文。
+One PDF per lab. Sources and the generated PDF live in the matching `labN/`
+folder:
 
-```sh
-cd ~/project/chip-dev/nzea
-nix develop --command bash -c 'typst compile doc/architecture/exp/reports/prj1.typ'
-nix develop --command bash -c 'typst compile doc/architecture/exp/reports/prj2.typ'
+- `lab1/` — 实践题目一 处理器核设计: register file, ALU and the single-cycle
+  RV32I processor. Source `lab1.typ`.
+- `lab2/` — 实践题目二 gem5. Source material is in `~/project/capd-lab/Gem5-lab/`.
+- `lab3/` — 实践题目三 HLS GEMM + DistilBERT. Source `lab3.typ`; code in
+  `~/project/capd-lab/acc/`.
+
+`lab-report.typ` is the shared layout mirroring the course LaTeX template.
+Waveform dumps are not copied into the repository: they stay under
+`${CAPD_LAB:-$HOME/project/capd-lab}/fpga/sim_out`, and `just lab` creates the
+git-ignored `reports/waves` symlink to that directory on first use.
+
+`lab-report.typ` also defines `wave()`, which renders a waveform figure through
+`wave.wasm`. The wasm is a Typst plugin built from `crates/pulse/plugin` on top
+of `pulse_wave`'s plot renderer: Typst reads the VCD/FST bytes and hands them to
+the plugin with a JSON spec, so rendering a figure runs no external tool. Each
+lab declares its figures inline:
+
+```typst
+#wave(
+  "waves/alu/dump.vcd",
+  "alu_test",
+  ("ALUop", "A", "B", "Result", "CarryOut", "Overflow"),
+  at: "5330-5410",
+  px: 6,
+  caption: [ADD 组],
+) <fig-alu-add>
 ```
 
-生成的 `prj1.pdf` / `prj2.pdf` 复制到课程仓库：
+Paths are relative to this directory (`lab-report.typ` contains the `read`).
+Rebuild the plugin with `just wave-plugin` after changing `pulse_wave`, and
+commit the refreshed `reports/wave.wasm`.
+
+Build a report from the repository root (the `reports/waves` symlink must
+exist; `just lab` creates it on first use):
 
 ```sh
-mkdir -p ~/project/capd-lab/reports
-cp doc/architecture/exp/reports/prj1.pdf ~/project/capd-lab/reports/
-cp doc/architecture/exp/reports/prj2.pdf ~/project/capd-lab/reports/
+nix develop --command bash -c 'typst compile --root doc/architecture/exp/reports doc/architecture/exp/reports/lab1/lab1.typ'
 ```
 
-报告里的姓名、学号、专业目前填的是：
-
-- 姓名：林锦晖
-- 学号：2026E8013282144
-- 专业：计算机科学与技术
-
-实验耗时在 `prj1.typ` / `prj2.typ` 的 `hours:` 参数里，当前是空白下划线。
-
-波形图由 `wave_svg.py` 从课程 testbench 的 VCD/FST 生成：
-
-```sh
-nix develop --command bash -c 'cargo build --release --quiet -p pulse_cli'
-nix develop --command bash -c '
-  python3 doc/architecture/exp/reports/wave_svg.py \
-    --pulse target/release/pulse_cli \
-    --wave ~/project/capd-lab/fpga/sim_out/alu/dump.vcd \
-    --scope alu_test --signals ALUop,A,B,Result,CarryOut,Overflow \
-    --at 5330-5410 --out doc/architecture/exp/reports/assets/alu_add.svg'
-'
-```
-
-其余波形窗口与信号名见 `wave_svg.py` 的调用记录和报告正文。
+From `doc/architecture`, `just lab` builds `lab1` and opens it; pass `lab2` or
+`lab3` to build those reports. The submitted copy is named `prjN.pdf` (`prj1.pdf`
+for lab1, `prj3.pdf` for lab3) in the course repository's `reports/` directory.

@@ -1,7 +1,35 @@
-// Shared layout for the two UCAS computer-organization lab reports.
+// Shared layout for the UCAS computer-architecture lab reports.
 // The visual language follows the course's LaTeX template: A4, 2 cm side
 // margins, 2.5 cm top/bottom, a centred two-line title, the info fields and
 // the three submission notes on page 1, then the same four sections.
+
+#let wave-plugin = plugin("wave.wasm")
+
+// Waveform figure: the dump may be VCD or FST; the wasm plugin samples the
+// tick window and returns an SVG, so the build invokes no external tool.
+#let wave(
+  path,
+  scope,
+  signals,
+  at: none,
+  px: 6,
+  caption: none,
+) = figure(
+  image(
+    wave-plugin.render(
+      read(path, encoding: none),
+      bytes(json.encode((
+        scope: scope,
+        signals: signals,
+        at: at,
+        px: px,
+      ))),
+    ),
+    format: "svg",
+    width: 100%,
+  ),
+  caption: caption,
+)
 
 #let ink = luma(20)
 #let muted = luma(90)
@@ -43,6 +71,10 @@
   major: "计算机科学与技术",
   body,
 ) = {
+  assert(
+    hours != "______",
+    message: "lab-report: set hours (实验所耗时间)",
+  )
   set page(
     paper: "a4",
     margin: (x: 2cm, y: 2.5cm),
