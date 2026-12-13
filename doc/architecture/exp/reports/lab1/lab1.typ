@@ -3,7 +3,7 @@
 #show: lab-report.with(
   lab-num: 1,
   lab-name: "处理器核设计",
-  hours: 40,
+  hours: 24,
 )
 
 = 一、逻辑电路结构与仿真波形
