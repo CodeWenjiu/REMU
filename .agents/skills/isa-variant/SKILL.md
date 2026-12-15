@@ -58,14 +58,14 @@ Example: `RV64IM_zve32x_zvl128b`.
 
    **remu** (`remu_harness/src/isa_dispatch.rs`):
    - add a `RemuIsaKind` variant and a `from_isa_spec_or_panic` match arm
-   - add the `dispatch_remu!` arm in `remu_cli/src/boot/mod.rs`
-   - import the alias in `remu_cli/src/boot/mod.rs`
+   - add the `dispatch_remu!` arm in `remu_tui/src/boot/mod.rs`
+   - import the alias in `remu_tui/src/boot/mod.rs`
 
    **nzea** (`remu_simulator/simulators/nzea/src/supported_isa.rs`):
    - add a `NzeaIsaKind` variant and a `try_from_isa_spec` match arm
    - add `impl NzeaIsa for <Alias> {}` in `nzea_ffi.rs` if the DPI channel
      supports its XLEN
-   - add the `dispatch_nzea!` arm in `remu_cli/src/boot/mod.rs`
+   - add the `dispatch_nzea!` arm in `remu_tui/src/boot/mod.rs`
    - nzea's model key comes from `P::ISA::ISA_STR`; it must match what
      nzea's `just dump --isa <str>` accepts
 

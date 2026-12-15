@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::Arc;
 
 use colored::Colorize;
 use remu_fmt::ByteGuesser;
@@ -12,8 +13,11 @@ use tabled::{
     settings::{Color, Style, object::Columns},
 };
 
+pub(crate) type TracerSink = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub(crate) struct CLITracer {
     guesser: ByteGuesser,
+    sink: TracerSink,
 }
 
 fn fmt_range_begin_end(r: &Range<usize>) -> String {
@@ -189,7 +193,7 @@ impl CLITracer {
 
 impl Tracer for CLITracer {
     fn print(&self, message: &str) {
-        println!("{}", message);
+        self.emit(message);
     }
 
     fn mem_print(&self, begin: usize, data: &[u8], result: Result<(), Box<dyn DynDiagError>>) {
@@ -202,7 +206,7 @@ impl Tracer for CLITracer {
                 table.modify(Columns::one(1), Color::FG_CYAN);
                 table.modify(Columns::one(2), Color::FG_BLUE);
                 table.modify(Columns::one(3), Color::FG_BRIGHT_WHITE);
-                println!("{table}");
+                self.emit(&format!("{table}"));
             }
             Err(err) => self.deal_error(err),
         }
@@ -210,11 +214,11 @@ impl Tracer for CLITracer {
 
     fn mem_show(&self, begin: usize, data: Result<remu_isa::AllUsize, Box<dyn DynDiagError>>) {
         match data {
-            Ok(value) => println!(
+            Ok(value) => self.emit(&format!(
                 "{}: {}",
                 format!("0x{:08x}", begin).yellow(),
                 format!("{}", value).blue()
-            ),
+            )),
             Err(err) => self.deal_error(err),
         }
     }
@@ -228,12 +232,10 @@ impl Tracer for CLITracer {
         table.with(Style::rounded());
         table.modify(Columns::one(0), Color::FG_YELLOW);
         table.modify(Columns::one(1), Color::FG_CYAN);
-        println!("{table}");
+        self.emit(&format!("{table}"));
     }
 
     fn reg_print(&self, regs: &[(Gpr, remu_isa::AllUsize); 32], range: Range<usize>) {
-        // `range` is a half-open index range over the regs slice (start..end).
-        // Clamp to slice bounds to avoid panics and make UX nicer.
         let start = range.start.min(regs.len());
         let end = range.end.min(regs.len());
 
@@ -244,26 +246,30 @@ impl Tracer for CLITracer {
         table.with(Style::rounded());
         table.modify(Columns::one(0), Color::FG_YELLOW);
         table.modify(Columns::one(1), Color::FG_CYAN);
-        println!("{table}");
+        self.emit(&format!("{table}"));
     }
 
     fn reg_show(&self, index: Gpr, data: remu_isa::AllUsize) {
-        println!(
+        self.emit(&format!(
             "index: {}, data: {}",
             format!("{}", index).yellow(),
             format!("{}", data).blue()
-        )
+        ));
     }
 
     fn reg_show_pc(&self, data: remu_isa::AllUsize) {
-        println!("pc: {}", format!("{}", data).blue())
+        self.emit(&format!("pc: {}", format!("{}", data).blue()));
     }
 
     fn reg_show_fpr(&self, index: usize, data: u32) {
         let name = Fpr::from_repr(index)
             .map(|f| f.to_string())
             .unwrap_or_else(|| format!("f{index}"));
-        println!("{}: {}", name.yellow(), format!("0x{:08x}", data).blue())
+        self.emit(&format!(
+            "{}: {}",
+            name.yellow(),
+            format!("0x{:08x}", data).blue()
+        ));
     }
 
     fn reg_print_fpr(&self, regs: &[(usize, u32)], _range: Range<usize>) {
@@ -280,15 +286,15 @@ impl Tracer for CLITracer {
         table.with(Style::rounded());
         table.modify(Columns::one(0), Color::FG_YELLOW);
         table.modify(Columns::one(1), Color::FG_CYAN);
-        println!("{table}");
+        self.emit(&format!("{table}"));
     }
 
     fn reg_show_vr(&self, index: usize, data: &[u8]) {
-        println!(
+        self.emit(&format!(
             "{}: {}",
             format!("v{index}").yellow(),
             format!("0x{}", fmt_vr_hex(data)).blue()
-        );
+        ));
     }
 
     fn reg_print_vr(&self, regs: &[(usize, Vec<u8>)], _range: Range<usize>) {
@@ -303,25 +309,25 @@ impl Tracer for CLITracer {
         table.with(Style::rounded());
         table.modify(Columns::one(0), Color::FG_YELLOW);
         table.modify(Columns::one(1), Color::FG_CYAN);
-        println!("{table}");
+        self.emit(&format!("{table}"));
     }
 
     fn disasm(&self, pc: u64, inst: u32) {
         let result = match self.guesser.disassemble(pc, inst) {
             Ok(disasm) => disasm,
-            Err(_) => format!("unknown"),
+            Err(_) => String::from("unknown"),
         };
-        println!(
+        self.emit(&format!(
             "pc: {}, inst: {}, disasm: {}",
             format!("0x{:08x}", pc).blue(),
             format!("0x{:08x}", inst).cyan(),
             result.bright_white()
-        );
+        ));
     }
 
     fn breakpoint_print(&self, addrs: &[u32]) {
         if addrs.is_empty() {
-            println!("{}", "no breakpoints".yellow());
+            self.emit(&format!("{}", "no breakpoints".yellow()));
             return;
         }
         #[derive(Tabled)]
@@ -335,7 +341,7 @@ impl Tracer for CLITracer {
             format!("{}", i + 1)
         }
         fn display_addr(addr: &u32) -> String {
-            format!("0x{:08x}", addr).to_string()
+            format!("0x{:08x}", addr)
         }
         let rows: Vec<BreakpointRow> = addrs
             .iter()
@@ -346,7 +352,7 @@ impl Tracer for CLITracer {
         table.with(Style::rounded());
         table.modify(Columns::one(0), Color::FG_YELLOW);
         table.modify(Columns::one(1), Color::FG_CYAN);
-        println!("{table}");
+        self.emit(&format!("{table}"));
     }
 
     fn stat_output(&self, groups: &[StatGroup]) {
@@ -355,9 +361,13 @@ impl Tracer for CLITracer {
 }
 
 impl CLITracer {
+    fn emit(&self, message: &str) {
+        (self.sink)(message);
+    }
+
     fn stat_table(&self, groups: &[StatGroup]) {
         if groups.is_empty() {
-            println!("{}", "no statistics".yellow());
+            self.emit(&format!("{}", "no statistics".yellow()));
             return;
         }
         #[derive(Tabled)]
@@ -369,14 +379,13 @@ impl CLITracer {
             if group.entries.is_empty() {
                 continue;
             }
-            // Title: `name — doc`; either half may be absent.
             let title = match (group.name.is_empty(), group.doc.is_empty()) {
                 (true, _) => None,
                 (false, true) => Some(group.name.clone()),
                 (false, false) => Some(format!("{} — {}", group.name, group.doc)),
             };
             if let Some(title) = title {
-                println!("{}", title.cyan().bold());
+                self.emit(&format!("{}", title.cyan().bold()));
             }
             let rows: Vec<StatRow> = group
                 .entries
@@ -390,19 +399,24 @@ impl CLITracer {
             table.with(Style::rounded());
             table.modify(Columns::one(0), Color::FG_YELLOW);
             table.modify(Columns::one(1), Color::FG_CYAN);
-            println!("{table}");
+            self.emit(&format!("{table}"));
         }
     }
 
     fn deal_error(&self, error: Box<dyn DynDiagError>) {
-        println!("{}: {}", "error".red(), error)
+        self.emit(&format!("{}: {}", "error".red(), error));
     }
 }
 
 impl CLITracer {
     pub(crate) fn new(isa: IsaSpec) -> Self {
+        Self::with_sink(isa, Arc::new(|msg| println!("{msg}")))
+    }
+
+    pub(crate) fn with_sink(isa: IsaSpec, sink: TracerSink) -> Self {
         CLITracer {
             guesser: ByteGuesser::new(isa),
+            sink,
         }
     }
 }

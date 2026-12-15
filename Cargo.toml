@@ -7,7 +7,7 @@ members = [
     "remu_types",
     "remu_fmt",
 
-    "remu_cli",
+    "remu_tui",
 
     "remu_debugger",
     "remu_harness",

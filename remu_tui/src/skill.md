@@ -110,9 +110,9 @@ just run-app microbench target=riscv32im --platform spike
 |-----|---------|-------------|
 | `APP…` | required | One CPU per bare token; following `KEY=VALUE` tokens configure it |
 | `--platform` | `remu` | Runtime: remu, qemu, spike, host, rcore (qemu/spike/host/rcore take exactly one app) |
-| `--dev` | false | Debug build of the host `remu_cli` |
+| `--dev` | false | Debug build of the host `remu_tui` |
 | `--batch` | false | Non-interactive: `--batch --startup continue all` |
-| `-- REMU_ARGS…` | — | Extra flags forwarded to `remu_cli` (e.g. `--startup`, another `--node`) |
+| `-- REMU_ARGS…` | — | Extra flags forwarded to `remu_tui` (e.g. `--startup`, another `--node`) |
 
 Per-CPU keys (`KEY=VALUE`, bound to the nearest preceding `APP`):
 
@@ -151,9 +151,9 @@ just clean-app
 
 ***
 
-## Part 2 — remu_cli
+## Part 2 — remu_tui
 
-remu_cli is the command-line interface to the remu simulator/debugger.
+remu_tui is the command-line interface to the remu simulator/debugger.
 
 ### Quick Invocation
 
@@ -162,12 +162,12 @@ remu_cli is the command-line interface to the remu simulator/debugger.
 just run-app hello_world target=riscv32im difftest=remu --batch
 
 # Via cargo directly:
-cargo run -p remu_cli --release -- \
+cargo run -p remu_tui --release -- \
   --node 'elf=path/to/app.elf,isa=riscv32im,platform=nzea,difftest=remu,sim-opt=watchdog=5' \
   --batch --startup '{' continue '}'
 
 # Per-node ISA and device config:
-cargo run -p remu_cli --release -- \
+cargo run -p remu_tui --release -- \
   --node elf=tx.elf,isa=riscv32i,dev-addon=configs/devices/mailbox.conf \
   --node elf=rx.elf,isa=riscv32im,difftest=remu \
   --batch --startup '{' continue all '}'
@@ -231,23 +231,23 @@ Scoping is determined by that node's `platform`.
 
 ```sh
 # Run to completion (drive program with explicit `continue`):
-remu_cli --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=5' \
+remu_tui --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=5' \
   --batch --startup '{' continue '}'
 
 # Step N then stop and dump register before quit:
-remu_cli --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=5' \
+remu_tui --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=5' \
   --batch --startup '{' step 10000 '}' and '{' state reg gpr read x10 '}'
 
 # Warm up, enable waveform, run to completion, print statistics:
-remu_cli --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=5' \
+remu_tui --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=5' \
   --batch --startup '{' step 10000 '}' and '{' func trace wave-form on '}' and '{' continue '}' and '{' stat print '}'
 
 # Watchdog with custom misses × interval (2 × 0.5s = 1s timeout):
-remu_cli --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=2x0.5' \
+remu_tui --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=2x0.5' \
   --batch --startup '{' continue '}'
 
 # Two processors: run both, then focus the second node:
-remu_cli --node 'elf=a.elf' --node 'elf=b.elf' --batch \
+remu_tui --node 'elf=a.elf' --node 'elf=b.elf' --batch \
   --startup '{' continue all '}' and '{' select 1 '}'
 ```
 

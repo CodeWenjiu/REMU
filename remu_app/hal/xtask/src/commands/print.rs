@@ -10,7 +10,7 @@ use crate::paths::Paths;
 use crate::platform::{Platform, PlatformConfig};
 use crate::target::{
     artifact_dir_name, cargo_target_dir_subdir, dev_mode_from_env, merge_cargo_target_rustflags,
-    remu_cli_cargo_release_suffix, resolve_for_hal_dir, resolve_for_workspace_root, REMU_ISA_ENV,
+    remu_tui_cargo_release_suffix, resolve_for_hal_dir, resolve_for_workspace_root, REMU_ISA_ENV,
     ZVE32_TARGET_RUSTFLAGS,
 };
 use crate::util::shell_escape;
@@ -30,7 +30,7 @@ pub(crate) fn run(cmd: PrintCmd) -> ExitCode {
 // rcore is a *platform*, not an app: the M-mode firmware and S-mode kernel
 // are injected by these recipes; the app itself is an ordinary `remu_app_*`
 // package built as a U-mode program (its own linker.ld, base 0x8040_0000)
-// and passed to remu_cli via `--app`.
+// and passed to remu_tui via `--app`.
 
 /// True when the platform is rcore (firmware + kernel injected, app runs in
 /// U mode under the kernel).
@@ -91,7 +91,7 @@ fn print_build_rcore(app: &str) -> ExitCode {
 }
 
 /// `just run-app APP riscv64im --platform rcore`: build firmware + kernel +
-/// user app, then run remu_cli with the kernel as the node ELF and the user
+/// user app, then run remu_tui with the kernel as the node ELF and the user
 /// app as its `app` key (the rcore boot flow).
 ///
 /// Bare run drops into the interactive REPL (no `--startup`), for debugging;
@@ -150,10 +150,10 @@ fn print_run_rcore(
         node.push_str(&format!(",difftest={reference}"));
     }
 
-    let rel = remu_cli_cargo_release_suffix(inv.dev);
+    let rel = remu_tui_cargo_release_suffix(inv.dev);
     let env_prefix = env_export_prefix(&crate::app_caps::app_env(&ws, &app)?);
     print!(
-        "{env_prefix}cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- --node {}",
+        "{env_prefix}cargo run -p remu_tui{rel} --manifest-path {manifest_s} -- --node {}",
         shell_escape(&node)
     );
     for arg in cli_args.iter().filter(|a| a.as_str() != "--") {
@@ -346,7 +346,7 @@ fn spike_isa(target: &str) -> String {
     .to_ascii_uppercase()
 }
 
-/// Build every app, then print one `remu_cli` invocation with one `--node` per
+/// Build every app, then print one `remu_tui` invocation with one `--node` per
 /// app. Each node spec is self-contained; recipe flags are process-global.
 fn print_run_remu_apps(
     inv: &RunAppInvocation,
@@ -452,10 +452,10 @@ fn print_run_remu_apps(
 
     let manifest = ws.join("Cargo.toml");
     let manifest_s = shell_escape(manifest.to_str().expect("utf-8"));
-    let rel = remu_cli_cargo_release_suffix(inv.dev);
+    let rel = remu_tui_cargo_release_suffix(inv.dev);
     let env_prefix = env_export_prefix(&runtime_env);
     println!(
-        "{env_prefix}cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- {nodes}{extra_s}"
+        "{env_prefix}cargo run -p remu_tui{rel} --manifest-path {manifest_s} -- {nodes}{extra_s}"
     );
     Ok(())
 }
@@ -608,13 +608,13 @@ fn print_run_remu(args: RunRemuArgs) -> ExitCode {
     let manifest_s = shell_escape(manifest.to_str().expect("utf-8"));
     let node = format!("elf={},isa={isa}", elf_abs.display());
 
-    let rel = remu_cli_cargo_release_suffix(dev_mode_from_env());
+    let rel = remu_tui_cargo_release_suffix(dev_mode_from_env());
     print!(
-        "cargo run -p remu_cli{rel} --manifest-path {manifest_s} -- --node {}",
+        "cargo run -p remu_tui{rel} --manifest-path {manifest_s} -- --node {}",
         shell_escape(&node)
     );
 
-    for arg in args.remu_cli_args {
+    for arg in args.remu_tui_args {
         print!(" {}", shell_escape(&arg));
     }
     println!();

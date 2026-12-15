@@ -17,7 +17,7 @@ pub(crate) const CARGO_TARGET_RUSTFLAGS_RV32IM_ENV: &str =
 pub(crate) const CARGO_TARGET_DIR_SUBDIR_APP: &str = "app";
 pub(crate) const CARGO_TARGET_DIR_SUBDIR_ZVE: &str = "app_zve32x";
 pub(crate) const REMU_ISA_ENV: &str = "REMU_ISA";
-/// When set (value ignored), `print run-remu` omits `--release` for **host** `cargo run -p remu_cli` only.
+/// When set (value ignored), `print run-remu` omits `--release` for **host** `cargo run -p remu_tui` only.
 /// Embedded `remu_app_*` builds always use `--release` (see `print run-app` / `print build-app`).
 pub(crate) const DEV_ENV: &str = "DEV";
 
@@ -26,8 +26,8 @@ pub(crate) fn dev_mode_from_env() -> bool {
     std::env::var(DEV_ENV).is_ok()
 }
 
-/// Host `remu_cli` only: `""` or `" --release"` for `cargo run -p remu_cli …`.
-pub(crate) fn remu_cli_cargo_release_suffix(dev: bool) -> &'static str {
+/// Host `remu_tui` only: `""` or `" --release"` for `cargo run -p remu_tui …`.
+pub(crate) fn remu_tui_cargo_release_suffix(dev: bool) -> &'static str {
     if dev {
         ""
     } else {
@@ -42,7 +42,7 @@ pub(crate) struct CargoTarget {
     pub zve: bool,
     /// When `zve`, which `CARGO_TARGET_*_RUSTFLAGS` receives [`ZVE32_TARGET_RUSTFLAGS`].
     pub zve_cargo_rustflags_env: Option<&'static str>,
-    /// Passed to `remu_cli --isa` via [`REMU_ISA_ENV`] so it matches the built ELF.
+    /// Passed to `remu_tui --isa` via [`REMU_ISA_ENV`] so it matches the built ELF.
     pub remu_isa: Option<String>,
 }
 

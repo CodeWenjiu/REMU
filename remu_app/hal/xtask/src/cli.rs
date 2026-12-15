@@ -227,7 +227,7 @@ impl RunAppArgs {
 }
 
 impl RunAppInvocation {
-    /// The user's remu_cli args plus the `--batch` convenience.
+    /// The user's remu_tui args plus the `--batch` convenience.
     pub(crate) fn forwarded_cli_args(&self) -> Vec<String> {
         let mut out = self.cli_args.clone();
         if self.batch {
@@ -267,9 +267,9 @@ fn take_value(raw: &[String], i: &mut usize, flag: &str) -> Result<String, Strin
 #[derive(Debug, clap::Args)]
 pub(crate) struct RunRemuArgs {
     pub elf_path: PathBuf,
-    /// Extra args forwarded to remu_cli (already tokenized by caller).
+    /// Extra args forwarded to remu_tui (already tokenized by caller).
     #[arg(last = true)]
-    pub remu_cli_args: Vec<String>,
+    pub remu_tui_args: Vec<String>,
 }
 
 #[cfg(test)]
@@ -339,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn splits_remu_cli_args_after_the_first_unknown_flag() {
+    fn splits_remu_tui_args_after_the_first_unknown_flag() {
         let inv = parse(&["hello", "--", "--isa", "riscv32i"]).unwrap();
 
         assert_eq!(inv.apps[0].name, "hello");

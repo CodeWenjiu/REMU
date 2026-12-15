@@ -96,7 +96,7 @@ address needs to be configured — the firmware runs first and hands over to the
 program itself.
 
 ```sh
-remu_cli --firmware remu_firmware --node kernel.elf --app hello.elf --isa riscv64im --platform remu ...
+remu_tui --firmware remu_firmware --node kernel.elf --app hello.elf --isa riscv64im --platform remu ...
 ```
 
 All images load at their own link addresses (firmware at the reset region

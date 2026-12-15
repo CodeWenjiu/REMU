@@ -43,7 +43,7 @@ Entries use the same vocabulary as xtask target arguments (`riscv32i` / `riscv32
 
 When the requested target is not in the list, `xtask print run-app` / `build-app` (and therefore `just run-app` / `just build-app`) fail **before** invoking cargo with a message listing the supported targets. `xtask print check-app <name> <target>` is a validation-only variant used by the host branch of `just run-app`.
 
-`remu-cargo-runner.sh` **unsets `CARGO_TARGET_DIR`** before building/running host `remu_cli`: otherwise that variable leaks from embedded `cargo run` and host artifacts would live under `target/app*`, so `clean-app` would delete them and force a full `remu_cli` rebuild.
+`remu-cargo-runner.sh` **unsets `CARGO_TARGET_DIR`** before building/running host `remu_tui`: otherwise that variable leaks from embedded `cargo run` and host artifacts would live under `target/app*`, so `clean-app` would delete them and force a full `remu_tui` rebuild.
 
 ### Manual Zve (no xtask)
 

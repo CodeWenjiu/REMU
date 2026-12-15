@@ -70,7 +70,7 @@ Full matrix details and target-string handling live in [`remu_app/hal/remu_hal/R
 
 | Area | Role |
 |------|------|
-| `remu_cli` / `remu_debugger` | Interactive shell and debugging commands |
+| `remu_tui` / `remu_debugger` | Interactive shell and debugging commands |
 | `remu_simulator` | Simulator abstraction and concrete backends: `simulators/remu`, `simulators/spike`, `simulators/nzea` |
 | `remu_state`, `remu_types`, `remu_isa` | Architectural state, buses/devices, ISA typing |
 | `remu_app/{hal,libs,bins}` | Embedded HAL (`riscv-rt`, `embedded-hal`, `embedded-io`, …) and runnable `no_std` apps: `hello_world`, `collection`, `display`/`shader`, `microbench`, `mnist`, `nes`, `slint` — **[remu_app/hal/remu_hal/README.md](remu_app/hal/remu_hal/README.md)** · [中文](remu_app/hal/remu_hal/README_zh.md) |
@@ -99,9 +99,9 @@ Day-to-day commands go through **[just](https://github.com/casey/just)** using t
 | Recipe | What it does |
 |--------|----------------|
 | `just` | List all recipes |
-| `just build` | Debug build: `cargo build -p remu_cli` |
-| `just run -- ARGS…` | **Release** `remu_cli` with `RUST_BACKTRACE=1` |
-| `just dev -- ARGS…` | **Debug** `remu_cli` with `RUST_BACKTRACE=1` |
+| `just build` | Debug build: `cargo build -p remu_tui` |
+| `just run -- ARGS…` | **Release** `remu_tui` with `RUST_BACKTRACE=1` |
+| `just dev -- ARGS…` | **Debug** `remu_tui` with `RUST_BACKTRACE=1` |
 | `just build-app APP [TARGET]` | Build embedded crate `remu_app_{APP}` via **xtask** (default target `riscv32i`) |
 | `just run-app APP…` | Build one app per CPU and run them under remu; per-CPU keys: `target`, `backend`, `difftest`, `sim-opt` (see [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md) for target shorthands e.g. `riscv32im_zve32x_zvl128b`) |
 | `just clean-app` | Remove `target/app` and `target/app_zve32x` |
@@ -124,7 +124,7 @@ just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # cr
 
 | `--platform` | Behavior |
 |--------------|----------|
-| `remu` (default) | Run under `remu_cli` with the built-in simulator |
+| `remu` (default) | Run under `remu_tui` with the built-in simulator |
 | `spike` | Build a Spike-appropriate ELF and run it under the native `spike` binary with `--real-time-clint` |
 | `qemu` | Run under `qemu-system-riscv32` |
 | `host` | Run the app natively on the host (Rust `std`) — no simulator |
@@ -133,9 +133,9 @@ just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # cr
 
 | Flag | Effect |
 |------|--------|
-| `--dev` | Run the host `remu_cli` in debug mode (`cargo run` without `--release`); the embedded `remu_app_*` stays `--release` |
+| `--dev` | Run the host `remu_tui` in debug mode (`cargo run` without `--release`); the embedded `remu_app_*` stays `--release` |
 | `--batch` | Non-interactive: adds `--batch --startup continue all` |
-| `-- REMU_ARGS…` | Forward extra flags to `remu_cli` (e.g. `--startup`, another `--node`) |
+| `-- REMU_ARGS…` | Forward extra flags to `remu_tui` (e.g. `--startup`, another `--node`) |
 
 Each `APP` is one self-contained CPU; following `KEY=VALUE` tokens configure it: `target`, `backend`, `difftest`, `app-args`, `sim-opt`. There are no shared runtime defaults.
 
@@ -162,8 +162,8 @@ Other recipes (`look`, `step-sizes`, …) are for profiling / asm inspection—r
 ### Plain Cargo (inside the shell)
 
 ```bash
-cargo build --release -p remu_cli
-cargo run -p remu_cli --release -- …
+cargo build --release -p remu_tui
+cargo run -p remu_tui --release -- …
 ```
 
 ---

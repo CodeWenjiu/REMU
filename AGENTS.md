@@ -3,7 +3,7 @@
 ## Project Structure & Module Organization
 This repository is a Rust workspace (Edition 2024, nightly toolchain) centered on a RISC-V simulator/debugger stack.
 
-- `remu_cli`, `remu_debugger`: interactive CLI and command handling.
+- `remu_tui`, `remu_debugger`: interactive CLI and command handling.
 - `remu_simulator`: simulator abstraction and backends (`simulators/remu`, `simulators/spike`, `simulators/nzea`).
 - `remu_isa`: ISA type definitions (IsaDef trait, register types, Xlen, extension configs).
 - `remu_state`, `remu_types`, `remu_fmt`, `remu_macro`, `remu_logger`: shared state, utility types, formatting/parsing, macros, logging.
@@ -143,14 +143,14 @@ This prevents error details from being printed twice — once by the layer that 
 
 Use `just` recipes for day-to-day work:
 
-- `just build`: build `remu_cli` in debug mode.
+- `just build`: build `remu_tui` in debug mode.
 - `just dev -- <args>`: run debug CLI with backtraces.
 - `just run -- <args>`: run release CLI with backtraces.
 - `just build-app <app> [target]`: build embedded app via `xtask`.
 - `just run-app <app> [target=...]...`: build one app per CPU and run them under the selected platform/ISA target.
 - `just clean-app` / `just clean-all`: remove app artifacts / full workspace artifacts.
 
-Direct Cargo examples: `cargo test --workspace`, `cargo run -p remu_cli --release -- --help`.
+Direct Cargo examples: `cargo test --workspace`, `cargo run -p remu_tui --release -- --help`.
 
 ## Coding Style & Naming Conventions
 - Follow Rust defaults: 4-space indentation, `snake_case` for functions/modules, `PascalCase` for types/traits, `SCREAMING_SNAKE_CASE` for constants.

@@ -108,7 +108,7 @@ pub fn spawn<C: PlatformConfig>(
         .name(format!("remu-node-{id}"))
         .stack_size(STACK_SIZE)
         .spawn(move || {
-            let tracer = make_tracer(&option);
+            let tracer = make_tracer(id, &option);
             let mut machine = Machine::<C>::new(option, tracer, stop_thread);
             while let Ok(cmd) = cmd_rx.recv() {
                 let event = match cmd {
@@ -187,6 +187,31 @@ impl Node {
     pub(crate) fn wait(&self) -> Result<RunOutcome, HarnessError> {
         self.pending.store(false, Ordering::SeqCst);
         self.wait_event()
+    }
+
+    pub(crate) fn is_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn try_wait(&self) -> Option<Result<RunOutcome, HarnessError>> {
+        if !self.pending.load(Ordering::Acquire) {
+            return None;
+        }
+        match self.evt_rx.try_recv() {
+            Ok(NodeEvent::Ran(result)) => {
+                self.pending.store(false, Ordering::SeqCst);
+                Some(result)
+            }
+            Ok(NodeEvent::Replied(result)) => {
+                self.pending.store(false, Ordering::SeqCst);
+                Some(result.map(|()| RunOutcome::Done))
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.pending.store(false, Ordering::SeqCst);
+                Some(Err(HarnessError::NodeGone(self.id)))
+            }
+        }
     }
 
     /// Wait for an outstanding [`Node::start`], if any.

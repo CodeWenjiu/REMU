@@ -52,6 +52,34 @@ pub fn set_logger(
     Ok((stdout_guard, file_guard))
 }
 
+#[tracing::instrument]
+pub fn set_file_logger(
+    log_dir: impl AsRef<Path> + std::fmt::Debug,
+    file_name: &str,
+) -> Result<WorkerGuard> {
+    let file_appender = tracing_appender::rolling::never(log_dir, file_name);
+    let (file, file_guard) = tracing_appender::non_blocking(file_appender);
+
+    let env_filter = EnvFilter::builder()
+        .with_default_directive(tracing::Level::INFO.into())
+        .from_env_lossy()
+        .add_directive("mio=warn".parse()?);
+
+    let file_layer = tracing_subscriber::fmt::layer()
+        .with_writer(file)
+        .with_ansi(false)
+        .with_file(true)
+        .with_line_number(true)
+        .with_target(true);
+
+    Registry::default()
+        .with(env_filter)
+        .with(file_layer)
+        .try_init()?;
+
+    Ok(file_guard)
+}
+
 #[macro_export]
 macro_rules! init_logger {
     ($dir:expr, $file:expr) => {

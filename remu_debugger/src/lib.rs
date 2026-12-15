@@ -17,11 +17,14 @@ pub use flow::option::{DebuggerOption, NodeSpec};
 
 pub use remu_harness::ErrorStyle;
 use remu_harness::{CpuOption, Harness, NodeId, NodeSpawner, NodeState};
-pub use remu_harness::{HaltReason, Interrupt, PlatformConfig, RunOutcome, StatArgs, StatOutput};
+pub use remu_harness::{
+    Console, HaltReason, Interrupt, PlatformConfig, RunOutcome, StatArgs, StatOutput,
+};
+pub use remu_harness::NodeState as DebuggerNodeState;
 
 use crate::output::{HubConsole, OutputHub};
 pub use remu_types::ExitCode;
-use remu_types::{Platform, TracerDyn};
+use remu_types::TracerDyn;
 
 /// What the CLI should do after running startup commands.
 pub enum StartupDecision {
@@ -34,25 +37,27 @@ pub enum StartupDecision {
     ExitErr,
 }
 
+pub enum ParsedItem {
+    Run(Command),
+    Display(String),
+}
+
 pub struct Debugger {
     harness: Harness,
     /// Processor that inspection commands target; changed by `select`.
     focus: NodeId,
     /// Per-node console output (live view + buffered tails).
     output: Arc<OutputHub>,
-    /// Backend platform of every CPU, in node order (for the prompt).
-    platforms: Vec<Platform>,
 }
 
 impl Debugger {
     pub fn new(
         opt: DebuggerOption,
-        make_tracer: impl Fn(&CpuOption) -> TracerDyn + Send + Sync + 'static,
+        make_tracer: impl Fn(NodeId, &CpuOption) -> TracerDyn + Send + Sync + 'static,
         interrupt: Arc<Interrupt>,
         spawner: Arc<NodeSpawner>,
     ) -> Self {
         let sim = opt.simulator_option();
-        let platforms = sim.cpus.iter().map(|cpu| cpu.platform).collect();
         let harness = Harness::new(sim, make_tracer, interrupt, spawner);
         let output = Arc::new(OutputHub::new(
             harness.node_ids().count(),
@@ -65,14 +70,124 @@ impl Debugger {
             harness,
             focus: NodeId(0),
             output,
-            platforms,
         }
     }
 
-    /// The backend platform of the focused processor.
     #[inline(always)]
-    pub fn focus_platform(&self) -> Platform {
-        self.platforms[self.focus.0]
+    pub fn node_state(&self, id: NodeId) -> Option<NodeState> {
+        self.harness.node_state(id)
+    }
+
+    #[inline(always)]
+    pub fn is_node_running(&self, id: NodeId) -> bool {
+        self.harness.is_pending(id) || self.harness.node_state(id) == Some(NodeState::Running)
+    }
+
+    #[inline(always)]
+    pub fn contains_node(&self, id: NodeId) -> bool {
+        self.harness.contains(id)
+    }
+
+    pub fn set_console(
+        &self,
+        make: impl FnMut(NodeId) -> Arc<dyn Console>,
+    ) -> Result<(), DebuggerError> {
+        self.harness
+            .set_console(make)
+            .map_err(DebuggerError::CommandExec)
+    }
+
+    pub fn start_node(&self, id: NodeId, max_steps: Option<usize>) -> Result<(), DebuggerError> {
+        self.ensure_idle(&[id])?;
+        self.harness
+            .start(id, max_steps)
+            .map_err(DebuggerError::CommandExec)
+    }
+
+    pub fn try_wait_node(&self, id: NodeId) -> Option<Result<RunOutcome, DebuggerError>> {
+        self.harness
+            .try_wait(id)
+            .map(|r| r.map_err(DebuggerError::CommandExec))
+    }
+
+    pub fn trip_stop_node(&self, id: NodeId) -> Result<(), DebuggerError> {
+        self.harness
+            .trip_stop(id)
+            .map_err(DebuggerError::CommandExec)
+    }
+
+    pub fn trip_stop_all(&self) {
+        self.harness.trip_stop_all();
+    }
+
+    pub fn parse_command_line(&self, line: &str) -> Result<Vec<ParsedItem>, DebuggerError> {
+        let expr = compound_command::parse_expression(line)?;
+        self.parse_expr_items(&expr)
+    }
+
+    pub fn parse_startup(&self, startup: &[String]) -> Result<Vec<ParsedItem>, DebuggerError> {
+        let expr = compound_command::startup_to_expr(startup)?;
+        self.parse_expr_items(&expr)
+    }
+
+    fn parse_expr_items(&self, expr: &CommandExpr) -> Result<Vec<ParsedItem>, DebuggerError> {
+        let CommandExpr { first, tail } = expr;
+        let mut out = Vec::new();
+        for block in std::iter::once(first).chain(tail.iter().map(|(_, b)| b)) {
+            if block.is_empty() {
+                continue;
+            }
+            let mut argv = Vec::with_capacity(block.len() + 1);
+            argv.push(env!("CARGO_PKG_NAME").to_string());
+            argv.extend_from_slice(block);
+
+            match DebuggerCommand::try_parse_from(argv) {
+                Ok(v) => out.push(ParsedItem::Run(v.command)),
+                Err(e) if is_display_request(&e) => {
+                    out.push(ParsedItem::Display(render_clap_error(&e)));
+                }
+                Err(e) => return Err(DebuggerError::CommandParse(render_clap_error(&e))),
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn exec_sync_on(&self, id: NodeId, command: Command) -> Result<(), DebuggerError> {
+        self.ensure_idle(&[id])?;
+        match command {
+            Command::Func { subcmd } => self
+                .harness
+                .func(id, subcmd)
+                .map_err(DebuggerError::CommandExec),
+            Command::State { subcmd } => self
+                .harness
+                .state(id, subcmd)
+                .map_err(DebuggerError::CommandExec),
+            Command::RefState { subcmd } => self
+                .harness
+                .ref_state(id, subcmd)
+                .map_err(DebuggerError::CommandExec),
+            Command::Breakpoint { subcmd } => match subcmd {
+                BreakpointCmd::Set { addr } => self
+                    .harness
+                    .set_breakpoint(id, addr)
+                    .map_err(DebuggerError::CommandExec),
+                BreakpointCmd::Del { addr } => self
+                    .harness
+                    .del_breakpoint(id, addr)
+                    .map_err(DebuggerError::CommandExec),
+                BreakpointCmd::Print => self
+                    .harness
+                    .print_breakpoints(id)
+                    .map_err(DebuggerError::CommandExec),
+            },
+            Command::Stat(args) => self
+                .harness
+                .stat(id, args)
+                .map_err(DebuggerError::CommandExec),
+            Command::Quit => Err(DebuggerError::ExitRequested),
+            _ => Ok(()),
+        }
     }
 
     /// The processor that inspection commands target.
@@ -238,7 +353,7 @@ impl Debugger {
 
     fn ensure_idle(&self, ids: &[NodeId]) -> Result<(), DebuggerError> {
         for &id in ids {
-            if self.harness.node_state(id) == Some(NodeState::Running) {
+            if self.is_node_running(id) {
                 return Err(DebuggerError::NodeRunning(id));
             }
         }

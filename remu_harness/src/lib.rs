@@ -44,8 +44,8 @@ impl std::fmt::Display for NodeId {
     }
 }
 
-/// Builds one node's tracer inside that node's thread, from its CPU option.
-pub type TracerFactory = dyn Fn(&CpuOption) -> TracerDyn + Send + Sync;
+/// Builds one node's tracer inside that node's thread, from its node id and CPU option.
+pub type TracerFactory = dyn Fn(NodeId, &CpuOption) -> TracerDyn + Send + Sync;
 
 /// Creates a node thread with the backend chosen by its CPU option.
 pub type NodeSpawner =
@@ -63,7 +63,7 @@ pub struct Harness {
 impl Harness {
     pub fn new(
         opt: SimulatorOption,
-        make_tracer: impl Fn(&CpuOption) -> TracerDyn + Send + Sync + 'static,
+        make_tracer: impl Fn(NodeId, &CpuOption) -> TracerDyn + Send + Sync + 'static,
         interrupt: Arc<Interrupt>,
         spawner: Arc<NodeSpawner>,
     ) -> Self {
@@ -75,7 +75,7 @@ impl Harness {
     /// its output frontend.
     pub fn with_cpus(
         cpus: impl IntoIterator<Item = CpuOption>,
-        make_tracer: impl Fn(&CpuOption) -> TracerDyn + Send + Sync + 'static,
+        make_tracer: impl Fn(NodeId, &CpuOption) -> TracerDyn + Send + Sync + 'static,
         interrupt: Arc<Interrupt>,
         spawner: Arc<NodeSpawner>,
     ) -> Self {
@@ -117,6 +117,25 @@ impl Harness {
     /// Wait for the most recent [`Harness::start`] on `id` to finish.
     pub fn wait(&self, id: NodeId) -> Result<RunOutcome, HarnessError> {
         self.node(id)?.wait()
+    }
+
+    pub fn is_pending(&self, id: NodeId) -> bool {
+        self.nodes.get(id.0).is_some_and(Node::is_pending)
+    }
+
+    pub fn try_wait(&self, id: NodeId) -> Option<Result<RunOutcome, HarnessError>> {
+        self.nodes.get(id.0)?.try_wait()
+    }
+
+    pub fn trip_stop(&self, id: NodeId) -> Result<(), HarnessError> {
+        self.node(id)?.trip_stop();
+        Ok(())
+    }
+
+    pub fn trip_stop_all(&self) {
+        for node in &self.nodes {
+            node.trip_stop();
+        }
     }
 
     /// Run `id` until it stops or exits.
@@ -367,7 +386,7 @@ mod tests {
     fn two_node_harness_with(options: [CpuOption; 2]) -> (Harness, Sinks) {
         let harness = Harness::with_cpus(
             options,
-            |_cpu| -> TracerDyn { Rc::new(RefCell::new(NoTracer)) },
+            |_id, _cpu| -> TracerDyn { Rc::new(RefCell::new(NoTracer)) },
             Interrupt::new(),
             Arc::new(|id, opt, tracer, stop| spawn_node::<TestConfig>(id, opt, tracer, stop)),
         );

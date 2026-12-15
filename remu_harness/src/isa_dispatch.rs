@@ -4,7 +4,7 @@
 
 use remu_isa::isa::{ExtensionSpec, IsaBase, IsaSpec};
 
-/// Every ISA combination the remu CPU model can run today (see the boot dispatch in `remu_cli`).
+/// Every ISA combination the remu CPU model can run today (see the boot dispatch in `remu_tui`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RemuIsaKind {
     Rv32I,

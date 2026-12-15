@@ -70,7 +70,7 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 
 | 目录 | 作用 |
 |------|------|
-| `remu_cli` / `remu_debugger` | 交互式 shell 与调试命令 |
+| `remu_tui` / `remu_debugger` | 交互式 shell 与调试命令 |
 | `remu_simulator` | 模拟器抽象与具体后端：`simulators/remu`、`simulators/spike`、`simulators/nzea` |
 | `remu_state`, `remu_types`, `remu_isa` | 体系结构状态、总线/设备、ISA 类型 |
 | `remu_app/{hal,libs,bins}` | 嵌入式 HAL（`riscv-rt`、`embedded-hal`、`embedded-io` 等）与可运行的 `no_std` 应用：`hello_world`、`collection`、`display`/`shader`、`microbench`、`mnist`、`nes`、`slint` — [English](remu_app/hal/remu_hal/README.md) · **[remu_app/hal/remu_hal/README_zh.md](remu_app/hal/remu_hal/README_zh.md)** |
@@ -99,9 +99,9 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 | 命令 | 作用 |
 |------|------|
 | `just` | 列出所有配方 |
-| `just build` | 调试构建：`cargo build -p remu_cli` |
-| `just run -- 参数…` | **release** 运行 `remu_cli`，带 `RUST_BACKTRACE=1` |
-| `just dev -- 参数…` | **debug** 运行 `remu_cli`，带 `RUST_BACKTRACE=1` |
+| `just build` | 调试构建：`cargo build -p remu_tui` |
+| `just run -- 参数…` | **release** 运行 `remu_tui`，带 `RUST_BACKTRACE=1` |
+| `just dev -- 参数…` | **debug** 运行 `remu_tui`，带 `RUST_BACKTRACE=1` |
 | `just build-app APP [TARGET]` | 通过 **xtask** 构建嵌入式包 `remu_app_{APP}`（默认目标 `riscv32i`） |
 | `just run-app APP…` | 每个 CPU 构建一个应用并在 remu 下运行；per-CPU 键：`target`、`backend`、`difftest`、`sim-opt`（`TARGET` 见 [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md)，如 `riscv32im_zve32x_zvl128b`） |
 | `just clean-app` | 删除 `target/app` 与 `target/app_zve32x` |
@@ -124,7 +124,7 @@ just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # �
 
 | `--platform` | 行为 |
 |--------------|------|
-| `remu`（默认） | 在 `remu_cli` 下用内置模拟器运行 |
+| `remu`（默认） | 在 `remu_tui` 下用内置模拟器运行 |
 | `spike` | 构建 Spike 适用的 ELF 并用原生 `spike` 二进制运行（带 `--real-time-clint`） |
 | `qemu` | 用 `qemu-system-riscv32` 运行 |
 | `host` | 在宿主机上原生运行应用（Rust `std`），不经过模拟器 |
@@ -133,9 +133,9 @@ just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # �
 
 | 参数 | 作用 |
 |------|------|
-| `--dev` | 宿主 `remu_cli` 用 **debug** 版（`cargo run` 不加 `--release`）；嵌入式 `remu_app_*` 仍为 `--release` |
+| `--dev` | 宿主 `remu_tui` 用 **debug** 版（`cargo run` 不加 `--release`）；嵌入式 `remu_app_*` 仍为 `--release` |
 | `--batch` | 非交互：加上 `--batch --startup continue all` |
-| `-- REMU_ARGS…` | 额外参数透传给 `remu_cli`（如 `--startup`、另一个 `--node`） |
+| `-- REMU_ARGS…` | 额外参数透传给 `remu_tui`（如 `--startup`、另一个 `--node`） |
 
 每个 `APP` 就是一个自包含的 CPU；后面的 `KEY=VALUE` 参数都属于它：`target`、`backend`、`difftest`、`app-args`、`sim-opt`，没有共享的运行期默认值。
 
@@ -162,8 +162,8 @@ just run-app hello_world target=riscv32im difftest=remu timer target=riscv32im d
 ### 直接使用 Cargo（在已载入的环境中）
 
 ```bash
-cargo build --release -p remu_cli
-cargo run -p remu_cli --release -- …
+cargo build --release -p remu_tui
+cargo run -p remu_tui --release -- …
 ```
 
 ---
