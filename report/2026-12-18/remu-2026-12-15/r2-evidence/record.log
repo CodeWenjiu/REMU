@@ -1,0 +1,20 @@
+warning: Git tree '/home/wenjiu/project/chip-dev/remu' is dirty
+    Finished `dev` profile [optimized + debuginfo] target(s) in 0.10s
+     Running `target/debug/xtask print run-app robot_arm 'app-args=record:remu_app/bins/robot_arm/waypoints.csv' --platform host`
+   Compiling remu_state_mujoco v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_state/mujoco)
+   Compiling mjcf v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_app/bins/robot_arm/mjcf)
+   Compiling remu_app_robot_arm v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_app/bins/robot_arm)
+   Compiling remu_hal_host v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_app/hal/remu_hal_host)
+   Compiling remu_hal v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_app/hal/remu_hal)
+    Finished `release` profile [optimized] target(s) in 3.20s
+     Running `target/release/remu_app_robot_arm 'record:remu_app/bins/robot_arm/waypoints.csv'`
+robot_arm: Menagerie Panda (nu=8, nq=9)
+robot_arm: home tip=[0.554 0.000 0.625] r=0.554
+t=0.00s err=0.00mm gap=infmm obs=0 self=1 tip=[0.554 0.000 0.625]
+demo add_waypoint [0.5, -0.12, 0.55]: Some(0)
+demo add_waypoint [0.43, 0.04, 0.67]: Some(1)
+demo add_waypoint [0.52, 0.14, 0.57]: Some(2)
+demo add_waypoint [0.55, 0.0, 0.62]: Some(3)
+t=1.02s err=0.06mm gap=infmm obs=0 self=1 tip=[0.531 -0.052 0.592]
+robot_arm: armview monitor closed, exiting
+recorded 4 waypoints to remu_app/bins/robot_arm/waypoints.csv

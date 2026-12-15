@@ -1,0 +1,17 @@
+warning: Git tree '/home/wenjiu/project/chip-dev/remu' is dirty
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on build directory
+    Finished `dev` profile [optimized + debuginfo] target(s) in 1.15s
+     Running `target/debug/xtask print run-app robot_arm 'app-args=play:0:docs/remu-2026-12-15/r3-evidence/run1.csv:docs/remu-2026-12-15/r4-evidence/zero.csv' --platform host`
+   Compiling remu_state_mujoco v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_state/mujoco)
+   Compiling remu_hal_host v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_app/hal/remu_hal_host)
+   Compiling remu_hal v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_app/hal/remu_hal)
+   Compiling remu_app_robot_arm v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_app/bins/robot_arm)
+    Finished `release` profile [optimized] target(s) in 2.15s
+     Running `target/release/remu_app_robot_arm 'play:0:docs/remu-2026-12-15/r3-evidence/run1.csv:docs/remu-2026-12-15/r4-evidence/zero.csv'`
+backend=host+MuJoCo scene=/nix/store/zv4mjmjnwg5xyclafmibclh56xmsaqzg-mujoco_menagerie-62ab00f/franka_emika_panda/scene.xml input=docs/remu-2026-12-15/r3-evidence/run1.csv delay_ticks=0 timestep_s=0.002 steps_per_tick=8 tick_ms=16
+initial time_s=0 qpos_rad=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] hold_rad=[0.0, 0.0, 0.0, -1.57079, 0.0, 1.57079, -0.7853] hold_gripper=157.5
+commits=475 time_s=7.6 output=docs/remu-2026-12-15/r4-evidence/zero.csv
