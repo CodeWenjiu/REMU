@@ -44,6 +44,8 @@ pub(crate) fn emit(model: &Model, source: &str) -> String {
         .map(|j| format!("{:?}", j.name))
         .collect();
     let _ = writeln!(s, "pub const NAMES: [&str; NJ] = [{}];", names.join(", "));
+    let qpos: Vec<_> = model.joints.iter().map(|j| j.qpos_index).collect();
+    let _ = writeln!(s, "pub const QPOS: [usize; NJ] = {qpos:?};");
     let ctrls: Vec<String> = model.joints.iter().map(|j| ctrl_opt(j.ctrl)).collect();
     let _ = writeln!(
         s,
@@ -174,6 +176,7 @@ mod tests {
         assert!(out.contains("use kinematics::prelude::{Capsule, Joint, Quat, Vec3};"));
         assert!(out.contains("pub const NJ: usize = 1;"));
         assert!(out.contains("pub const NAMES: [&str; NJ] = [\"j1\"];"));
+        assert!(out.contains("pub const QPOS: [usize; NJ] = [0];"));
         assert!(out.contains("pub const CTRL: [Option<u32>; NJ] = [None];"));
         assert!(out.contains("pub const JOINTS: [Joint; NJ] = ["));
         assert!(out.contains("range: Some([-1.0, 1.0])"));

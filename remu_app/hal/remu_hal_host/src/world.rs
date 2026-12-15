@@ -4,6 +4,7 @@
 //! remu bus's `WorldHost`.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use remu_state_mujoco::{ARM_XML, ArmCore, ModelSource};
 
@@ -11,9 +12,15 @@ thread_local! {
     static WORLD: RefCell<Option<ArmCore>> = const { RefCell::new(None) };
 }
 
-/// Run `f` with the world core, loading the model and requesting the monitor
-/// window on first use.
-use std::sync::Arc;
+/// Initialize this thread's arm and scanner without a monitor, before any device access.
+pub fn init_headless_arm() {
+    WORLD.with(|slot| {
+        let mut world = slot.borrow_mut();
+        assert!(world.is_none(), "arm world already initialized");
+        let source = ModelSource::from_env(ARM_XML);
+        *world = Some(ArmCore::load(&source).expect("arm: load model via libmujoco"));
+    });
+}
 
 pub(crate) fn with_core<R>(f: impl FnOnce(&mut ArmCore) -> R) -> R {
     WORLD.with(|slot| {

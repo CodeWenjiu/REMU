@@ -173,8 +173,8 @@ pub use remu_hal_embedded::{
 
 #[cfg(any(unix, windows))]
 pub use remu_hal_host::{
-    ARM_QPOS_MAX, ARM_TARGETS_MAX, armview_alive, commit, read_commits, read_nq, read_nu,
-    read_qpos, read_time, read_timestep, set_steps, set_target,
+    ARM_QPOS_MAX, ARM_TARGETS_MAX, armview_alive, commit, init_headless_arm, read_commits, read_nq,
+    read_nu, read_qpos, read_time, read_timestep, set_steps, set_target,
 };
 
 // ── Scan device (remu bus or native host; same surface) ──

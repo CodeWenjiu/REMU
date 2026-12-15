@@ -19,7 +19,7 @@
 
 extern crate alloc;
 
-remu_macro::mod_prv!(kin, perceive);
+remu_macro::mod_prv!(kin, perceive, replay);
 
 use kinematics::prelude::{Avoiding, Chain, Task, Vec3};
 use libm::{roundf, sinf, sqrtf};
@@ -77,15 +77,27 @@ const UNREACHABLE_TICKS: u32 = 30;
 #[remu_hal::entry]
 fn main() -> ! {
     remu_hal::init();
-    let Some(mut controller) = Controller::new() else {
+    #[cfg(any(unix, windows))]
+    if let Some(arg) = std::env::args().nth(1) {
+        if let Err(err) = replay::run(&arg) {
+            eprintln!("robot_arm: {err}");
+            remu_hal::exit_failure();
+        }
         exit_success();
-    };
+    }
+    if let Some(controller) = Controller::new() {
+        interactive(controller);
+    }
+    exit_success();
+}
+
+fn interactive(mut controller: Controller) {
     loop {
         // The monitor window is the only visible output: when it goes away,
         // stop instead of controlling with nothing to show.
         if !armview_alive() {
             remu_hal::println!("robot_arm: armview monitor closed, exiting");
-            exit_success();
+            return;
         }
         controller.step();
     }
@@ -121,8 +133,7 @@ impl Controller {
         }
 
         // One commit ≈ TICK_MS of simulated time (the Panda steps at 2 ms).
-        let steps = roundf(TICK_MS as f32 / 1000.0 / read_timestep()) as u32;
-        set_steps(steps.clamp(1, 64));
+        set_steps(Self::steps_per_tick());
 
         let home_tip = ARM.tip_pos(&HOME);
         let home_r = sqrtf(home_tip[0] * home_tip[0] + home_tip[1] * home_tip[1]);
@@ -154,6 +165,10 @@ impl Controller {
         })
     }
 
+    fn steps_per_tick() -> u32 {
+        (roundf(TICK_MS as f32 / 1000.0 / read_timestep()) as u32).clamp(1, 64)
+    }
+
     /// One control tick: advance the target, perceive, solve, publish.
     fn step(&mut self) {
         let ms = read_mtime().wrapping_sub(self.t0) * 1000 / MTIME_TICK_HZ;
@@ -161,6 +176,14 @@ impl Controller {
 
         bench_start();
         self.motion.poll();
+        let (residual, gap) = self.control(t);
+        bench_stop();
+        self.telemetry(t, residual, gap);
+        self.tick = self.tick.wrapping_add(1);
+        self.wait(ms);
+    }
+
+    fn control(&mut self, t: f32) -> (f32, f32) {
         if self.motion.active() {
             self.target = self.motion.advance(self.target);
         }
@@ -181,10 +204,7 @@ impl Controller {
         self.motion.report(residual.pos, residual.gap);
 
         self.publish(t);
-        bench_stop();
-        self.telemetry(t, residual.pos, residual.gap);
-        self.tick = self.tick.wrapping_add(1);
-        self.wait(ms);
+        (residual.pos, residual.gap)
     }
 
     /// Stream the solved configuration to the servos.
