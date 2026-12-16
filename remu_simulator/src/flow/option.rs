@@ -78,6 +78,12 @@ impl BackendArgs {
         self.map.get(key).map(String::as_str)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.map
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+
     pub fn assert_known_keys(&self, known: &[&str]) -> Result<(), String> {
         let known: BTreeSet<&str> = known.iter().copied().collect();
         let unknown: Vec<String> = self

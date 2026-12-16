@@ -201,10 +201,12 @@ Scoping is determined by that node's `platform`.
 
 | Key | Values | Example |
 |-----|--------|---------|
-| `target` | `core`, `tile` (default: `tile`) | `sim-opt=target=tile` |
+| `target` | `core`, `tile` (default: `core`) | `sim-opt=target=tile` |
 | `watchdog` | `5`, `3x10`, `3x0.5`, `test`, `off` | `sim-opt=watchdog=3x10` |
 
-```sh
+Other nzea options go to the RTL generator as separate arguments. For example, `sim-opt=lsqDepth=8` and `sim-opt=bpu=bimodal:64:16+ras:8` select a model. The launcher owns ISA, flow and output directory. Set the reset PC with `init-pc` on the node.
+
+```nu
 --node 'elf=app.elf,platform=nzea,sim-opt=target=core,sim-opt=watchdog=5'
 ```
 

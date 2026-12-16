@@ -12,6 +12,7 @@ remu_macro::mod_prv!(
 
 // Public API
 pub use flash::{NzeaAction, flash};
+pub use runtime::validate_options;
 pub use simulator_trait::SimulatorNzea;
 pub use supported_isa::NzeaIsaKind;
 

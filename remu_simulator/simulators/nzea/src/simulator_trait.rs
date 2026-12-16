@@ -192,9 +192,6 @@ where
         let backend_args = opt
             .backend_args()
             .unwrap_or_else(|e| panic!("invalid --sim-opt: {e}"));
-        backend_args
-            .assert_known_keys(&["action", "target", "watchdog", "icache", "dcache"])
-            .unwrap_or_else(|e| panic!("invalid --sim-opt for nzea: {e}"));
         let target = backend_args
             .get("target")
             .map(|s| {
@@ -203,15 +200,9 @@ where
             })
             .unwrap_or_default();
         let watchdog_spec = backend_args.get("watchdog");
-        let build = NzeaBuild::new(
-            backend_args.get("icache").map(str::to_owned),
-            backend_args.get("dcache").map(str::to_owned),
-        );
-        if !matches!(target, crate::NzeaTarget::Tile) && !build.is_baseline() {
-            panic!("invalid --sim-opt for nzea: icache/dcache need target=tile");
-        }
-
         let isa_str = <P::ISA as IsaDef>::ISA_STR;
+        let build = NzeaBuild::new(&opt, &target, isa_str)
+            .unwrap_or_else(|e| panic!("invalid nzea build: {e}"));
         let xlen_bits = <<P::ISA as IsaDef>::XLEN as Xlen>::BITS;
         let model_key = build.model_key(target.as_str(), isa_str);
         let model_c = CString::new(model_key.as_str()).expect("nzea model key contains null");
