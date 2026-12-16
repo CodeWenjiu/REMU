@@ -113,16 +113,21 @@ object CsrFile extends Generator[CsrFileParameter, CsrFileLayers, CsrFileIO, Csr
         val statusKeep: BigInt = full ^ (mieMask | mpieMask | mppMask)
         val pcMask: BigInt = full ^ 3
 
+        def committed(code: CsrType, current: Referable[UInt]): Node[Bits] =
+            val writing = io.write.valid & (io.write.bits.csr_type === code.lit.U(CsrType.width))
+            Node(writing ? (io.write.bits.data.asBits, current.asBits))
+
+        val committedStatus = committed(CsrType.Mstatus, mstatus)
         val statusBits: Node[Bits] = if parameter.fp then
             val current = Node(mstatus.asBits)
             io.fp_enabled.get := current.bits(14, 13).asUInt =/= 0.U(2)
-            val dirty = Node(current | BigInt("80006000", 16).B(width))
+            val dirty = Node(committedStatus | BigInt("80006000", 16).B(width))
             when(io.fp_dirty.get) { mstatus := dirty.asUInt }
-            Node(io.fp_dirty.get ? (dirty, current))
-        else Node(mstatus.asBits)
+            Node(io.fp_dirty.get ? (dirty, committedStatus))
+        else committedStatus
         val illegal: Referable[Bool] = if parameter.fp then io.illegal.get else false.B
-        val mieBits: Node[Bits] = Node(mie.asBits)
-        val mtvecBits: Node[Bits] = Node(mtvec.asBits)
+        val mieBits: Node[Bits] = committed(CsrType.Mie, mie)
+        val mtvecBits: Node[Bits] = committed(CsrType.Mtvec, mtvec)
         val irqBits: Node[Bits] = Node(io.irq.asBits)
 
         val statusMie = statusBits.bit(3)
