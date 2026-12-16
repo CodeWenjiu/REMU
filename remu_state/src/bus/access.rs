@@ -180,6 +180,11 @@ impl<I: IsaDef, O: BusObserver> Bus<I, O> {
     /// a detailed `BusError` (incl. backtrace). Out-of-line so the large error
     /// path does not bloat / de-inline the hot path.
     #[inline(never)]
+    pub fn peek_memory_32(&mut self, addr: usize) -> Option<u32> {
+        self.memory.read_32(addr)
+    }
+
+    #[inline(always)]
     pub fn read_32_slow_err(&mut self, addr: usize) -> Result<u32, BusError> {
         self.read_32_impl::<true>(addr)
     }

@@ -7,5 +7,6 @@ pub struct MonitorOptions {
     pub max_cycles: Option<u64>,
     pub max_wall: Option<Duration>,
     pub progress: Option<Duration>,
+    pub history: Option<usize>,
     pub capture: bool,
 }

@@ -123,7 +123,7 @@ impl<C: PlatformConfig> Harness<C> {
                 self.ref_model.sync_regs_from(&self.dut_model.state().reg);
                 return Ok(());
             }
-            let records = if let Some(actual) = record {
+            let records = if let Some(actual) = record.filter(|_| Self::RECORD_DIFF) {
                 let (expected, result) = self.ref_model.step_recorded::<0>();
                 result.map_err(SimulatorError::Ref)?;
                 Some((expected, actual))
@@ -261,9 +261,7 @@ impl<C: PlatformConfig> Harness<C> {
     ) -> Result<RunOutcome, HarnessError> {
         if let Some(monitor) = &self.monitor {
             let start = std::time::Instant::now();
-            let result = if Self::RECORD_DIFF
-                || (<C::Policy as StatePolicy>::ISA::HAS_F && monitor.options.capture)
-            {
+            let result = if Self::RECORD_DIFF || monitor.options.capture {
                 self.run_monitored::<TRACE, true>(max_steps, start)
             } else {
                 self.run_monitored::<TRACE, false>(max_steps, start)
@@ -373,7 +371,7 @@ impl<C: PlatformConfig> Harness<C> {
                     (last.trap.is_none_or(|cause| cause >> 31 == 0)).then_some(last.inst);
             }
             if retired {
-                m.record(pc);
+                m.record(pc, record);
                 if matches!(result, Err(SimulatorInnerError::ProgramExit(_)))
                     && let Some(last) = m.snapshot.history.back_mut()
                 {

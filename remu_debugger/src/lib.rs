@@ -8,7 +8,9 @@ use remu_types::TracerDyn;
 
 remu_macro::mod_pub!(prelude);
 remu_macro::mod_pub!(crate, flow);
-remu_macro::mod_prv!(boot, error, compound_command, run);
+remu_macro::mod_prv!(boot, error, compound_command, run, artifact);
+
+pub use artifact::Recording;
 
 pub use compound_command::{CommandExpr, Op, ParseError, parse_expression, startup_to_expr};
 pub use error::DebuggerError;

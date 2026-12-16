@@ -312,7 +312,107 @@ where
         }
     }
 
-    fn step_once<const TRACE: u64>(&mut self) -> Result<(), remu_simulator::SimulatorInnerError> {
+    fn step_once<const TRACE: u64>(&mut self) -> Result<(), SimulatorInnerError> {
+        self.step_inner::<TRACE, false>()
+    }
+
+    fn model_id(&self) -> Option<&str> {
+        self.model_c.to_str().ok()
+    }
+
+    fn cycle_count(&self) -> Option<u64> {
+        Some(self.cycle_count)
+    }
+
+    fn step_observed<const TRACE: u64>(&mut self) -> (bool, Result<(), SimulatorInnerError>) {
+        let instruction = !self.free_running && self.queued_trap.is_none();
+        let result = self.step_once::<TRACE>();
+        let committed_exit = matches!(result, Err(SimulatorInnerError::ProgramExit(_)))
+            && !self.commit_buffer.is_empty();
+        let retired = result.is_ok() && (!P::ISA::HAS_F || self.last.retired);
+        (instruction && (retired || committed_exit), result)
+    }
+
+    fn step_recorded<const TRACE: u64>(&mut self) -> (Retirement, Result<(), SimulatorInnerError>) {
+        self.last = Retirement::default();
+        let instruction = !self.free_running && self.queued_trap.is_none();
+        if instruction && !P::ISA::HAS_F {
+            self.last.inst = self
+                .state
+                .bus
+                .peek_memory_32(self.state.reg.pc.to_usize())
+                .unwrap_or_default();
+        }
+        let result = self.step_inner::<TRACE, true>();
+        let committed_exit = matches!(result, Err(SimulatorInnerError::ProgramExit(_)))
+            && !self.commit_buffer.is_empty();
+        let retired = instruction
+            && (committed_exit || result.is_ok() && (!P::ISA::HAS_F || self.last.retired));
+        let mut record = self.last;
+        if retired
+            && result.is_err()
+            && let Some(fp) = &self.fp_record
+        {
+            record = fp.last;
+        }
+        record.retired = retired;
+        (record, result)
+    }
+
+    /// Keep the batch's contract (retired instructions, not boundaries): a
+    /// queued trap is drained by a step that reuses no instruction slot.
+    fn run_batch<const TRACE: u64>(
+        &mut self,
+        max: usize,
+    ) -> Result<(), remu_simulator::SimulatorInnerError> {
+        if self.free_running {
+            for _ in 0..max {
+                self.step_once::<TRACE>()?;
+            }
+            return Ok(());
+        }
+        let mut retired = 0;
+        while retired < max {
+            let (committed, result) = self.step_observed::<TRACE>();
+            result?;
+            if committed {
+                retired += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn state_exec(&mut self, subcmd: &StateCmd) -> Result<(), SimulatorInnerError> {
+        self.state.execute(subcmd).map_err(from_state_error)?;
+        Ok(())
+    }
+
+    fn on_trace_change(&mut self, kind: TraceKind, enabled: bool) {
+        if IS_DUT
+            && kind == TraceKind::Wavetrace
+            && enabled
+            && WAVETRACE_FILE_OPENED
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        {
+            let trace_path = Self::trace_path();
+            let path_c = CString::new(trace_path.to_string_lossy().as_ref()).unwrap();
+            unsafe {
+                self.fns
+                    .trace_open(self.sim_ptr, self.model_c.as_ptr(), path_c.as_ptr());
+            }
+        }
+    }
+}
+
+impl<P, const IS_DUT: bool> SimulatorNzea<P, IS_DUT>
+where
+    P: SimulatorPolicy + 'static,
+    P::ISA: NzeaIsa,
+{
+    fn step_inner<const TRACE: u64, const RECORD: bool>(
+        &mut self,
+    ) -> Result<(), remu_simulator::SimulatorInnerError> {
         // NZEA must be updated before each step: when set_nzea runs in init(), dut_model is still
         // a local in Node::new; it is then moved into the harness's node list and the old address
         // becomes invalid. In step_once, self is the final location, so we must set it again.
@@ -415,92 +515,13 @@ where
         }
         let trap = self.trap_csrs.take();
         let mret_mstatus = self.mret_mstatus.take();
+        if RECORD && !P::ISA::HAS_F && msg.gpr_addr != 0 {
+            self.last.gpr = Some((msg.gpr_addr, msg.gpr_data.to_u64()));
+        }
         self.apply_commit(msg, trap, mret_mstatus);
         Ok(())
     }
 
-    fn model_id(&self) -> Option<&str> {
-        self.model_c.to_str().ok()
-    }
-
-    fn cycle_count(&self) -> Option<u64> {
-        Some(self.cycle_count)
-    }
-
-    fn step_observed<const TRACE: u64>(&mut self) -> (bool, Result<(), SimulatorInnerError>) {
-        let instruction = !self.free_running && self.queued_trap.is_none();
-        let result = self.step_once::<TRACE>();
-        let committed_exit = matches!(result, Err(SimulatorInnerError::ProgramExit(_)))
-            && !self.commit_buffer.is_empty();
-        let retired = result.is_ok() && (!P::ISA::HAS_F || self.last.retired);
-        (instruction && (retired || committed_exit), result)
-    }
-
-    fn step_recorded<const TRACE: u64>(&mut self) -> (Retirement, Result<(), SimulatorInnerError>) {
-        self.last = Retirement::default();
-        let (retired, result) = self.step_observed::<TRACE>();
-        let mut record = self.last;
-        if retired
-            && result.is_err()
-            && let Some(fp) = &self.fp_record
-        {
-            record = fp.last;
-        }
-        record.retired = retired;
-        (record, result)
-    }
-
-    /// Keep the batch's contract (retired instructions, not boundaries): a
-    /// queued trap is drained by a step that reuses no instruction slot.
-    fn run_batch<const TRACE: u64>(
-        &mut self,
-        max: usize,
-    ) -> Result<(), remu_simulator::SimulatorInnerError> {
-        if self.free_running {
-            for _ in 0..max {
-                self.step_once::<TRACE>()?;
-            }
-            return Ok(());
-        }
-        let mut retired = 0;
-        while retired < max {
-            let (committed, result) = self.step_observed::<TRACE>();
-            result?;
-            if committed {
-                retired += 1;
-            }
-        }
-        Ok(())
-    }
-
-    fn state_exec(&mut self, subcmd: &StateCmd) -> Result<(), SimulatorInnerError> {
-        self.state.execute(subcmd).map_err(from_state_error)?;
-        Ok(())
-    }
-
-    fn on_trace_change(&mut self, kind: TraceKind, enabled: bool) {
-        if IS_DUT
-            && kind == TraceKind::Wavetrace
-            && enabled
-            && WAVETRACE_FILE_OPENED
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
-        {
-            let trace_path = Self::trace_path();
-            let path_c = CString::new(trace_path.to_string_lossy().as_ref()).unwrap();
-            unsafe {
-                self.fns
-                    .trace_open(self.sim_ptr, self.model_c.as_ptr(), path_c.as_ptr());
-            }
-        }
-    }
-}
-
-impl<P, const IS_DUT: bool> SimulatorNzea<P, IS_DUT>
-where
-    P: SimulatorPolicy + 'static,
-    P::ISA: NzeaIsa,
-{
     /// Push a commit from DPI; used by dpi_commit_trace.
     pub(crate) fn push_commit_impl(&mut self, msg: CommitMsg<<P::ISA as IsaDef>::XLEN>) {
         self.commit_buffer.push(msg);
@@ -619,7 +640,9 @@ where
             return;
         };
         last.retired = writeback.is_some();
-        last.gpr = writeback.filter(|(rd, _)| *rd != 0);
+        last.gpr = writeback
+            .filter(|(rd, _)| *rd != 0)
+            .map(|(rd, data)| (rd, data.into()));
         last.trap = trap;
         let reg = &mut self.state.reg;
         reg.csr.mstatus = (reg.csr.mstatus & !0x6000) | (fs << 13);

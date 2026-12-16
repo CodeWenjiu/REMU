@@ -37,7 +37,7 @@ pub(crate) trait Observer {
     const NEEDS_WORD: bool = false;
     fn instruction(&mut self, _pc: u32, _inst: u32) {}
     fn trap(&mut self, _cause: u32) {}
-    fn gpr(&mut self, _rd: u8, _value: u32) {}
+    fn gpr(&mut self, _rd: u8, _value: u64) {}
     fn fp(&mut self, _trace: FpTrace) {}
 }
 
@@ -63,7 +63,7 @@ impl Observer for Retirement {
     fn trap(&mut self, cause: u32) {
         self.trap = Some(cause);
     }
-    fn gpr(&mut self, rd: u8, value: u32) {
+    fn gpr(&mut self, rd: u8, value: u64) {
         if rd != 0 {
             self.gpr = Some((rd, value));
         }
@@ -83,7 +83,7 @@ pub(crate) trait ExecuteContext<P: StatePolicy> {
     #[inline(always)]
     fn write_gpr(&mut self, rd: u8, value: <P::ISA as IsaDef>::XLEN) {
         self.state_mut().reg.gpr.raw_write(rd.into(), value);
-        self.observer().gpr(rd, value.to_u32());
+        self.observer().gpr(rd, value.to_u64());
     }
 
     #[inline]

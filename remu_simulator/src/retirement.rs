@@ -12,7 +12,7 @@ pub struct Retirement {
     pub retired: bool,
     pub pc: u32,
     pub inst: u32,
-    pub gpr: Option<(u8, u32)>,
+    pub gpr: Option<(u8, u64)>,
     pub fp: Option<FpTrace>,
     pub trap: Option<u32>,
 }
@@ -39,7 +39,7 @@ impl Retirement {
             b.gpr.map_or(0, |v| v.0.into()),
         );
         if let (Some((_, x)), Some((_, y))) = (a.gpr, b.gpr) {
-            check("commit.data", x, y);
+            check("commit.data", x as u32, y as u32);
         }
         check(
             "trap.valid",

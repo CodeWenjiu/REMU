@@ -39,9 +39,10 @@ pub(crate) fn run(
 ) -> Result<()> {
     let start = std::time::Instant::now();
     let output = Arc::new(OutputHub::new(cpus.len(), Box::new(std::io::stdout())));
+    let recording = options.recording(&cpus, startup)?;
     let mut debuggers = spawn_all(cpus, &output, interrupt)?;
     let setup = start.elapsed();
-    options.configure(&mut debuggers)?;
+    recording.configure(options, &mut debuggers)?;
     let result = execute(&mut debuggers, &output, startup);
     let startup_failed = result.is_err();
     let flushed = output.flush_all();
@@ -49,14 +50,16 @@ pub(crate) fn run(
         flushed?;
         Ok(outcome)
     });
-    let outcome = options.finish(&debuggers, setup, result).map_err(|error| {
-        if startup_failed {
-            eprintln!("startup execution error: {error}");
-            anyhow::anyhow!("startup failed")
-        } else {
-            error
-        }
-    })?;
+    let outcome = recording
+        .finish(options, &debuggers, setup, result)
+        .map_err(|error| {
+            if startup_failed {
+                eprintln!("startup execution error: {error}");
+                anyhow::anyhow!("startup failed")
+            } else {
+                error
+            }
+        })?;
     match outcome {
         RunOutcome::Stopped(HaltReason::Breakpoint(pc)) => println!("breakpoint at {pc:#010x}"),
         RunOutcome::Stopped(HaltReason::User) => println!("stopped"),

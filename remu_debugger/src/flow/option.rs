@@ -50,6 +50,12 @@ pub struct RunOptions {
     /// Write JSON results. Any run option requires successful completion of every node.
     #[arg(long)]
     pub run_report: Option<PathBuf>,
+    /// Save per-node diagnostics in a new directory, including successful runs.
+    #[arg(long, value_name = "DIR")]
+    pub artifacts: Option<PathBuf>,
+    /// Number of recent retirements to retain (default 64).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub history: Option<u32>,
 }
 
 impl RunOptions {
@@ -65,7 +71,15 @@ impl RunOptions {
     }
 
     pub fn configure(&self, debuggers: &mut [Debugger]) -> Result<(), DebuggerError> {
-        if self != &Self::default() {
+        self.configure_batch(debuggers, false)
+    }
+
+    pub(crate) fn configure_batch(
+        &self,
+        debuggers: &mut [Debugger],
+        capture: bool,
+    ) -> Result<(), DebuggerError> {
+        if capture || self != &Self::default() {
             for (node, debugger) in debuggers.iter_mut().enumerate() {
                 debugger.configure_run(MonitorOptions {
                     node,
@@ -73,7 +87,8 @@ impl RunOptions {
                     max_cycles: self.max_cycles,
                     max_wall: self.max_wall_ms.map(Duration::from_millis),
                     progress: self.progress_ms.map(Duration::from_millis),
-                    capture: self.run_report.is_some(),
+                    capture: capture || self.run_report.is_some() || self.history.is_some(),
+                    history: self.history.map(|n| n as usize),
                 })?;
             }
         }

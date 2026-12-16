@@ -8,6 +8,8 @@ pub struct Commit {
     pub pc: u64,
     pub cycle: Option<u64>,
     pub instruction: Option<u32>,
+    pub gpr: Option<(u8, u64)>,
+    pub fpr: Option<(u8, u32)>,
     pub comparison: &'static str,
 }
 
@@ -44,11 +46,11 @@ impl RunMonitor {
         }
     }
 
-    pub(super) fn record(&mut self, pc: u64) {
+    pub(super) fn record(&mut self, pc: u64, record: Option<remu_simulator::Retirement>) {
         self.snapshot.commits += 1;
         self.snapshot.last_pc = Some(pc);
         if self.options.capture {
-            if self.snapshot.history.len() == 64 {
+            if self.snapshot.history.len() == self.options.history.unwrap_or(64) {
                 self.snapshot.history.pop_front();
             }
             self.snapshot.history.push_back(Commit {
@@ -56,6 +58,8 @@ impl RunMonitor {
                 pc,
                 cycle: self.snapshot.cycles,
                 instruction: self.snapshot.instruction,
+                gpr: record.and_then(|r| r.gpr),
+                fpr: record.and_then(|r| r.fp?.write),
                 comparison: "unchecked",
             });
         }
@@ -103,5 +107,38 @@ impl RunMonitor {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use remu_simulator::{FpTrace, Retirement};
+
+    #[test]
+    fn history_keeps_absolute_sequence_and_valid_writes() {
+        let mut monitor = RunMonitor::new(MonitorOptions {
+            capture: true,
+            history: Some(2),
+            ..Default::default()
+        });
+        for pc in [4, 8, 12] {
+            monitor.record(
+                pc,
+                Some(Retirement {
+                    gpr: Some((5, 1 << 48)),
+                    fp: Some(FpTrace {
+                        write: Some((0, 0x80000000)),
+                        dirty: true,
+                    }),
+                    ..Default::default()
+                }),
+            );
+        }
+        let history = monitor.snapshot.history;
+        assert_eq!(history.len(), 2);
+        assert_eq!((history[0].sequence, history[1].pc), (2, 12));
+        assert_eq!(history[0].gpr, Some((5, 1 << 48)));
+        assert_eq!(history[1].fpr, Some((0, 0x80000000)));
     }
 }
