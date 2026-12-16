@@ -1,369 +1,441 @@
 use super::ast::{CmpOp, Expr};
+#[cfg(test)]
 use crate::SerdeRange;
+use crate::cycle::CycleTick;
+use std::{
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+    sync::Arc,
+};
 
-/// Evaluate an AST over a series of clock cycles (`cycles` is the list of
-/// posedge clock timestamps).
-///
-/// `read_value` returns `None` for unknown values (X/Z, missing, non-numeric).
-pub(crate) fn eval_temporal(
+mod scalar;
+pub(crate) use scalar::{Scalar, Scope, validate};
+
+type Mask = Arc<Vec<bool>>;
+type Spans = Arc<Vec<(usize, usize)>>;
+#[cfg(test)]
+type Reader<'a> = dyn Fn(&str, usize) -> Option<u64> + 'a;
+
+#[derive(Clone)]
+pub(crate) enum Column<'a> {
+    Number(u64),
+    #[cfg(test)]
+    Raw(String, &'a Reader<'a>),
+    Signal(crate::read::Cursor<'a>, &'a [(usize, u64)]),
+    Bits(Mask),
+    Computed(Rc<Scalar<'a>>),
+    Delay(Rc<Column<'a>>, usize),
+    Values(Rc<Vec<Option<u64>>>),
+}
+impl Column<'_> {
+    pub(crate) fn get(&self, i: usize) -> Option<u64> {
+        match self {
+            Self::Number(v) => Some(*v),
+            #[cfg(test)]
+            Self::Raw(name, get) => get(name, i),
+            Self::Signal(sig, cycles) => sig.number(cycles[i].0 as u32),
+            Self::Computed(expr) => expr.eval(i, None, None),
+            Self::Delay(x, d) => i.checked_sub(*d).and_then(|j| x.get(j)),
+            Self::Bits(bits) => Some(bits[i] as u64),
+            Self::Values(v) => v[i],
+        }
+    }
+}
+
+pub(crate) enum Events {
+    Points(Mask),
+    Intervals(Spans),
+}
+impl Events {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (usize, usize)> {
+        let (bits, spans): (&[bool], &[(usize, usize)]) = match self {
+            Self::Points(b) => (b, &[]),
+            Self::Intervals(s) => (&[], s),
+        };
+        bits.iter()
+            .enumerate()
+            .filter(|(_, v)| **v)
+            .map(|(i, _)| (i, i))
+            .chain(spans.iter().copied())
+    }
+    pub(crate) fn count(&self) -> usize {
+        match self {
+            Self::Points(b) => b.iter().map(|&v| v as usize).sum(),
+            Self::Intervals(s) => s.len(),
+        }
+    }
+}
+
+enum Source<'a> {
+    Wave(std::collections::BTreeMap<String, &'a wellen::Signal>),
+    #[cfg(test)]
+    Synthetic(&'a dyn Fn(&str, usize) -> bool, &'a Reader<'a>),
+}
+
+#[derive(Default)]
+pub(crate) struct Window {
+    masks: HashMap<Expr, Mask>,
+    spans: HashMap<Expr, Spans>,
+}
+impl Window {
+    pub(crate) fn fits(&self) -> bool {
+        self.masks.len() + self.spans.len() <= 256
+            && self.masks.values().map(|v| v.capacity()).sum::<usize>()
+                + self
+                    .spans
+                    .values()
+                    .map(|v| v.capacity() * size_of::<(usize, usize)>())
+                    .sum::<usize>()
+                <= 16 * 1024 * 1024
+    }
+}
+
+pub(crate) struct Evaluator<'a> {
+    cycles: &'a [(usize, u64)],
+    offset: usize,
+    source: Source<'a>,
+    pub(crate) cache: Window,
+    numeric: HashMap<Expr, Column<'a>>,
+}
+
+pub(crate) fn is_span(expr: &Expr) -> bool {
+    match expr {
+        Expr::Interval(..) => true,
+        Expr::Call(name, _) if name == "pair" => true,
+        Expr::Call(name, args) if name == "filter" => is_span(&args[0]),
+        _ => false,
+    }
+}
+
+impl<'a> Evaluator<'a> {
+    pub(crate) fn bind(
+        offset: usize,
+        cycles: &'a [(usize, u64)],
+        wave: &'a wellen::simple::Waveform,
+        refs: &std::collections::BTreeMap<String, wellen::SignalRef>,
+    ) -> Self {
+        let signals = refs
+            .iter()
+            .map(|(name, id)| (name.clone(), wave.get_signal(*id).expect("resolved signal")))
+            .collect();
+        Self::new(offset, cycles, Source::Wave(signals))
+    }
+    fn new(offset: usize, cycles: &'a [(usize, u64)], source: Source<'a>) -> Self {
+        Self {
+            cycles,
+            offset,
+            source,
+            cache: Window::default(),
+            numeric: HashMap::new(),
+        }
+    }
+    pub(crate) fn time(&self, i: usize) -> CycleTick {
+        CycleTick {
+            cycle: (self.offset + i) as u64,
+            tick: self.cycles[i].1,
+        }
+    }
+    pub(crate) fn events(&mut self, e: &Expr) -> Events {
+        if is_span(e) {
+            Events::Intervals(self.intervals(e))
+        } else {
+            Events::Points(self.mask(e))
+        }
+    }
+    fn intervals(&mut self, e: &Expr) -> Spans {
+        if let Some(s) = self.cache.spans.get(e) {
+            return s.clone();
+        }
+        let spans = match e {
+            Expr::Interval(a, b) => self.pair(a, b, &[]),
+            Expr::Call(f, args) if f == "pair" => self.pair(&args[0], &args[1], &args[2..]),
+            Expr::Call(_, args) => {
+                let keep = self.mask(&args[1]);
+                self.intervals(&args[0])
+                    .iter()
+                    .copied()
+                    .filter(|&(i, _)| keep[i])
+                    .collect()
+            }
+            _ => unreachable!(),
+        };
+        let spans = Arc::new(spans);
+        self.cache.spans.insert(e.clone(), spans.clone());
+        spans
+    }
+    fn pair(&mut self, a: &Expr, b: &Expr, keys: &[Expr]) -> Vec<(usize, usize)> {
+        let from = self.mask(a);
+        let to = self.mask(b);
+        let mut keys = keys.iter();
+        let start = keys.next().map_or(Column::Number(0), |e| self.column(e));
+        let end = keys.next().map_or(Column::Number(0), |e| self.column(e));
+        let clear = keys.next().map(|e| self.mask(e));
+        let mut open = HashMap::<u64, (usize, VecDeque<usize>)>::new();
+        let mut spans = Vec::new();
+        for i in 0..from.len() {
+            if clear.as_ref().is_some_and(|v| v[i]) {
+                open.clear();
+                continue;
+            }
+            if from[i]
+                && let Some(key) = start.get(i)
+            {
+                open.entry(key)
+                    .and_modify(|(_, tail)| tail.push_back(i))
+                    .or_insert_with(|| (i, VecDeque::new()));
+            }
+            if to[i]
+                && let Some(key) = end.get(i)
+                && let std::collections::hash_map::Entry::Occupied(mut entry) = open.entry(key)
+            {
+                let (head, tail) = entry.get_mut();
+                spans.push((*head, i));
+                if let Some(next) = tail.pop_front() {
+                    *head = next;
+                } else {
+                    entry.remove();
+                }
+            }
+        }
+        spans
+    }
+    pub(crate) fn column(&mut self, e: &Expr) -> Column<'a> {
+        match e {
+            Expr::Const(v) => return Column::Number(*v),
+            Expr::Signal(s) => {
+                return match &self.source {
+                    Source::Wave(signals) => {
+                        Column::Signal(crate::read::Cursor::new(signals[s]), self.cycles)
+                    }
+                    #[cfg(test)]
+                    Source::Synthetic(_, get) => Column::Raw(s.clone(), *get),
+                };
+            }
+            _ => {}
+        }
+        if let Some(col) = self.numeric.get(e) {
+            return col.clone();
+        }
+        let n = self.cycles.len();
+        let col = match e {
+            Expr::Call(f, args) if f == "scan" => {
+                let input = self.column(&args[0]);
+                let mut state = Some(constant(&args[1]));
+                let update = Scalar::compile(&args[2], self);
+                Column::Values(Rc::new(
+                    (0..n)
+                        .map(|i| {
+                            state = update.eval(i, state, input.get(i));
+                            state
+                        })
+                        .collect(),
+                ))
+            }
+            Expr::Call(f, args) if f == "delay" => {
+                Column::Delay(Rc::new(self.column(&args[0])), constant(&args[1]) as usize)
+            }
+            Expr::Call(f, args) if f == "window_sum" => {
+                let x = self.column(&args[0]);
+                let (before, after) = (constant(&args[1]) as usize, constant(&args[2]) as usize);
+                let (mut lo, mut hi, mut sum, mut unknown) = (0, 0, 0u64, 0usize);
+                Column::Values(Rc::new(
+                    (0..n)
+                        .map(|i| {
+                            while hi < n && hi <= i.saturating_add(after) {
+                                if let Some(v) = x.get(hi) {
+                                    sum = sum.wrapping_add(v);
+                                } else {
+                                    unknown += 1;
+                                }
+                                hi += 1;
+                            }
+                            while lo < i.saturating_sub(before) {
+                                if let Some(v) = x.get(lo) {
+                                    sum = sum.wrapping_sub(v);
+                                } else {
+                                    unknown -= 1;
+                                }
+                                lo += 1;
+                            }
+                            (unknown == 0).then_some(sum)
+                        })
+                        .collect(),
+                ))
+            }
+            Expr::Call(f, _) if scalar::numeric(f) => {
+                Column::Computed(Rc::new(Scalar::compile(e, self)))
+            }
+            _ => return Column::Bits(self.mask(e)),
+        };
+        self.numeric.insert(e.clone(), col.clone());
+        col
+    }
+    fn mask(&mut self, e: &Expr) -> Mask {
+        if let Some(m) = self.cache.masks.get(e) {
+            return m.clone();
+        }
+        let n = self.cycles.len();
+        let bits = match e {
+            Expr::Const(v) => vec![*v != 0; n],
+            Expr::Signal(s) => match &self.source {
+                Source::Wave(signals) => crate::read::bits(signals[s], self.cycles),
+                #[cfg(test)]
+                Source::Synthetic(bit, _) => (0..n).map(|i| bit(s, i)).collect(),
+            },
+            Expr::Not(a) => self.mask(a).iter().map(|v| !*v).collect(),
+            Expr::And(a, b)
+            | Expr::Implication(a, b)
+            | Expr::Or(a, b)
+            | Expr::FirstAfter(a, b)
+            | Expr::Overlapping(a, b)
+            | Expr::FixedDelay(a, _, b)
+            | Expr::Window(a, _, _, b) => {
+                let x = self.mask(a);
+                let y = self.mask(b);
+                match e {
+                    Expr::Or(..) => (0..n).map(|i| x[i] || y[i]).collect(),
+                    Expr::FirstAfter(..) | Expr::Overlapping(..) => {
+                        let mut pending = 0;
+                        (0..n)
+                            .map(|i| {
+                                pending += x[i] as usize;
+                                let matched = pending > 0 && y[i];
+                                if matched && matches!(e, Expr::FirstAfter(..)) {
+                                    pending -= 1;
+                                }
+                                matched
+                            })
+                            .collect()
+                    }
+                    Expr::FixedDelay(_, d, _) => (0..n)
+                        .map(|i| y[i] && i.checked_sub(*d as usize).is_some_and(|j| x[j]))
+                        .collect(),
+                    Expr::Window(_, before, after, _) => {
+                        let mut j = 0;
+                        (0..n)
+                            .map(|i| {
+                                if !x[i] {
+                                    return false;
+                                }
+                                j = j.max(i.saturating_sub(*before as usize));
+                                while j < n && !y[j] {
+                                    j += 1;
+                                }
+                                j < n && j <= i.saturating_add(*after as usize)
+                            })
+                            .collect()
+                    }
+                    _ => (0..n).map(|i| x[i] && y[i]).collect(),
+                }
+            }
+            Expr::Repeat(a, count) => {
+                let mut run = 0;
+                self.mask(a)
+                    .iter()
+                    .map(|&v| {
+                        run = if v { run + 1 } else { 0 };
+                        run >= *count as usize
+                    })
+                    .collect()
+            }
+            Expr::Sequence(steps) => {
+                let mut delay = 0usize;
+                let mut out = vec![true; n];
+                for step in steps.iter().rev() {
+                    let bits = self.mask(&step.expr);
+                    for (i, v) in out.iter_mut().enumerate() {
+                        *v &= i >= delay && bits[i - delay];
+                    }
+                    delay = delay.saturating_add(step.delay as usize);
+                }
+                out
+            }
+            Expr::Cmp(a, op, b) => {
+                let x = self.column(a);
+                let y = self.column(b);
+                (0..n)
+                    .map(|i| {
+                        x.get(i)
+                            .zip(y.get(i))
+                            .is_some_and(|(a, b)| apply_cmp(*op, a, b))
+                    })
+                    .collect()
+            }
+            _ if is_span(e) => {
+                let mut out = vec![false; n];
+                for &(_, i) in self.intervals(e).iter() {
+                    out[i] = true;
+                }
+                out
+            }
+            Expr::Call(f, args) if f == "starts" || f == "ends" => {
+                let mut out = vec![false; n];
+                for (a, b) in self.events(&args[0]).iter() {
+                    out[if f == "starts" { a } else { b }] = true;
+                }
+                out
+            }
+            Expr::Call(f, args) if f == "filter" => {
+                let x = self.mask(&args[0]);
+                let y = self.mask(&args[1]);
+                (0..n).map(|i| x[i] && y[i]).collect()
+            }
+            Expr::Call(f, args) if f == "change" || f == "is_x" => {
+                let col = self.column(&args[0]);
+                let mut prev = None;
+                (0..n)
+                    .map(|i| {
+                        let v = col.get(i);
+                        let hit = if f == "change" {
+                            prev.zip(v).is_some_and(|(a, b)| a != b)
+                        } else {
+                            v.is_none()
+                        };
+                        prev = v;
+                        hit
+                    })
+                    .collect()
+            }
+            Expr::Call(..) => {
+                let x = self.column(e);
+                (0..n).map(|i| x.get(i).is_some_and(|v| v != 0)).collect()
+            }
+            Expr::Interval(..) => unreachable!(),
+        };
+        let bits = Arc::new(bits);
+        self.cache.masks.insert(e.clone(), bits.clone());
+        bits
+    }
+}
+
+fn constant(e: &Expr) -> u64 {
+    let Expr::Const(v) = e else { unreachable!() };
+    *v
+}
+
+#[cfg(test)]
+fn eval_temporal(
     ast: &Expr,
     cycles: &[(usize, u64)],
-    read_signal: &dyn Fn(&str, usize) -> bool,
-    read_value: &dyn Fn(&str, usize) -> Option<u64>,
+    bit: &dyn Fn(&str, usize) -> bool,
+    value: &dyn Fn(&str, usize) -> Option<u64>,
 ) -> Vec<SerdeRange<u64>> {
-    match eval_impl(ast, cycles, read_signal, read_value) {
-        EvalOut::Matches(ts) => ts.into_iter().map(|t| SerdeRange(t..=t)).collect(),
-        EvalOut::Intervals(intervals) => intervals
-            .into_iter()
-            .map(|(from, to)| SerdeRange(from..=to))
-            .collect(),
-    }
+    Evaluator::new(0, cycles, Source::Synthetic(bit, value))
+        .events(ast)
+        .iter()
+        .map(|(a, b)| SerdeRange(cycles[a].1..=cycles[b].1))
+        .collect()
 }
 
-enum EvalOut {
-    Matches(Vec<u64>),
-    Intervals(Vec<(u64, u64)>),
-}
-
-fn n_cycles(cycles: &[(usize, u64)]) -> usize {
-    cycles.len()
-}
-
-fn eval_impl(
-    ast: &Expr,
-    cycles: &[(usize, u64)],
-    read_signal: &dyn Fn(&str, usize) -> bool,
-    read_value: &dyn Fn(&str, usize) -> Option<u64>,
-) -> EvalOut {
-    match ast {
-        Expr::Signal(name) => {
-            let mut matches = Vec::new();
-            for (ci, &(_tt_idx, time)) in cycles.iter().enumerate() {
-                if read_signal(name, ci) {
-                    matches.push(time);
-                }
-            }
-            EvalOut::Matches(matches)
-        }
-        Expr::Const(v) => {
-            // A constant as a boolean expression: true when non-zero.
-            let mut matches = Vec::new();
-            if *v != 0 {
-                for &(_tt_idx, time) in cycles {
-                    matches.push(time);
-                }
-            }
-            EvalOut::Matches(matches)
-        }
-        Expr::Cmp(a, op, b) => {
-            // Compare both operands cycle by cycle; an unknown operand (None)
-            // makes the comparison false for that cycle.
-            let mut matches = Vec::new();
-            for ci in 0..n_cycles(cycles) {
-                let av = operand_u64(a, ci, cycles, read_signal, read_value);
-                let bv = operand_u64(b, ci, cycles, read_signal, read_value);
-                if let (Some(av), Some(bv)) = (av, bv)
-                    && apply_cmp(*op, av, bv)
-                {
-                    matches.push(cycles[ci].1);
-                }
-            }
-            EvalOut::Matches(matches)
-        }
-        Expr::Call(name, args) => {
-            if name == "change" {
-                // Value-edge built-in: the operand's integer value differs from
-                // the previous cycle. Compares the full width (multi-bit signals
-                // toggle correctly, unlike bit-level `rise`/`fall` which read the
-                // MSB). Unknown values (X/Z) neither match nor disturb the hold.
-                let mut matches = Vec::new();
-                let mut prev: Option<u64> = None;
-                for ci in 0..n_cycles(cycles) {
-                    let cur = operand_u64(&args[0], ci, cycles, read_signal, read_value);
-                    if let (Some(p), Some(c)) = (prev, cur)
-                        && p != c
-                    {
-                        matches.push(cycles[ci].1);
-                    }
-                    prev = cur;
-                }
-                return EvalOut::Matches(matches);
-            }
-            if name == "is_x" {
-                // X-visible built-in: matches cycles where the operand's value
-                // is unknown (for a bare signal, read_value == None). Composite
-                // subexpressions always evaluate to 0/1 and are never X, so
-                // `is_x(a && b)` is constantly false — the same convention
-                // comparisons use.
-                let mut matches = Vec::new();
-                for ci in 0..n_cycles(cycles) {
-                    if operand_u64(&args[0], ci, cycles, read_signal, read_value).is_none() {
-                        matches.push(cycles[ci].1);
-                    }
-                }
-                return EvalOut::Matches(matches);
-            }
-            // `stdlib::desugar` expands every template call before evaluation,
-            // so no other Call should ever reach here; a miss is a desugar bug.
-            panic!("unexpanded function call '{name}' reached the evaluator")
-        }
-        Expr::And(a, b) => {
-            let a_matches = eval_impl(a, cycles, read_signal, read_value);
-            let b_matches = eval_impl(b, cycles, read_signal, read_value);
-            let a_bool = to_bool_array(&a_matches, n_cycles(cycles), cycles);
-            let b_bool = to_bool_array(&b_matches, n_cycles(cycles), cycles);
-            let mut matches = Vec::new();
-            for ci in 0..n_cycles(cycles) {
-                if a_bool[ci] && b_bool[ci] {
-                    matches.push(cycles[ci].1);
-                }
-            }
-            EvalOut::Matches(matches)
-        }
-        Expr::Or(a, b) => {
-            let a_matches = eval_impl(a, cycles, read_signal, read_value);
-            let b_matches = eval_impl(b, cycles, read_signal, read_value);
-            let a_bool = to_bool_array(&a_matches, n_cycles(cycles), cycles);
-            let b_bool = to_bool_array(&b_matches, n_cycles(cycles), cycles);
-            let mut matches = Vec::new();
-            for ci in 0..n_cycles(cycles) {
-                if a_bool[ci] || b_bool[ci] {
-                    matches.push(cycles[ci].1);
-                }
-            }
-            EvalOut::Matches(matches)
-        }
-        Expr::Not(a) => {
-            let inner = eval_impl(a, cycles, read_signal, read_value);
-            let inner_bool = to_bool_array(&inner, n_cycles(cycles), cycles);
-            let mut matches = Vec::new();
-            for ci in 0..n_cycles(cycles) {
-                if !inner_bool[ci] {
-                    matches.push(cycles[ci].1);
-                }
-            }
-            EvalOut::Matches(matches)
-        }
-        Expr::FirstAfter(a, b) => {
-            // A -> B: first B after each A (non-overlapping)
-            let a_bool = to_bool_array_direct(a, cycles, read_signal, read_value);
-            let b_bool = to_bool_array_direct(b, cycles, read_signal, read_value);
-            let mut matches = Vec::new();
-            let mut pending_a: Vec<usize> = Vec::new();
-
-            for ci in 0..n_cycles(cycles) {
-                if a_bool[ci] {
-                    pending_a.push(ci);
-                }
-                if b_bool[ci]
-                    && let Some(_a_ci) = pending_a.first().copied()
-                {
-                    matches.push(cycles[ci].1);
-                    pending_a.remove(0);
-                }
-            }
-            EvalOut::Matches(matches)
-        }
-        Expr::Overlapping(a, b) => {
-            // A ~> B: each B after A (A persists until matched or superseded)
-            let a_bool = to_bool_array_direct(a, cycles, read_signal, read_value);
-            let b_bool = to_bool_array_direct(b, cycles, read_signal, read_value);
-            let mut matches = Vec::new();
-            let mut has_pending = false;
-
-            for ci in 0..n_cycles(cycles) {
-                if a_bool[ci] {
-                    has_pending = true;
-                }
-                if b_bool[ci] && has_pending {
-                    matches.push(cycles[ci].1);
-                }
-            }
-            EvalOut::Matches(matches)
-        }
-        Expr::FixedDelay(a, n, b) => {
-            // A ->N B: B exactly N cycles after A
-            let a_bool = to_bool_array_direct(a, cycles, read_signal, read_value);
-            let b_bool = to_bool_array_direct(b, cycles, read_signal, read_value);
-            let mut matches = Vec::new();
-            let n = *n as usize;
-
-            for ci in 0..n_cycles(cycles) {
-                if ci >= n && a_bool[ci - n] && b_bool[ci] {
-                    matches.push(cycles[ci].1);
-                }
-            }
-            EvalOut::Matches(matches)
-        }
-        Expr::Window(a, n, m, b) => {
-            // A n--m B: B within [n cycles before A, m cycles after A],
-            // matching on A's cycle; the past half saturates at the window
-            // start.
-            let n_cycles = n_cycles(cycles);
-            if n_cycles == 0 {
-                return EvalOut::Matches(Vec::new());
-            }
-            let a_bool = to_bool_array_direct(a, cycles, read_signal, read_value);
-            let b_bool = to_bool_array_direct(b, cycles, read_signal, read_value);
-            let n = *n as usize;
-            let m = *m as usize;
-            let mut matches = Vec::new();
-            for (ci, &(_tt_idx, time)) in cycles.iter().enumerate() {
-                if a_bool[ci] {
-                    let from = ci.saturating_sub(n);
-                    let to = (ci + m).min(n_cycles - 1);
-                    if b_bool[from..=to].iter().any(|&v| v) {
-                        matches.push(time);
-                    }
-                }
-            }
-            EvalOut::Matches(matches)
-        }
-        Expr::Interval(a, b) => {
-            // A ~~ B: interval from A to B
-            let a_bool = to_bool_array_direct(a, cycles, read_signal, read_value);
-            let b_bool = to_bool_array_direct(b, cycles, read_signal, read_value);
-            let mut intervals = Vec::new();
-            let mut pending_a: Vec<usize> = Vec::new();
-
-            for ci in 0..n_cycles(cycles) {
-                if a_bool[ci] {
-                    pending_a.push(ci);
-                }
-                if b_bool[ci]
-                    && let Some(a_ci) = pending_a.first().copied()
-                {
-                    intervals.push((cycles[a_ci].1, cycles[ci].1));
-                    pending_a.remove(0);
-                }
-            }
-            EvalOut::Intervals(intervals)
-        }
-        Expr::Implication(a, b) => {
-            // A |-> B: on cycles where A is true, B must also be true (same cycle)
-            let a_bool = to_bool_array_direct(a, cycles, read_signal, read_value);
-            let b_bool = to_bool_array_direct(b, cycles, read_signal, read_value);
-            let mut matches = Vec::new();
-            for ci in 0..n_cycles(cycles) {
-                if a_bool[ci] && b_bool[ci] {
-                    matches.push(cycles[ci].1);
-                }
-            }
-            EvalOut::Matches(matches)
-        }
-        Expr::Repeat(a, cnt) => {
-            // A[N]: true for N consecutive cycles
-            let a_bool = to_bool_array_direct(a, cycles, read_signal, read_value);
-            let cnt = *cnt as usize;
-            let mut matches = Vec::new();
-            for ci in 0..n_cycles(cycles) {
-                if ci + 1 >= cnt {
-                    let start = ci + 1 - cnt;
-                    if a_bool[start..=ci].iter().all(|&v| v) {
-                        matches.push(cycles[ci].1);
-                    }
-                }
-            }
-            EvalOut::Matches(matches)
-        }
-        Expr::Sequence(steps) => {
-            // A >>N B >>M C: pipeline sequence
-            if steps.is_empty() {
-                return EvalOut::Matches(Vec::new());
-            }
-            let n = n_cycles(cycles);
-            let step_bools: Vec<Vec<bool>> = steps
-                .iter()
-                .map(|s| to_bool_array_direct(&s.expr, cycles, read_signal, read_value))
-                .collect();
-
-            let mut matches = Vec::new();
-            let mut cum_delay = 0usize;
-            for step in steps.iter() {
-                cum_delay += step.delay as usize;
-            }
-
-            // A sequence matches at ci if each step_i matches at ci - (remaining delay after step_i)
-            for (ci, &(_tt_idx, time)) in cycles.iter().enumerate() {
-                let mut ok = true;
-                let mut offset = 0usize;
-                for (i, step) in steps.iter().enumerate() {
-                    offset += step.delay as usize;
-                    let target_ci = ci.saturating_sub(cum_delay - offset);
-                    if target_ci >= n || !step_bools[i][target_ci] {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok {
-                    matches.push(time);
-                }
-            }
-            EvalOut::Matches(matches)
-        }
-    }
-}
-
-fn to_bool_array(out: &EvalOut, n: usize, cycles: &[(usize, u64)]) -> Vec<bool> {
-    let mut arr = vec![false; n];
-    match out {
-        EvalOut::Matches(ts) => {
-            for t in ts {
-                if let Ok(idx) = cycles.binary_search_by_key(t, |&(_, time)| time) {
-                    arr[idx] = true;
-                }
-            }
-        }
-        EvalOut::Intervals(ints) => {
-            for &(_start, end) in ints {
-                if let Ok(idx) = cycles.binary_search_by_key(&end, |&(_, time)| time) {
-                    arr[idx] = true;
-                }
-            }
-        }
-    }
-    arr
-}
-
-fn to_bool_array_direct(
-    ast: &Expr,
-    cycles: &[(usize, u64)],
-    read_signal: &dyn Fn(&str, usize) -> bool,
-    read_value: &dyn Fn(&str, usize) -> Option<u64>,
-) -> Vec<bool> {
-    let out = eval_impl(ast, cycles, read_signal, read_value);
-    to_bool_array(&out, cycles.len(), cycles)
-}
-
-/// Value of an operand at cycle `ci`: literals as-is, signals via `read_value`,
-/// composite expressions as 0/1.
-fn operand_u64(
+#[cfg(test)]
+fn values<'a>(
     e: &Expr,
-    ci: usize,
-    cycles: &[(usize, u64)],
-    read_signal: &dyn Fn(&str, usize) -> bool,
-    read_value: &dyn Fn(&str, usize) -> Option<u64>,
-) -> Option<u64> {
-    match e {
-        Expr::Const(v) => Some(*v),
-        Expr::Signal(name) => read_value(name, ci),
-        _ => {
-            let bools = to_bool_array_direct(e, cycles, read_signal, read_value);
-            bools.get(ci).copied().map(|b| b as u64)
-        }
-    }
-}
-
-/// Value-evaluation mode for `--sample`: the scalar value of an expression at
-/// one cycle; `None` means unknown (X/Z).
-pub(crate) fn eval_value(
-    ast: &Expr,
-    ci: usize,
-    cycles: &[(usize, u64)],
-    read_signal: &dyn Fn(&str, usize) -> bool,
-    read_value: &dyn Fn(&str, usize) -> Option<u64>,
-) -> Option<u64> {
-    operand_u64(ast, ci, cycles, read_signal, read_value)
+    cycles: &'a [(usize, u64)],
+    bit: &'a dyn Fn(&str, usize) -> bool,
+    value: &'a Reader<'a>,
+) -> impl Fn(usize) -> Option<u64> {
+    let col = Evaluator::new(0, cycles, Source::Synthetic(bit, value)).column(e);
+    move |i| col.get(i)
 }
 
 fn apply_cmp(op: CmpOp, a: u64, b: u64) -> bool {
@@ -409,6 +481,69 @@ mod tests {
 
     fn ticks(ranges: &[SerdeRange<u64>]) -> Vec<u64> {
         ranges.iter().map(|r| *r.0.start()).collect()
+    }
+
+    #[test]
+    fn shared_subexpressions_are_read_once_per_window() {
+        let reads = std::cell::Cell::new(0);
+        let cycles: Vec<_> = (0..8).map(|i| (i, i as u64)).collect();
+        let bit = |_: &str, i: usize| {
+            reads.set(reads.get() + 1);
+            i.is_multiple_of(2)
+        };
+        let mut engine = Evaluator::new(0, &cycles, Source::Synthetic(&bit, &|_, _| None));
+        for text in ["a ~~ !a", "ends(a ~~ !a)", "starts(a ~~ !a)", "a && a"] {
+            let ast = crate::cmd::engine::compile(text, &Default::default(), "").unwrap();
+            assert_eq!(engine.events(&ast).count(), 4);
+        }
+        assert_eq!(reads.get(), cycles.len());
+        assert_eq!(engine.cache.spans.len(), 1);
+    }
+
+    #[test]
+    fn sparse_arithmetic_only_reads_requested_cycles() {
+        let cycles: Vec<_> = (0..128).map(|i| (i, i as u64)).collect();
+        let reads = std::cell::Cell::new(0);
+        let get = |_: &str, i: usize| {
+            reads.set(reads.get() + 1);
+            Some(i as u64)
+        };
+        let mut engine = Evaluator::new(0, &cycles, Source::Synthetic(&|_, _| false, &get));
+        let expr = crate::cmd::engine::compile("delay(x + 1, 2)", &Default::default(), "").unwrap();
+        let column = engine.column(&expr);
+        assert_eq!(column.get(0), None);
+        assert_eq!(column.get(100), Some(99));
+        assert_eq!(column.get(5), Some(4));
+        assert_eq!(reads.get(), 2);
+    }
+
+    #[test]
+    fn pairing_is_fifo_per_key_and_clears_before_new_work() {
+        let cycles: Vec<_> = (0..9).map(|i| (i, i as u64)).collect();
+        let bit = |name: &str, i: usize| match name {
+            "req" => matches!(i, 0 | 1 | 3 | 4 | 6 | 7 | 8),
+            "rsp" => matches!(i, 1 | 2 | 4 | 5 | 6 | 7 | 8),
+            "flush" => i == 4,
+            _ => panic!("{name}"),
+        };
+        let key = |_: &str, i: usize| if i == 7 { None } else { Some(3) };
+        let tx = "pair(req,rsp,a,b,flush)";
+        let run = |expr: &str| {
+            let ast = crate::cmd::engine::compile(expr, &Default::default(), "").unwrap();
+            eval_temporal(&ast, &cycles, &bit, &key)
+                .into_iter()
+                .map(|r| r.0.into_inner())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(run(tx), [(0, 1), (1, 2), (6, 6), (8, 8)]);
+        assert_eq!(
+            run(&format!("unpaired_starts(req,{tx})")),
+            [(3, 3), (4, 4), (7, 7)]
+        );
+        assert_eq!(
+            run(&format!("unpaired_ends(rsp,{tx})")),
+            [(4, 4), (5, 5), (7, 7)]
+        );
     }
 
     #[test]
@@ -558,17 +693,17 @@ mod tests {
             }
         };
         assert_eq!(
-            super::eval_value(&ast, 0, &cycles, &read_signal, &read_value),
+            super::values(&ast, &cycles, &read_signal, &read_value)(0),
             Some(1)
         );
         assert_eq!(
-            super::eval_value(&ast, 1, &cycles, &read_signal, &read_value),
+            super::values(&ast, &cycles, &read_signal, &read_value)(1),
             Some(0)
         );
 
         let ast = super::super::parser::parse("a").expect("parse");
         assert_eq!(
-            super::eval_value(&ast, 0, &cycles, &read_signal, &read_value),
+            super::values(&ast, &cycles, &read_signal, &read_value)(0),
             Some(5)
         );
         // Unknown signal value (X) → None.
@@ -580,7 +715,7 @@ mod tests {
             }
         };
         assert_eq!(
-            super::eval_value(&ast, 0, &cycles, &read_signal, &read_value_x),
+            super::values(&ast, &cycles, &read_signal, &read_value_x)(0),
             None
         );
     }

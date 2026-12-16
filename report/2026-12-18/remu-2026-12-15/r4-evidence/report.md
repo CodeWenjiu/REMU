@@ -44,11 +44,11 @@ CSV 每行表示一个物理推进区间。`t_issue_s` 对应这一行的 `issue
 从 `remu` 根目录执行。下面只将输出改到 `target/`，避免覆盖验收文件。`play:` 的参数依次为延迟周期数（仅 `0` 或 `1`）、输入文件、输出文件。输出文件必须尚不存在。验收时每组主机端超时上限 240 秒。
 
 ```sh
-nix develop -c env -u DISPLAY -u WAYLAND_DISPLAY -u REMU_ARM_MODEL just run-app robot_arm app-args=play:0:docs/remu-2026-12-15/r3-evidence/run1.csv:target/r4-zero.csv --platform host
-nix develop -c env -u DISPLAY -u WAYLAND_DISPLAY -u REMU_ARM_MODEL just run-app robot_arm app-args=play:1:docs/remu-2026-12-15/r3-evidence/run1.csv:target/r4-delay.csv --platform host
-nix develop -c python3 docs/remu-2026-12-15/r4-evidence/analyze.py docs/remu-2026-12-15/r3-evidence/run1.csv target/r4-zero.csv target/r4-delay.csv target/r4-comparison.svg
+nix develop -c env -u DISPLAY -u WAYLAND_DISPLAY -u REMU_ARM_MODEL just run-app robot_arm app-args=play:0:../nzea/report/2026-12-18/remu-2026-12-15/r3-evidence/run1.csv:target/r4-zero.csv --platform host
+nix develop -c env -u DISPLAY -u WAYLAND_DISPLAY -u REMU_ARM_MODEL just run-app robot_arm app-args=play:1:../nzea/report/2026-12-18/remu-2026-12-15/r3-evidence/run1.csv:target/r4-delay.csv --platform host
+nu -n ../nzea/report/2026-12-18/remu-2026-12-15/r4-evidence/analyze.nu ../nzea/report/2026-12-18/remu-2026-12-15/r3-evidence/run1.csv target/r4-zero.csv target/r4-delay.csv target/r4-comparison.svg
 ```
 
-[零延迟 CSV](zero.csv) · [零延迟日志](zero.log) · [延迟 CSV](delay.csv) · [延迟日志](delay.log) · [核验和绘图脚本](analyze.py) · [对比图](comparison.png)
+[零延迟 CSV](zero.csv) · [零延迟日志](zero.log) · [延迟 CSV](delay.csv) · [延迟日志](delay.log) · [核验和绘图脚本](analyze.nu) · [对比图](comparison.png)
 
-分析脚本只用 Python 标准库。报告中的 PNG 由 `resvg` 0.50.0 从 SVG 转换得到。
+报告中的 PNG 由 `resvg` 0.50.0 从 SVG 转换得到。

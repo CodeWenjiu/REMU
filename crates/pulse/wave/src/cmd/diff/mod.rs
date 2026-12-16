@@ -1,36 +1,57 @@
-//! `pulse diff` — compare two waveforms cycle by cycle.
-//!
-//! Both waveforms are sampled under the same cycle convention as
-//! `property`/`plot` (posedges of `clock`, or every time-table entry when the
-//! scope has no clock). Comparison is aligned **by cycle index**, which
-//! tolerates different time origins (e.g. ILA captures with different trigger
-//! points, or simulations started at different offsets).
-
-use serde_json::json;
-
-use crate::SerdeRange;
+use super::property::{
+    event::Bindings,
+    query::{Query, Row},
+};
 use crate::WaveError;
+use serde_json::json;
 
 use super::plot::{self, Val};
 
 pub(crate) fn run_diff(json: bool, args: &crate::command::DiffArgs) -> Result<(), WaveError> {
-    if args.signals.is_empty() && args.eval.is_empty() {
+    let (bindings, outputs) = Bindings::program(&args.event, args.script.as_deref(), &args.eval)?;
+    if args.signals.is_empty() && outputs.is_empty() {
         return Err(WaveError::Parse(
-            "at least one --signals or --eval is required".into(),
+            "expected --signals, emit or --eval".into(),
         ));
     }
 
+    let queries = outputs
+        .iter()
+        .map(|name| Query::compile(name, &bindings))
+        .collect::<Result<Vec<_>, _>>()?;
+    if queries.iter().any(Query::is_summary) {
+        return Err(WaveError::Parse(
+            "diff expects events or ordered rows; evaluate reductions with eval".into(),
+        ));
+    }
     let mut wav_a = crate::load_waveform(&args.wave_a)?;
     let mut wav_b = crate::load_waveform(&args.wave_b)?;
 
-    // Default scope: each wave's top-level scope (must exist in both).
-    let scope_path = match &args.scope {
-        Some(s) => s.clone(),
-        None => crate::cmd::hierarchy::top_scope(wav_a.hierarchy())?.to_string(),
+    let mut refs: Vec<_> = args
+        .signals
+        .iter()
+        .map(|name| (None, name.clone()))
+        .collect();
+    for q in &queries {
+        q.collect_refs(&mut refs);
+    }
+    let prepare = |wav: &mut wellen::simple::Waveform| -> Result<_, WaveError> {
+        let scope = match &args.scope {
+            Some(s) => s.clone(),
+            None => super::hierarchy::top_scope(wav.hierarchy())?,
+        };
+        let name_to_sref = bindings.resolve(wav, &scope, refs.clone())?;
+        let cycles = crate::cycle::build_cycles(wav, &scope, Some("clock"), false)?;
+        Ok((
+            scope,
+            plot::PreparedWave {
+                name_to_sref,
+                cycles: cycles.into(),
+            },
+        ))
     };
-
-    let prep_a = plot::prepare_wave(&mut wav_a, &scope_path, &args.signals)?;
-    let prep_b = plot::prepare_wave(&mut wav_b, &scope_path, &args.signals)?;
+    let (scope_path, prep_a) = prepare(&mut wav_a)?;
+    let (scope_b, prep_b) = prepare(&mut wav_b)?;
     let win_a = plot::slice_cycles(&prep_a.cycles, args.cycles.clone())?;
     let win_b = plot::slice_cycles(&prep_b.cycles, args.cycles.clone())?;
 
@@ -88,31 +109,27 @@ pub(crate) fn run_diff(json: bool, args: &crate::command::DiffArgs) -> Result<()
         first
     };
 
-    let evals: Vec<EvalOutcome> = args
-        .eval
+    let offset = |prep: &plot::PreparedWave| {
+        crate::cycle::window_bounds(prep.cycles.len(), args.cycles.as_ref()).0
+    };
+    use super::property::expr::eval::Evaluator;
+    let mut left = Evaluator::bind(offset(&prep_a), &win_a, &wav_a, &prep_a.name_to_sref);
+    let mut right = Evaluator::bind(offset(&prep_b), &win_b, &wav_b, &prep_b.name_to_sref);
+    let mut sequences = Vec::new();
+    for q in queries.iter().filter(|q| !q.is_event()) {
+        let mut a = q.evaluate(&mut left);
+        let mut b = q.evaluate(&mut right);
+        sequences.push(compare_rows(q, a.rows(&left), b.rows(&right)));
+    }
+    let evals: Vec<EvalOutcome> = queries
         .iter()
-        .map(|expr| {
-            let ma = crate::cmd::engine::eval_matches(
-                &wav_a,
-                &win_a,
-                &prep_a.name_to_sref,
-                expr,
-                &std::collections::BTreeMap::new(),
-                "",
-            )?;
-            let mb = crate::cmd::engine::eval_matches(
-                &wav_b,
-                &win_b,
-                &prep_b.name_to_sref,
-                expr,
-                &std::collections::BTreeMap::new(),
-                "",
-            )?;
-            let ba = matches_to_bool(&crate::cycle::local_cycle_ranges(&win_a, &ma), n);
-            let bb = matches_to_bool(&crate::cycle::local_cycle_ranges(&win_b, &mb), n);
+        .filter(|q| q.is_event())
+        .map(|q| {
+            let ba = matches_to_bool(left.events(&q.event).iter(), n);
+            let bb = matches_to_bool(right.events(&q.event).iter(), n);
             let first = (0..n).find(|&ci| ba[ci] != bb[ci]);
             Ok(EvalOutcome {
-                expr: expr.clone(),
+                expr: q.name.clone(),
                 first_divergence: first.map(|ci| CycleDiverge {
                     cycle: ci,
                     a: ba[ci],
@@ -148,7 +165,7 @@ pub(crate) fn run_diff(json: bool, args: &crate::command::DiffArgs) -> Result<()
                 None => json!({"expr": e.expr, "first_divergence": null}),
             })
             .collect();
-        let out = json!({
+        let mut out = json!({
             "wave_a": args.wave_a.to_string_lossy(),
             "wave_b": args.wave_b.to_string_lossy(),
             "cycles_a": win_a.len(),
@@ -157,11 +174,25 @@ pub(crate) fn run_diff(json: bool, args: &crate::command::DiffArgs) -> Result<()
             "signals": sigs,
             "evals": evals_json,
         });
-        println!("{}", serde_json::to_string(&out).unwrap_or_default());
+        if !sequences.is_empty() {
+            out["sequences"] = sequences.into();
+        }
+        println!("{out}");
     } else {
         println!("wave A: {} ({} cycles)", args.wave_a.display(), win_a.len());
         println!("wave B: {} ({} cycles)", args.wave_b.display(), win_b.len());
-        println!("scope: {scope_path}  (compared {n} cycles)");
+        println!("scopes: {scope_path} / {scope_b}  ({n} shared cycles)");
+        for result in sequences {
+            println!(
+                "{} ({} vs {} rows) {}",
+                result["expr"], result["rows_a"], result["rows_b"], result["fields"]
+            );
+            if result["first_divergence"].is_null() {
+                println!("  identical");
+            } else {
+                println!("  first divergence {}", result["first_divergence"]);
+            }
+        }
         match &signals {
             Some(s) => {
                 let desc: Vec<String> = s
@@ -177,7 +208,8 @@ pub(crate) fn run_diff(json: bool, args: &crate::command::DiffArgs) -> Result<()
                     desc.join(", ")
                 );
             }
-            None => println!("signals: identical"),
+            None if !args.signals.is_empty() => println!("signals: identical"),
+            None => (),
         }
         for e in &evals {
             match &e.first_divergence {
@@ -192,18 +224,50 @@ pub(crate) fn run_diff(json: bool, args: &crate::command::DiffArgs) -> Result<()
     Ok(())
 }
 
+fn compare_rows(
+    query: &Query,
+    mut a: impl Iterator<Item = Row>,
+    mut b: impl Iterator<Item = Row>,
+) -> serde_json::Value {
+    let fields = query.labels();
+    let mut index = 0;
+    let (first, na, nb) = loop {
+        let (x, y) = (a.next(), b.next());
+        let diff = match (&x, &y) {
+            (None, None) => break (None, index, index),
+            (Some(left), Some(right)) => {
+                let different: Vec<_> = fields
+                    .iter()
+                    .zip(left.values.iter().zip(&right.values))
+                    .filter_map(|(name, (x, y))| (x.is_none() || x != y).then_some(name))
+                    .collect();
+                if different.is_empty() {
+                    index += 1;
+                    continue;
+                }
+                json!({"index":index,"fields":different,"a":x,"b":y})
+            }
+            _ => json!({"index":index,"reason":"missing_row","a":x,"b":y}),
+        };
+        break (
+            Some(diff),
+            index + usize::from(x.is_some()) + a.count(),
+            index + usize::from(y.is_some()) + b.count(),
+        );
+    };
+    json!({"expr":query.name,"fields":fields,"rows_a":na,"rows_b":nb,"first_divergence":first})
+}
+
 fn val_str(v: Val) -> String {
     v.to_string()
 }
 
-fn matches_to_bool(ranges: &[SerdeRange<u64>], n: usize) -> Vec<bool> {
+fn matches_to_bool(ranges: impl IntoIterator<Item = (usize, usize)>, n: usize) -> Vec<bool> {
     let mut arr = vec![false; n];
     if n == 0 {
         return arr;
     }
-    for r in ranges {
-        let from = *r.0.start() as usize;
-        let to = *r.0.end() as usize;
+    for (from, to) in ranges {
         let lo = from.min(n - 1);
         let hi = to.min(n - 1);
         if from > hi {
@@ -248,16 +312,16 @@ mod tests {
 
     #[test]
     fn bool_array_from_cycle_ranges() {
-        let ranges = [SerdeRange(2..=3), SerdeRange(7..=7), SerdeRange(20..=21)];
-        let arr = matches_to_bool(&ranges, 10);
+        let ranges = [(2, 3), (7, 7), (20, 21)];
+        let arr = matches_to_bool(ranges, 10);
         let want: Vec<bool> = (0..10).map(|i| matches!(i, 2 | 3 | 7)).collect();
         assert_eq!(arr, want);
     }
 
     #[test]
     fn bool_array_clamps_past_end() {
-        let ranges = [SerdeRange(8..=30)];
-        let arr = matches_to_bool(&ranges, 10);
+        let ranges = [(8, 30)];
+        let arr = matches_to_bool(ranges, 10);
         assert!(arr[8]);
         assert!(arr[9]);
         assert_eq!(arr.iter().filter(|&&v| v).count(), 2);

@@ -145,9 +145,9 @@ pub(crate) fn resolve_signals(
     for r in h[target].items(h) {
         let item = r.deref(h);
         if let Item::Var(var) = item {
-            let name = var.name(h).to_string();
-            if names.contains(&name) {
-                map.insert(name, var.signal_ref());
+            let name = var.name(h);
+            if names.iter().any(|n| n == name) {
+                map.insert(name.to_owned(), var.signal_ref());
             }
         }
     }
@@ -173,9 +173,20 @@ pub(crate) fn resolve_and_load(
     names: &[String],
 ) -> Result<BTreeMap<String, wellen::SignalRef>, WaveError> {
     let map = resolve_signals(wav.hierarchy(), scope_path, names)?;
-    let srefs: Vec<wellen::SignalRef> = map.values().copied().collect();
-    wav.load_signals(&srefs);
+    load_missing(wav, map.values().copied());
     Ok(map)
+}
+
+pub(crate) fn load_missing(
+    wav: &mut wellen::simple::Waveform,
+    refs: impl Iterator<Item = wellen::SignalRef>,
+) {
+    let mut ids: Vec<_> = refs.filter(|&id| wav.get_signal(id).is_none()).collect();
+    if !ids.is_empty() {
+        ids.sort_unstable();
+        ids.dedup();
+        wav.load_signals(&ids);
+    }
 }
 
 #[cfg(test)]

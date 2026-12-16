@@ -1,17 +1,23 @@
 ---
 name: pulse
-description: Use this skill when you need to inspect or analyze `.vcd`, `.fst`, or `.fsdb` waveforms with the pulse CLI. Load it for dump metadata, hierarchy/signal discovery, point samples, boolean and temporal event queries, named event files with cross-module composition, and JSON-backed automation.
+description: Use Pulse to analyze VCD, FST or GHW waveforms, compose .pulse scripts, compare traces, diagnose latency or stalls, and assess or extend the expression language, standard library or CLI. Start by testing a minimal expression on a small trace.
 ---
 
 Use `pulse` for waveform questions. Treat waveform files as CLI inputs, not as text files to inspect directly.
 The CLI is `target/release/pulse_cli`, repo-root relative (not on `PATH`) — the last bullet of this document has
 the build-and-run one-liner; use it, so a stale binary cannot answer wrongly.
 
-This skill is a compact router, not the full command reference. It should choose the right analysis primitive, then route to installed help for exact syntax and edge-case semantics. Do not infer unsupported syntax from memory or from a nearby example.
+## Compose before extending
+
+1. Define the observable. Decide what counts as an event, which clock and window apply, what identifies a transaction, and whether timing differences matter.
+2. Find existing module-local `.pulse` definitions. Try the smallest `--eval` on a short trace and check a counterexample. A missing command alone says nothing about expressibility.
+3. Keep RTL policy in named definitions beside the relevant module once a real query needs them. Use `--event` namespaces to combine modules. Keep one-off presentation or external joins in a consumer of `--json`.
+4. Put reusable compositions in `property/expr/std.pulse`. Before proposing a primitive, show the attempted expression, the expected rows, and the concrete information it loses. For example, `req_tag == rsp_tag` compares one cycle. Requests 3, 4 followed by replies 4, 3 require remembering outstanding keys across cycles.
+5. Extend the shared evaluator for missing semantics and test reuse from another query. Reserve CLI changes for input sources, execution and output. Keep this skill and `crates/pulse/wave/docs/skills/pulse.md` in sync.
 
 ## Safety and operating posture
 
-- Do not read `.fst` or `.fsdb` files with generic text/binary tools. Avoid raw `.vcd` reads too; large dumps will waste context and can hide timing semantics.
+- Do not read `.fst` or `.ghw` files with generic text/binary tools. Avoid raw `.vcd` reads too; large dumps will waste context and can hide timing semantics.
 - Confirm or infer these before expensive queries: waveform path, user goal, relevant scope/signals if known, clock if relevant, and target cycle window if any.
 - Keep output bounded by default: use `--cycles` to narrow the window and `--max` to cap match count. Use unbounded output only when the expected result size is small or the user explicitly asks for it.
 - Prefer `--json` for scripts, aggregation, and agent-side post-processing. Parse the envelope and check for error fields before trusting counts.
@@ -29,12 +35,12 @@ Before using any command in a nontrivial way, read `pulse help <command>`. Do th
 
 ## Mental model (read this first)
 
-pulse is an **event engine + value reader** over waveform files. Four verbs:
+Pulse scripts compose events, intervals, sampled rows and summaries. The CLI supplies waveforms and runs the script.
 
 | Verb | Command | Answers |
 |---|---|---|
 | Discover | `info` / `scope` / `signal` | What is in this dump? |
-| Find time | `property` | WHEN did X happen? (event engine) |
+| Query | `eval` (alias `property`) | When did X happen, what did it carry, and how often? |
 | Read value | `value` | What value did X have then? |
 | Show | `plot` / `diff` | Draw it / compare two runs |
 
@@ -109,6 +115,39 @@ and core-level dumps:
 Zero matches and multiple matches are both errors (multiple lists the
 candidates). Prefer `*` patterns over hardcoding `TOP.NzeaTile...` paths.
 
+## Running a Pulse program
+
+Use `eval` for waveform analysis. The existing `property` spelling accepts the same arguments. Start with `pulse --wave crates/pulse/cli/tests/reversed.vcd eval --eval 'count(req)'`. The answer is 2.
+
+A program has one statement per line. Define a name with `name = expression`, define a pure function with `fn name(parameters) = expression` and request output with `emit expression`. Lines beginning with `--` are comments. For example, save the following as `latency.pulse`.
+
+    fn slow(xs, limit) = filter(xs, item() > limit)
+    tx = pair(req, rsp, req_tag, rsp_tag)
+    latency = duration(tx)
+    emit latency
+    emit running_sum(latency)
+    emit slow(latency, 2)
+
+Run `pulse --json --wave crates/pulse/cli/tests/reversed.vcd eval latency.pulse --eval 'mean(latency)'`. The four outputs are [2, 4], [2, 6], [4] and 3. Script outputs precede extra `--eval` expressions. Use `pulse diff latency.pulse --wave-a A --wave-b B` to compare the same streams by occurrence. Reductions belong in `eval`. Use `batch` to run multiple CLI commands against one open trace.
+
+Functions in an `--event` module can be called as `Bus.slow(...)`. Free signal names in a function use its defining scope. Arguments keep the caller's scope. Functions may call other functions. Recursion is rejected. Keep modules free of `emit` so their users can choose outputs.
+
+### Choosing a time domain and result shape
+
+| Shape | Composition | Meaning |
+|---|---|---|
+| Signal | `prev(data)`, `streak(busy)` | One value at each selected clock edge |
+| Stream | `sample(req, tag)`, `duration(tx)` | Ordered records with start and end timestamps |
+| Summary | `mean(latency)`, `count(group_by(tx, at_end(tag)))` | A terminal result, optionally partitioned by key |
+
+A bare signal used as a predicate tests its most significant bit. Use `data != 0` for a nonzero vector test. A plain event expression emits matching cycles. To inspect a numeric signal at every cycle, write `sample(1, expression)`. `when(x)` converts a predicate to 0 or 1.
+
+- `delay(x, n)` reads a full value n cycles back. `prev(x)` is a one-cycle delay. Missing history is unknown. `window_sum(x, before, after)` includes both bounds and clips at the query edges. Unknown inputs make the sum unknown until they leave the window. Bounds are unsigned literals or parameters bound to literals.
+- Arithmetic uses unsigned 64-bit values. `+`, `-` and `*` wrap on overflow. `div(a,b)` and `a % b` return unknown for zero divisors. A slash remains part of a signal path. Arithmetic propagates unknowns. `select(test, yes, no)` uses the chosen branch. An unknown test selects the false branch.
+- `map(rows, expression)` and `filter(rows, predicate)` operate on one-field samples or durations. `item()` reads the current value, and free signals use the row start. Both operations preserve the original endpoints. `filter(tx, predicate)` before projection tests the start of each interval. Use `at_end(x)` as a sample field or grouping key to read its end.
+- `scan(input, initial, update)` starts with an unsigned literal and emits the updated state after each input. `state()` reads the previous state and `item()` the current input. A signal advances once per cycle. A duration or single-field sample advances once per surviving row, in stream order. Each scan owns one nullable unsigned 64-bit state. The state resets at the left edge of `--cycles`. The update may use arithmetic, comparisons, boolean operators, `is_x`, `select` and external signals. Apply temporal operators to external signals before using them in the update. A future reference to the state itself is invalid.
+- `running_sum(x)` works in either domain. `running_count(req)`, `streak(stall)` and `hold(req, data, 0)` are clocked functions from `std.pulse`. To reset on a signal, use `scan(req, 0, select(reset, 0, state() + item()))`. To count transactions above a threshold, use `count(filter(latency, item() > 2))`.
+
 ## Event definitions and cross-module composition
 
 Named events make queries reusable and let one `--eval` span multiple scopes.
@@ -127,8 +166,6 @@ An event set binds a source to a scope and gives it a namespace name:
   SCOPE accepts the same `*` unique-match glob as `--scope`.
 - Inside the eval expression, `Namespace.name` references a defined event;
   bare names resolve to the `--scope` (default: top-level module).
-- Inline sources also work, but must be written **without spaces** (the tuple
-  is whitespace-split): `--event "bus_transfer=req_valid&&req_ready->resp_valid TOP.NzeaTile.icache Icache"`.
 - Undefined signals are an error, never a silent empty result. Undefined event
   namespaces in `--eval` are also an error.
 - A definition may read a name equal to its own (`flushing = flushing`): a
@@ -138,8 +175,7 @@ An event set binds a source to a scope and gives it a namespace name:
 
 ## Expression language
 
-Boolean and temporal operators, with `&&`/`||`/`!` at lowest precedence and
-temporal operators binding tighter:
+From tightest to loosest, operators bind in this order. Unary negation, multiplication and remainder, addition and subtraction, comparison, boolean AND and OR (equal precedence, left to right), temporal delay and windows, sequence, implication. Parenthesize mixed expressions.
 
 | Syntax | Meaning |
 |--------|---------|
@@ -176,15 +212,15 @@ Comparisons read multi-bit signals as unsigned integers; X/Z values make the
 comparison false for that cycle. Composite boolean expressions are usable as
 operands too (0/1).
 
-Standard-library functions: `rise`/`fall`/`stable` are templates written in
-in the temporal language itself — the evaluator knows no built-in functions
+Standard-library functions: `rise`/`fall`/`stable` are functions written in
+the temporal language itself — the evaluator knows no built-in functions
 for them. `change` and `is_x` are **built-ins**: `change` compares the
 operand's **full value** against the previous cycle (multi-bit signals toggle
 correctly, unlike the bit-level MSB semantics of `rise`/`fall`); `is_x`
 reports cycles where the operand's value is unknown (X/Z), which comparisons
 (`==`, `!=`) treat as false and are otherwise invisible in the event domain.
 `is_x` makes X visible: `is_x(data) ->1 resp_valid`, `is_x(a) || change(b)`.
-Composite subexpressions are booleans and never X, so `is_x(a && b)` is
+Boolean subexpressions are never X, so `is_x(a && b)` is
 constantly false.
 
 | Function | Meaning |
@@ -198,18 +234,11 @@ constantly false.
     pulse property --scope '*icache' \
         --eval 'rise(io_top_req_valid && io_top_req_ready)'
 
-Stdlib functions may be used inside `.pulse` event files too (e.g.
-`bp.pulse` defines `fetch_continue = fetch_fire ->1 1`). Adding a template
-function is a one-line entry in
-`crates/pulse/wave/src/cmd/property/expr/std.pulse`; value-level built-ins (like
-`change` and `is_x`) live in `stdlib.rs` as a named whitelist + evaluator
-branch — only add those when the template language cannot express the
-semantics (value history needs `read_value` across cycles, which templates
-cannot reach).
+Use `fire(valid, ready)` for a transfer and `blocked(valid, ready)` for backpressure. To attribute stalls, encode priority explicitly, e.g. `busy = stall && fu_busy`, `dep = stall && !fu_busy && waiting`, `other = stall && !fu_busy && !waiting`. Check the three counts sum to `count(stall)`. Counting overlapping raw causes separately answers a different question.
 
 Before the window start there is no history: the `->n` lookback is false,
 so `rise`/`fall`/`stable` do not fire on the very first cycle, and `change`
-has no previous value there. `rise(x)` fires on the cycle *after* `x` turns
+has no previous value there. `rise(x)` fires on the cycle when `x` turns
 true. A folded constant (never toggles) reports **0 change matches** — the
 cheap way to spot impl-constant nets in ILA exports.
 
@@ -218,13 +247,40 @@ All temporal operators are composable: `miss ->3 (resp && !err)`, `(a -> b) && c
 The window operator has one origin semantics: `a --N b`, `a N-- b` and
 `a N--M b` are the same operator with `a` as the origin (the match is
 reported on `a`'s cycle, and the window may reach into the future — the
-waveform is fully loaded, so lookahead is free). `--N` and `N--` are
+window is clipped to the selected cycles). `--N` and `N--` are
 shorthand for `0--N` and `N--0`.
+
+## From events to latency distributions
+
+A script can name intermediate results. Here `req` and `rsp` are one-cycle transfers.
+
+    tx = pair(req, rsp, req_tag, rsp_tag)
+    delay = duration(tx)
+    p99 = percentile(delay, 99)
+    per_tag = mean(group_by(delay, req_tag))
+    payloads = sample(tx, req_tag, at_end(rsp_tag))
+    orphan = unpaired_ends(rsp, tx)
+
+Try the reversed-reply fixture from the repository root. It yields delays of 2 and 4 cycles in completion order, a mean of 3 and no unmatched requests.
+
+    pulse --wave crates/pulse/cli/tests/reversed.vcd property \
+        --event 'tx = pair(req, rsp, req_tag, rsp_tag)' tb T \
+        --eval 'histogram(duration(T.tx))' --eval 'mean(duration(T.tx))' \
+        --eval 'count(unpaired_starts(req, T.tx))' --json
+
+- `pair(start, end, start_key, end_key[, clear])` keeps a FIFO per unsigned key. Each end consumes one start. Starts enqueue first, so a same-cycle pair has duration zero. Unknown keys never match. A true `clear` drops every pending start and suppresses both events that cycle. All queues start empty at the window boundary.
+- `starts(tx)` and `ends(tx)` turn intervals into chronological events. `unpaired_starts(req, tx)` and `unpaired_ends(rsp, tx)` include any original events without a partner, including cancellations and window cuts. Check reset and window edges before reporting a lost transaction.
+- `filter(tx, req_tag == 3)` tests the start and retains the complete interval. `duration(tx)` gives end cycle minus start for `pair` or `~~` intervals. `sample(event_or_interval, field, ...)` reads fields at the start unless wrapped in `at_end(field)`. Signals are unsigned up to 64 bits, predicates are 0/1, and unknown samples are JSON `null`.
+- `count(input)` counts events, intervals or rows. `sum`, `min`, `max`, `mean`, `percentile(input, p)` and `histogram(input[, width])` consume durations or single-field samples. Percentiles use nearest rank with integer p from 0 to 100. Histogram keys are lower bounds, with positive width defaulting to 1. Wrap the input in `group_by(input, key)` to reduce per start key. Unknown keys form a null group.
+- Numeric reductions reject unknown samples. Empty counts and sums are zero, empty histograms are `{}`, and other empty reductions are `null`. `--max` limits displayed rows and is rejected for reductions. Use `count(...)` and `sample(...)` inside structured queries in place of the legacy flags.
 
 ## Time windows and search speed
 
+- Combine related outputs in one program. The evaluator shares signal masks, computed columns and paired intervals across outputs within one window. Batch keeps the waveform, loaded signals and the most recent clock table between commands. Raw tick and nanosecond lookups skip clock construction.
+- Counts and numeric reductions consume records incrementally. Exact percentiles keep numeric values, histograms keep bins, and grouping keeps one accumulator per key. Signal columns and paired intervals still use memory proportional to the selected window.
+
 - `--cycles FROM-TO` selects a window of **cycles** (posedge-clock counts), not
-  ticks: `0-100`, `500-`, `-100`, or omitted for the full trace. A window
+  ticks: `0-100`, `500-`, `-100`, or omitted for the full trace. The end is exclusive. A window
   entirely past the trace end is an **error** (not silent empty matches) —
   e.g. `--cycles 1326400-1326542` on a 663271-cycle dump fails with
   "empty window".
@@ -251,7 +307,7 @@ shorthand for `0--N` and `N--0`.
   `--signals`. Event-set references are not available here (no `--event`).
 - `property --sample NAME` (repeatable) appends a per-match value column,
   single `--eval` only: signal names sample width-aware (radix via `--radix`,
-  default `hex`); anything else is a value expression evaluated to 0/1
+  default `hex`); computed numeric values render in decimal and predicates render as 0/1
   (e.g. `--sample 'pc == 0x8000'`). X/Z samples render `?`. Mutually
   exclusive with `--count`; combines with `--cycles`/`--max`.
 - `value --changes` (mutually exclusive with `--at`) scans the whole trace and
@@ -275,10 +331,15 @@ shorthand for `0--N` and `N--0`.
 
 ## Batch scripts (many queries, one process)
 
-Each CLI invocation loads the waveform and scans the FST for the requested
-signals (2s for a 15 MB dump); a script with many queries pays that per call.
-`batch` runs all commands in **one process**: the waveform is loaded once and
-loaded signals stay in the cache, so repeated queries are ~instant.
+Use a single `eval` with several `emit` statements or repeated `--eval` arguments
+when statistics share a source. Pulse evaluates matching projections and common
+`map`, `filter` and `scan` prefixes once. A filter before a scan changes which rows
+update its state. Keep the intended order even when that creates a separate branch.
+
+Use `batch` for several requests against one open waveform. Pulse reuses the last
+compiled program when definitions and output expressions match. The last window's
+masks and intervals can be reused when the clock, bounds and resolved signal map
+match. Scans and reductions start fresh on every request.
 
     pulse batch --wave trace.fst script.ppl      # script file
     pulse batch --wave trace.fst - <<'EOF'        # stdin
@@ -289,8 +350,14 @@ loaded signals stay in the cache, so repeated queries are ~instant.
 
 - One command per line; **syntax identical to the CLI** (quotes group words).
   Blank lines and `#` comments are skipped.
-- First query on a signal still scans the whole FST; every later query on that
-  signal is free. Group queries by signal to maximise the win.
+- Keep stdin open with `pulse --json --wave trace.fst batch -` for a live session.
+  Each command runs and flushes its output before the next line is read. EOF ends
+  the session. Event bindings are local to each query. Only one batch at a time
+  can read stdin. With `--keep-going`, watch stderr for failures that produce no
+  JSON result.
+- A newly requested signal can require an FST scan. Group related queries so
+  they load their signals together. Use `PULSE_PROFILE=1` for stage timings in
+  nanoseconds on stderr. On a plan miss, `compile` includes `parse` and `expand`.
 - Errors stop the script (shell-script semantics) and the exit code is
   non-zero; `--keep-going` runs everything and still reports failure.
 - Command echo (`> cmd`) goes to **stderr**; stdout carries only command
@@ -332,31 +399,19 @@ For a raw-tick window (e.g. a course VCD whose clock is named `clk`), use
 - `--out FILE` writes the SVG to a file (default: stdout). Zero dependencies —
   the SVG is hand-generated, so it renders anywhere and has no image stack.
 
-## Diffing (two waveforms)
+## Diffing two waveforms
 
-`diff` compares two waveforms **aligned by cycle index** (posedges of `clock`,
-or every time-table entry when the scope has no clock) — so time origins may
- differ (e.g. ILA captures with different trigger points):
+Choose alignment in the script. `diff` supplies both inputs and accepts the same `--event SOURCE SCOPE NAME` bindings as `property`. Each wave resolves its own top scope by default.
 
-    pulse diff --wave-a pass.fst --wave-b fail.fst \
-        --scope <SCOPE> --signals a,b --eval 'commit_fire' --cycles 0-10000
+    pulse diff --wave-a crates/pulse/cli/tests/reversed.vcd \
+        --wave-b crates/pulse/cli/tests/retimed.vcd \
+        --event 'requests = sample(req, req_tag)' tb T \
+        --eval req --eval T.requests --eval 'sample(rsp, 1)' --json
 
-- `--wave-a` / `--wave-b` name the two waves (this command does not use the
-  global `--wave`). The scope defaults to each wave's top-level module.
-- `--signals a,b` compares signal values at every cycle and reports the
-  **first cycle where any value differs**, with the diverged signals and both
-  values (`--json` carries the same detail).
-- `--eval 'expr'` (repeatable) evaluates the expression on both waves and
-  reports the first cycle where the two disagree — e.g. the first
-  `commit_fire` placed differently. This is the pass/fail workflow: find the
-  first divergent event without knowing any trigger condition in advance.
-- Signal-level diff is literal per-cycle; event-level tolerates whole-wave
-  shifts (the events are what matter). Use `--cycles` to bound the scan.
-
-Typical uses in this repo: before/after an RTL change (does the behavior
-move?), cosim vs ILA capture of the same program (which simulation assumption
-is wrong?), and pass vs fail runs of the same program (where did the first
-mismatch happen?).
+- `--signals a,b` and plain event `--eval` compare by cycle over the common prefix. Here `req` first differs at cycle 0. Expression references load automatically.
+- `sample(...)` and `duration(...)` compare rows by zero-based ordinal, ignoring timestamps. Here both request sequences carry 3 then 4, while the second response is missing on B. A missing row or any unknown field counts as a difference. Comparison stops reporting at the first difference per query and does not resynchronize.
+- To ignore extra stalls, define `commits = sample(fire(valid, ready), pc, inst)` in the retirement module's vocabulary and compare `--eval Retire.commits`. Include only fields meaningful at every chosen event. For timing analysis, also compare the plain transfer event. Choose windows that contain corresponding transactions on both sides.
+- JSON `sequences[]` includes `rows_a`, `rows_b`, `fields` and `first_divergence`. A mismatch carries `index` and both rows with their original cycles and ticks. An absent side is `null` with `reason` set to `missing_row`.
 
 ## RTL event model
 
@@ -397,7 +452,8 @@ Every command supports `--json`:
 - `scope`: tree nodes `{name, depth, expanded?}` or flat `{path}` list
 - `signal`: `{scope, signals: [{name, width, vector}]}`
 - `value`: `{scope, signals, samples: [{time, <sig>: value, ...}]}`
-- `property` (single `--eval`): `{from, to, total_cycles, max?, matches: [{cycle, tick} | {from: {cycle,tick}, to: {cycle,tick}}]}`
+- `property` with any row or reduction query returns `{from, to, results}`. Each result has `expr`, full `count`, and either `fields` with `rows` of `{from, to, values}`, a reduced `value`, or `groups` of `{key, count, value}`.
+- `property` (single event `--eval`): `{from, to, total_cycles, max?, matches: [{cycle, tick} | {from: {cycle,tick}, to: {cycle,tick}}]}`
   — every match carries **both time domains**, so consumers never convert.
 - `property --sample`: additionally `samples: [{cycle, tick, <name>: value, ...}]`
   (values in the `--radix` format, `"?"` for X/Z).

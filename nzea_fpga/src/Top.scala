@@ -72,7 +72,7 @@ object Top extends Generator[TopParameter, TopLayers, TopIO, TopProbe]:
         Seq(Pin.in("RESET"), Pin.out(UartXdc.TxPin)) ++ logics.flatMap(_.needs.pins)
 
     /** The window the core runs in, as the tile's map names it, and the base the assembled programs are linked at
-      * (`nzea_core/test/asm/build-elf.sh` links at this address, and the host tool is told it).
+      * (`nzea_core/test/asm/build-elf.nu` links at this address, and the host tool is told it).
       */
     private val Window = "ram"
     private val Uart = "uart16550"

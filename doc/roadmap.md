@@ -1,6 +1,6 @@
 # nzea-RT 面向控制负载的可配置处理器核
 
-**截至 2026 年 12 月 16 日，A0–A7 都有实现或测量结果，仍有设计和验收项未完成。** 机械臂实验已经暴露出设备通信瓶颈。50 MHz 下，机械臂接收 8 个路点、读取扫描数据并提交目标就用了 813,364 周期，超过 16 ms 预算 13,364 周期，尚未计入逆运动学。另一项独立实验中，RV32IMF 的 FOC 计算段只需 1,631–1,633 周期。两项实验的负载和计时边界不同。
+**截至 2026 年 12 月 16 日，A0–A7 都有实现或测量结果，仍有设计和验收项未完成。** 原七轴机械臂的通信实验已经暴露出设备通信瓶颈。50 MHz 下，机械臂接收 8 个路点、读取扫描数据并提交目标就用了 813,364 周期，超过 16 ms 预算 13,364 周期，尚未计入逆运动学。另一项独立实验中，RV32IMF 的 FOC 计算段只需 1,631–1,633 周期。两项实验的负载和计时边界不同。
 
 **nzea-RT** 是工作名称，现有模块名保持不变。本文保留原设计目标和验收条件，并在各项旁标明当前状态。状态对应以 `ba5b4b69` 为基础的未提交工作树。详细配置、命令、ELF 哈希和测量记录见[核心基线](../goal/core-baseline.md)。
 
@@ -187,7 +187,7 @@ RV32IM 的 `microbench [test]` 使用 `backend=nzea difftest=remu`，10 项全�
 
 **验收条件**　独立 IP 可以提前验证。用参考实现检查特殊值、次正规数、舍入、标志、转换和融合乘加，另测指令取消。核查退休状态，按相同的数值容差比较重编后的控制负载。
 
-- **独立单元通过**　`just test-fp32` 使用 HardFloat Release 1 与 SoftFloat 3e，[数值测试](../nzea_core/test/fp32/check.py)通过 62,336 个向量，另测响应受阻和取消。本轮独立单元面积为 19,709.76，2 ns 下建立和保持裕量分别为 −0.070 和 +0.072 ns。
+- **独立单元通过**　`just test-fp32` 使用 HardFloat Release 1 与 SoftFloat 3e，[数值测试](../nzea_core/test/fp32/check.nu)通过 62,336 个向量，另测响应受阻和取消。本轮独立单元面积为 19,709.76，2 ns 下建立和保持裕量分别为 −0.070 和 +0.072 ns。
 - **退休验证通过**　`just test-fp-retire` 检查 [43 个有序浮点事件](../nzea_core/test/asm/fp_retire.S)、4 次非法指令陷阱、错误路径抑制，以及 FDIV 写入 `f25` 同周期的定时中断。处理程序可读到结果，MRET 后能读到累计标志。CQ4 用时 1,614 周期，阻塞模式加 64/16 和 RAS8 用时 1,613 周期。
 - **集成 Core 通过 520 MHz**　RV32IMF Core 面积从 93,497.60 增至 96,500.88。1.923 ns 下建立和保持裕量分别为 +0.011 和 +0.067 ns。关键路径从浮点转整数的大小判定到结果寄存器第 19 位。报告见 `build/core/yosys/riscv32imf/synth/NzeaCore.rpt`。没有外部 F 差分或完整 ISA 一致性结论。
 
@@ -239,7 +239,9 @@ FOC 保留原平方根迭代，计时排除输入生成和校验和。机器人�
 | 关闭 | ITCM / DTCM | 0–2 | 10–13 | 17–20 | 10–13 |
 | 关闭 | ITCM / ITCM | 0–3 | 10–14 | 17–21 | 10–13 |
 
-**机械臂通信已测，8 个路点时超期**　现有设备链路包含运动命令、扫描和机械臂三个 I²C 主控。remu 的 `remu_app/bins/robot_arm/src/main.rs` 定义 `TICK_MS = 16`，50 MHz 下每帧预算为 800,000 周期。`just test-arm-io` 在无缓存 RV32I Tile 上运行[设备访问程序](../nzea_core/test/asm/arm_io.S)，使用 400 kHz I²C 主控、CLINT 和 DTCM。[测试环境](../nzea_tile/test/arm_io.cpp)在 DPI 边界提供固定输入，核查寄存器访问顺序和数据。程序读取 64 个距离值，每隔 8 个取一个作为测试输出，写入 7 个关节目标和 1 个夹爪目标，再发送 `ARM COMMIT`。
+**原七轴负载的通信已测，8 个路点时超期**　现有设备链路包含运动命令、扫描和机械臂三个 I²C 主控。remu 的 `remu_app/bins/robot_arm/src/main.rs` 定义 `TICK_MS = 16`，50 MHz 下每帧预算为 800,000 周期。`just test-arm-io` 在无缓存 RV32I Tile 上运行[设备访问程序](../nzea_core/test/asm/arm_io.S)，使用 400 kHz I²C 主控、CLINT 和 DTCM。[测试环境](../nzea_tile/test/arm_io.cpp)在 DPI 边界提供固定输入，核查寄存器访问顺序和数据。程序读取 64 个距离值，每隔 8 个取一个作为测试输出，写入 7 个关节目标和 1 个夹爪目标，再发送 `ARM COMMIT`。
+
+**2026 年 12 月 17 日校准。** remu 在 `41dac3b` 切换到六轴 Lois 加夹爪，控制周期仍为 16 ms。现有 `arm_io.cpp` 断言每帧写入 8 个目标。下表保留原七轴负载的测量值，Lois 的 7 个目标通道须另测，当前无法据此判定 Lois 是否超期。差分与重放的覆盖范围见 [remu 需求](remu-requirements.md)。
 
 | 路点数 | 接收 SEQ 请求至 COMMIT | 首次采样至 COMMIT | 末次采样至 COMMIT | 距 16 ms 的余量（周期） | 超期帧 / 实测帧 |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -256,9 +258,9 @@ FOC 保留原平方根迭代，计时排除输入生成和校验和。机器人�
 | --- | --- |
 | **生成**。沿用[现有命令](../justfile)、[Elaborate](../nzea_rtl/src/Elaborate.scala)、CIRCT 降级、`DumpRegistry` 和 `FileList`。候选设计分目录输出，覆盖带观测逻辑的仿真流程及无仿真桥的综合流程。避免为单个 FU 另建构建系统。 | 已沿用原流程。A0、预测器、浮点和 TCM 实验分目录保留产物。 |
 | **本地验证**。使用 uTest 和 [TestFlow](../nzea_rtl/test/src/TestFlow.scala) 检查计划、解码和生成结构。参考 [BenchTimerSimTest](../nzea_device/test/src/BenchTimerSimTest.scala)，用 Icarus 和自检 SystemVerilog 测试台验证实际事务，端口检查只覆盖结构。 | 已有结构及事务测试，浮点和设备实验还使用了 Verilator。 |
-| **程序验证**。扩展[汇编用例](../nzea_core/test/asm/)，覆盖依赖、分支、CSR 和除法。使用 [ELF 构建脚本](../nzea_core/test/asm/build-elf.sh)指定准确 ISA，核对机器码。通过独立 remu 环境中的提交和陷阱流做差分。 | 已核对四种 ISA 的定向 ELF。外部差分记录为 RV32IM 的 `microbench [test]`。浮点、TCM 和设备的结果来自本地自检。 |
+| **程序验证**。扩展[汇编用例](../nzea_core/test/asm/)，覆盖依赖、分支、CSR 和除法。使用 [ELF 构建脚本](../nzea_core/test/asm/build-elf.nu)指定准确 ISA，核对机器码。通过独立 remu 环境中的提交和陷阱流做差分。 | 已核对四种 ISA 的定向 ELF。外部差分记录为 RV32IM 的 `microbench [test]`。浮点、TCM 和设备的结果来自本地自检。 |
 | **诊断**。复现故障，用 [pulse](../crates/pulse/) 定位首笔分歧，缩成最小回归，修复后重跑。发射、重定向或退休语义变化时复核事件定义，只为实际查询添加模块本地事件文件。 | 已用波形核对同周期复用。设备重复读问题已有事务次数检查。 |
-| **测量**。用 [StatScope 和统计模式](../nzea_rtl/src/stat/)区分原因，用 [BenchTimer](../nzea_device/src/devices/BenchTimer.scala) 界定步长。去掉预热并保留样本数、最小值、最大值、总和与直方图，用 [bench_cli](../crates/bench/cli/) 比较。分桶推算的百分位数须注明为估计值，整程 IPC 与步长分开。 | Tile 读取实际计时器。Core 短程序以计时器起止地址的写请求被接收为边界，由 [compare.py](../nzea_core/test/control/compare.py) 汇总，尚未接入 `bench_cli`。 |
+| **测量**。用 [StatScope 和统计模式](../nzea_rtl/src/stat/)区分原因，用 [BenchTimer](../nzea_device/src/devices/BenchTimer.scala) 界定步长。去掉预热并保留样本数、最小值、最大值、总和与直方图，用 [bench_cli](../crates/bench/cli/) 比较。分桶推算的百分位数须注明为估计值，整程 IPC 与步长分开。 | Tile 读取实际计时器。Core 短程序以计时器起止地址的写请求被接收为边界，由 [compare.nu](../nzea_core/test/control/compare.nu) 汇总，尚未接入 `bench_cli`。 |
 | **对照**。记录版本、解析后的配置、编译器与参数、ELF 哈希、输入、内存拓扑与延迟、时钟假设、预热、样本数和实际差分模式。仅在条件可比时参考[历史评分表](../report/2026-11-20/bench-2026-11-19/)与 [Ibex 适配器](../subjects/ibex/)。 | 配置和哈希见[核心基线](../goal/core-baseline.md)。保留了 A0 的生成物。当前工作树尚未提交，仅凭基准提交无法重建全部修改。没有同条件的 Ibex 对照。 |
 | **实现成本**。用[综合与时序流程](../synth/flow/sta.nu)分别检查 Core 和 Tile，保存 `synth_stat.txt`、时序报告、约束及存储器映射。综合比较周期数和可达频率。该流程不测功耗，上板构建、烧录和采集另行验证。 | 已有整数 Core、浮点 Core 和部分 Tile 的报告。仍缺带缓存 TCM 的完整报告、功耗和板级验证。 |
 

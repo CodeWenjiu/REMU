@@ -45,10 +45,11 @@ pub enum Command {
     /// Render a waveform window as SVG (with optional event mark lines)
     Plot(PlotArgs),
 
-    /// Compare two waveforms cycle by cycle (signal values and/or events)
+    /// Compare signals and events by cycle or sampled rows by occurrence
     Diff(DiffArgs),
 
-    /// Find timestamps where an event expression is true
+    /// Evaluate events, sampled rows and reductions over a waveform
+    #[command(name = "eval", visible_alias = "property")]
     Property(PropertyArgs),
 
     /// Run a script of commands in one process (one waveform load, shared
@@ -151,6 +152,12 @@ pub struct PlotArgs {
 
 #[derive(Debug, clap::Args)]
 pub struct DiffArgs {
+    #[arg(
+        value_name = "SCRIPT.pulse",
+        help = "Read definitions, functions and emit statements before any --eval expressions"
+    )]
+    pub script: Option<String>,
+
     /// First waveform (e.g. the reference / pass run)
     #[arg(long, value_name = "FILE")]
     pub wave_a: std::path::PathBuf,
@@ -168,8 +175,11 @@ pub struct DiffArgs {
     #[arg(long, value_name = "NAMES", value_delimiter = ',')]
     pub signals: Vec<String>,
 
-    /// Event expressions compared on both waves (repeatable; same language as
-    /// --eval)
+    /// Bind a .pulse file or inline definition in both waves (repeatable)
+    #[arg(long, num_args = 3, value_names = ["SOURCE", "SCOPE", "NAME"])]
+    pub event: Vec<String>,
+
+    /// Compare events by cycle or sample(event, fields...) by occurrence (repeatable)
     #[arg(long, value_name = "EXPR")]
     pub eval: Vec<String>,
 
@@ -180,6 +190,12 @@ pub struct DiffArgs {
 
 #[derive(Debug, clap::Args)]
 pub struct PropertyArgs {
+    #[arg(
+        value_name = "SCRIPT.pulse",
+        help = "Read definitions, functions and emit statements before any --eval expressions"
+    )]
+    pub script: Option<String>,
+
     /// Target scope path (default: top-level scope)
     #[arg(long, value_name = "SCOPE")]
     pub scope: Option<String>,
@@ -190,7 +206,7 @@ pub struct PropertyArgs {
     #[arg(long, value_name = "EDGE")]
     pub on: Option<String>,
 
-    /// Event expressions to evaluate (repeatable: one column per expression)
+    /// Event, sample, duration or aggregate expression (repeatable)
     #[arg(long, value_name = "EXPR")]
     pub eval: Vec<String>,
 
@@ -225,7 +241,7 @@ pub struct PropertyArgs {
 
 #[derive(Debug, clap::Args)]
 pub struct BatchArgs {
-    /// Script source: a file path, or '-' for stdin (default: '-')
+    /// Read a file or execute stdin one line at a time until EOF ('-' by default)
     #[arg(value_name = "SCRIPT", default_value = "-")]
     pub script: String,
 

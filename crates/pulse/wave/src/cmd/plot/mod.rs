@@ -4,7 +4,7 @@
 //! entry when the scope has no clock — same convention as `property`) or per
 //! raw tick (`--at FROM-TO`), and renders a step waveform with optional event
 //! mark lines (`--mark EXPR`, repeatable, same expression language as
-//! `--eval`). The preparation helpers here (`prepare_wave`, `sample`) are
+//! `--eval`). The preparation helpers here (`PreparedWave`, `sample`) are
 //! shared with `pulse diff`.
 
 use std::collections::BTreeMap;
@@ -26,24 +26,7 @@ pub(crate) struct PreparedWave {
     /// Alphabetical order (BTreeMap), not the order the signals were requested
     /// in.
     pub name_to_sref: BTreeMap<String, wellen::SignalRef>,
-    pub cycles: Vec<(usize, u64)>,
-}
-
-/// Resolve and load `signal_names` in `scope_path`, then build the cycle list;
-/// `--cycles` windows are sliced from `cycles` by the caller.
-pub(crate) fn prepare_wave(
-    wav: &mut wellen::simple::Waveform,
-    scope_path: &str,
-    signal_names: &[String],
-) -> Result<PreparedWave, WaveError> {
-    let name_to_sref = crate::cmd::hierarchy::resolve_and_load(wav, scope_path, signal_names)?;
-
-    let cycles = crate::cycle::build_cycles(wav, scope_path, Some("clock"), false)?;
-
-    Ok(PreparedWave {
-        name_to_sref,
-        cycles,
-    })
+    pub cycles: crate::cycle::TimeBase,
 }
 
 pub(crate) use crate::cycle::slice_cycles;
@@ -104,7 +87,36 @@ impl crate::Pulse {
             )));
         }
 
-        let prepared = prepare_wave(&mut self.wav, scope_path, signal_names)?;
+        let mut names = signal_names.to_vec();
+        let mut refs = Vec::new();
+        let expressions = marks
+            .iter()
+            .map(|expr| {
+                let ast = super::engine::compile(expr, &Default::default(), "")?;
+                super::property::event::collect_signal_refs(&ast, &mut refs);
+                Ok(ast)
+            })
+            .collect::<Result<Vec<_>, WaveError>>()?;
+        for (ns, name) in refs {
+            if ns.is_some() {
+                return Err(WaveError::Parse("plot marks require local signals".into()));
+            }
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let prepared = PreparedWave {
+            name_to_sref: crate::cmd::hierarchy::resolve_and_load(
+                &mut self.wav,
+                scope_path,
+                &names,
+            )?,
+            cycles: if at.is_none() || !marks.is_empty() {
+                self.time_base(scope_path, "clock", false)?
+            } else {
+                Default::default()
+            },
+        };
 
         let (win, domain, unit) = match at {
             Some(range) => {
@@ -135,28 +147,28 @@ impl crate::Pulse {
             .collect();
 
         let mut mark_data: Vec<(String, Vec<SerdeRange<u64>>)> = Vec::new();
-        for expr in marks {
+        let base = match domain {
+            PlotDomain::Cycle => win.as_slice(),
+            PlotDomain::Tick => prepared.cycles.as_slice(),
+        };
+        let mut engine = super::property::expr::eval::Evaluator::bind(
+            0,
+            base,
+            &self.wav,
+            &prepared.name_to_sref,
+        );
+        for (expr, ast) in marks.iter().zip(&expressions) {
+            let events = engine.events(ast);
             let ranges = match domain {
-                PlotDomain::Cycle => {
-                    let matches = crate::cmd::engine::eval_matches(
-                        &self.wav,
-                        &win,
-                        &prepared.name_to_sref,
-                        expr,
-                        &BTreeMap::new(),
-                        "",
-                    )?;
-                    crate::cycle::local_cycle_ranges(&win, &matches)
-                }
+                PlotDomain::Cycle => events
+                    .iter()
+                    .map(|(a, b)| SerdeRange(a as u64..=b as u64))
+                    .collect(),
                 PlotDomain::Tick => {
-                    let matches = crate::cmd::engine::eval_matches(
-                        &self.wav,
-                        &prepared.cycles,
-                        &prepared.name_to_sref,
-                        expr,
-                        &BTreeMap::new(),
-                        "",
-                    )?;
+                    let matches = events
+                        .iter()
+                        .map(|(a, b)| SerdeRange(base[a].1..=base[b].1))
+                        .collect::<Vec<_>>();
                     map_tick_ranges(&win, &matches)
                 }
             };

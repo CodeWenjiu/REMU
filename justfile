@@ -17,39 +17,13 @@ dump *ARGS:
 # 把 subjects/<name> 整理成一个自包含目录。
 [group('build')]
 subject name:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd "{{ justfile_directory() }}"
-    mill --no-server nzea_cli.runMain nzea_cli.Main --target subject --outDir build/subject-rtl
-    bash subjects/assemble.sh {{ name }} build/subject-rtl build/subject/{{ name }}
-    echo "assembled subjects/{{ name }} into $(pwd)/build/subject/{{ name }}"
+    @just dump --target subject --outDir build/subject-rtl
+    @nu -n subjects/assemble.nu {{ quote(name) }} build/subject-rtl build/subject/{{ quote(name) }}
 
 # 编译并放映周报：默认当天，也可给日期或 .typ 路径。
 [group('report')]
 report target='':
-    #!/usr/bin/env bash
-    set -euo pipefail
-    arg="{{ target }}"
-    if [[ -z $arg ]]; then
-        src="report/$(date +%F)/main.typ"
-    elif [[ -f $arg ]]; then
-        src=$arg
-    else
-        src="report/$arg/main.typ"
-    fi
-    if [[ ! -f $src ]]; then
-        printf 'no report for %s\n' "${arg:-$(date +%F)}" >&2
-        echo "available:" >&2
-        find report -mindepth 2 -maxdepth 2 -name '*.typ' | sort >&2
-        exit 1
-    fi
-    pdf="${src%.typ}.pdf"
-    if [[ ! -f $pdf || $src -nt $pdf ]]; then
-        typst compile "$src"
-    else
-        echo "up to date: $pdf"
-    fi
-    setsid pdfpc -s -S "$pdf" >/dev/null 2>&1 < /dev/null &
+    @nu -n report/present.nu {{ quote(target) }}
 
 # 三段一条链：生成综合用顶层（`--flow yosys`，总线外露、无 DPI bridge）、Yosys 综合（设置 PDK_PATH 时映
 # 射到 PDK）、STA。需要 PDK_PATH 与 iEDA；面积写在 synth_stat.txt，时序在 *.rpt。
@@ -66,41 +40,48 @@ sta *ARGS:
 # 对照 SoftFloat 验证独立 FP32 运算单元并综合测时序。
 [group('test')]
 test-fp32:
-    @python3 nzea_core/test/fp32/check.py
+    @nu -n nzea_core/test/fp32/check.nu
 
 # 比较 RV32IM 与 RV32IMF 的短控制段输出和逐步周期数。
 [group('test')]
 test-control:
-    @bash nzea_core/test/control/check.sh
+    @nu -n nzea_core/test/control/check.nu
+
+# 逐拍核对发射级的 Pulse 事件与 RTL 计数器。
+[group('test')]
+test-issue-events:
+    @timeout 90s just dump --target core --isa riscv32imf --flow verilator --outDir build/issue-events/rtl
+    @cargo build --release --quiet -p pulse_cli
+    @nu -n nzea_core/test/issue/check.nu build/issue-events/rtl
 
 # 验证 RV32IMF 的寄存器、浮点状态、异常和逐条退休记录。
 [group('test')]
 test-fp-retire:
     @timeout 75s just dump --target tile --isa riscv32imf --flow yosys --tcm true --icache none --dcache none --outDir build/tcm/fp
-    @bash nzea_tile/test/fp_retire.sh
+    @nu -n nzea_tile/test/fp_retire.nu
 
 # 验证 Tile 本地存储并测量短程序的步长与中断响应。
 [group('test')]
 test-tcm:
-    @bash nzea_tile/test/tcm.sh
+    @nu -n nzea_tile/test/tcm.nu
 
 # 测量机械臂单帧的 I²C 读写与定时中断延迟。
 [group('test')]
 test-arm-io:
-    @bash nzea_tile/test/arm_io.sh
+    @nu -n nzea_tile/test/arm_io.nu
 
 # 跑某个模块的测试套件。
 [group('test')]
 test module='nzea_rtl':
     @mill --no-server {{ module }}.test
 
-# 构造器是 `nzea_core/test/asm/build-elf.sh`，程序是 `nzea_core/test/asm/<name>.S`；运行属于 remu 自己的
+# 构造器是 `nzea_core/test/asm/build-elf.nu`，程序是 `nzea_core/test/asm/<name>.S`；运行属于 remu 自己的
 # shell —— 运行命令写在程序头部。
 
 # 把 difftest 程序汇编成 `build/asm/` 下的 ELF。
 [group('test')]
 asm-elf name target='riscv32im':
-    @bash nzea_core/test/asm/build-elf.sh {{ name }} {{ target }}
+    @nu -n nzea_core/test/asm/build-elf.nu {{ quote(name) }} {{ quote(target) }}
 
 # 跑类名匹配 pattern 的测试。
 [group('test')]
@@ -118,7 +99,12 @@ lab *ARGS:
 # 把 `./.zaozi` fork 发布到本地 ivy 仓库（`me.jiuyang::*`）。
 [group('zaozi')]
 zaozi-publish:
-    @nix develop --command bash -c 'cd .zaozi && JAVA_TOOL_OPTIONS=-Xss32m mill --no-server mlirlib.publishLocal && mill --no-server circtlib.publishLocal && mill --no-server zaozi.publishLocal && mill --no-server decoder.publishLocal && mill --no-server stdlib.publishLocal && mill --no-server zaozi-compiler-plugin.publishLocal'
+    #!/usr/bin/env -S nu -n
+    cd .zaozi
+    $env.JAVA_TOOL_OPTIONS = '-Xss32m'
+    for module in [mlirlib circtlib zaozi decoder stdlib zaozi-compiler-plugin] {
+        ^mill --no-server $'($module).publishLocal'
+    }
 
 # 删除 build 树。
 [group('utility')]

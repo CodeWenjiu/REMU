@@ -220,11 +220,34 @@ fn term(input: &mut &str) -> PResult<Expr> {
     Ok(left)
 }
 
-/// comparison = factor (("==" | "!=" | ">=" | "<=" | ">" | "<") factor)?
+fn arithmetic(input: &mut &str, product: bool) -> PResult<Expr> {
+    let operand = |s: &mut &str| {
+        if product {
+            factor(s)
+        } else {
+            arithmetic(s, true)
+        }
+    };
+    let mut left = operand(input)?;
+    loop {
+        let rest = input.trim_start();
+        let op = match (product, rest.as_bytes().first()) {
+            (true, Some(b'*')) => "mul",
+            (true, Some(b'%')) => "rem",
+            (false, Some(b'+')) => "add",
+            (false, Some(b'-')) if !rest.starts_with("--") && !rest.starts_with("->") => "sub",
+            _ => break,
+        };
+        *input = &rest[1..];
+        left = Expr::Call(op.into(), vec![left, operand(input)?]);
+    }
+    Ok(left)
+}
+
 fn comparison(input: &mut &str) -> PResult<Expr> {
-    let left = factor(input)?;
+    let left = arithmetic(input, false)?;
     if let Some(op) = cmp_op(input)? {
-        let right = factor(input)?;
+        let right = arithmetic(input, false)?;
         Ok(Expr::Cmp(Box::new(left), op, Box::new(right)))
     } else {
         Ok(left)
@@ -283,8 +306,7 @@ fn atom(input: &mut &str) -> PResult<Expr> {
         ws_tag("]").parse_next(input)?;
         return Ok(Expr::Repeat(Box::new(Expr::Signal(n)), cnt));
     }
-    if !n.contains('.') && ws_tag("(").parse_next(input).is_ok() {
-        // Function call; dotted names are namespace references, not calls.
+    if ws_tag("(").parse_next(input).is_ok() {
         let mut args = Vec::new();
         if !ws_tag(")").parse_next(input).is_ok() {
             loop {
@@ -790,8 +812,6 @@ mod tests {
                 )),
                 inner.clone().prop_map(|a| Expr::Not(Box::new(a))),
                 sequence_arb(inner.clone()),
-                // Function calls: bare-name only (dotted names are
-                // namespace references, not callable).
                 ("[a-zA-Z_][a-zA-Z0-9_]*", vec(inner.clone(), 0..3))
                     .prop_map(|(n, args)| Expr::Call(n, args)),
             ]

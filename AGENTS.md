@@ -88,6 +88,7 @@ flowchart TD
 - 禁止重新引入已删除的命令（如 `just run`）。
 - 修改综合或 STA 脚本时，保持命令示例与 `justfile` 一致。
 - **Rust 侧是仓库根单一 workspace**：工具 crate 全在 `crates/` 下——`crates/nzea_macro`（跨工具复用的通用 crate：`mods!`/`mod_pub!`/`mod_pub_flat!`/`mod_flat!`）与 `crates/<tool>/<crate>`（工具自己的 crate，目录名去掉工具前缀、包名保留：`crates/probe/cli` = `probe_cli`、`crates/pulse/wave` = `pulse_wave`、`crates/bench/cli` = `bench_cli`）；`members` 列出 `crates/nzea_macro` 与 `crates/bench/*`、`crates/probe/*`、`crates/pulse/*`；依赖版本集中在根 `[workspace.dependencies]`（各 crate 用 `{ workspace = true }` 引用，含 dev）；cargo 命令在仓库任意子目录下都解析到它。`.zed/settings.json` 的 `linkedProjects` 指向根 `Cargo.toml`：auto-discovery 已被它关掉，新增 crate 放进 `crates/<tool>/` 即可被 LSP 看到，而独立的*新 workspace* 必须再列进 `linkedProjects`。
+- **Pulse 组合优先**：分析波形或评估 Pulse 能力时，先读 `.agents/skills/pulse/SKILL.md`，用最小表达式验证已有能力。RTL 特有语义放在模块旁的 `.pulse`，通用组合优先写进标准库。先定位现有表达式、标准库及 JSON 输出无法表达的部分，再考虑扩展求值原语。CLI 负责数据源、执行和输出，避免为每种分析增加命令。
 - **事件文件按需添加**：`.pulse` 事件文件遵循“用到再说”原则——调试到某个具体问题、确认事件确实被查询需要时，才为对应模块添加，并**留在该模块的源文件旁**（`nzea_core/src/back/int/branch.pulse` 等即此原则的产物，可作示例模板）。禁止提前为未调试模块批量创建事件文件。
 
 ### 解码与 Chisel 注意事项

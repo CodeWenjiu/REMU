@@ -530,6 +530,7 @@ dependencies = [
  "anyhow",
  "clap",
  "pulse_wave",
+ "serde_json",
  "tracing",
 ]
 

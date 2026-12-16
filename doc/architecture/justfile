@@ -1,13 +1,6 @@
 # 编译并打开实验报告；默认 lab1，波形由 Typst 插件从 reports/waves 读取。
 lab name="lab1":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    reports=exp/reports
-    if [[ ! -e "$reports/waves" ]]; then
-        ln -sfn "${CAPD_LAB:-$HOME/project/capd-lab}/fpga/sim_out" "$reports/waves"
-    fi
-    typst compile --root "$reports" "$reports/{{name}}/{{name}}.typ"
-    xdg-open "$reports/{{name}}/{{name}}.pdf"
+    @nu -n lab.nu {{ quote(name) }}
 
 # 重新构建 Typst 波形插件；pulse_wave 的绘图代码改动后运行。
 wave-plugin:
@@ -16,6 +9,10 @@ wave-plugin:
 
 # 渲染并打开课程 LaTeX 模板示例。
 latex-example:
-    test -f exp/ucas-cod-lab-report/main.tex || unzip -q -o exp/ucas-cod-lab-report.zip -d exp
-    cd exp/ucas-cod-lab-report && latexmk -xelatex -silent -interaction=nonstopmode main.tex
-    xdg-open exp/ucas-cod-lab-report/main.pdf
+    #!/usr/bin/env -S nu -n
+    if not ('exp/ucas-cod-lab-report/main.tex' | path exists) {
+        ^unzip -q -o exp/ucas-cod-lab-report.zip -d exp
+    }
+    cd exp/ucas-cod-lab-report
+    ^latexmk -xelatex -silent -interaction=nonstopmode main.tex
+    ^xdg-open main.pdf

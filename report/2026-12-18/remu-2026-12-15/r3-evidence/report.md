@@ -20,12 +20,12 @@
 ```sh
 nix develop -c env -u DISPLAY -u WAYLAND_DISPLAY -u REMU_ARM_MODEL just run-app robot_arm app-args=track:target/r3-a.csv --platform host
 nix develop -c env -u DISPLAY -u WAYLAND_DISPLAY -u REMU_ARM_MODEL just run-app robot_arm app-args=track:target/r3-b.csv --platform host
-nix develop -c python3 docs/remu-2026-12-15/r3-evidence/analyze.py target/r3-a.csv target/r3-b.csv target/r3-tracking.svg
+nu -n ../nzea/report/2026-12-18/remu-2026-12-15/r3-evidence/analyze.nu target/r3-a.csv target/r3-b.csv target/r3-tracking.svg
 ```
 
-[第一轮 CSV](run1.csv) · [第一轮日志](run1.log) · [第二轮 CSV](run2.csv) · [第二轮日志](run2.log) · [分析脚本](analyze.py) · [对比图](tracking.png) · [原始路径](../../../remu_app/bins/robot_arm/waypoints.csv)
+[第一轮 CSV](run1.csv) · [第一轮日志](run1.log) · [第二轮 CSV](run2.csv) · [第二轮日志](run2.log) · [分析脚本](analyze.nu) · [对比图](tracking.png) · [原始路径](../r2-evidence/record.log)
 
-分析脚本只需要 Python 标准库。报告中的 PNG 由 `resvg` 0.50.0 将 SVG 转换得到，图中文字使用思源黑体。
+报告中的 PNG 由 `resvg` 0.50.0 将 SVG 转换得到，图中文字使用思源黑体。
 
 ## 运行条件
 

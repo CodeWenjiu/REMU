@@ -53,9 +53,33 @@ impl std::fmt::Display for PropertyOutput {
     }
 }
 
+pub(super) fn counts(
+    columns: Vec<(String, usize)>,
+    cycles: SerdeRange<usize>,
+    total_cycles: usize,
+) -> PropertyOutput {
+    match columns.len() {
+        1 => PropertyOutput::Count(PropertyCountOut {
+            cycles,
+            total_cycles,
+            count: columns[0].1,
+        }),
+        _ => PropertyOutput::Counts(PropertyCountsOut {
+            cycles,
+            total_cycles,
+            columns: columns
+                .iter()
+                .map(|(name, m)| CountOut {
+                    name: name.clone(),
+                    count: *m,
+                })
+                .collect(),
+        }),
+    }
+}
+
 pub(super) fn render(
     columns: &[(String, Vec<SerdeRange<CycleTick>>)],
-    count: bool,
     cycles: SerdeRange<usize>,
     total_cycles: usize,
     max: Option<usize>,
@@ -72,30 +96,14 @@ pub(super) fn render(
             samples: samples.iter().map(|(_, s)| s).cloned().collect(),
         });
     }
-    match (count, columns.len()) {
-        (true, 1) => PropertyOutput::Count(PropertyCountOut {
-            cycles,
-            total_cycles,
-            count: columns[0].1.len(),
-        }),
-        (true, _) => PropertyOutput::Counts(PropertyCountsOut {
-            cycles,
-            total_cycles,
-            columns: columns
-                .iter()
-                .map(|(name, m)| CountOut {
-                    name: name.clone(),
-                    count: m.len(),
-                })
-                .collect(),
-        }),
-        (false, 1) => PropertyOutput::Ranges(PropertyOut {
+    match columns.len() {
+        1 => PropertyOutput::Ranges(PropertyOut {
             cycles,
             total_cycles,
             max,
             matches: columns[0].1.clone(),
         }),
-        (false, _) => PropertyOutput::Columns(PropertyColumnsOut {
+        _ => PropertyOutput::Columns(PropertyColumnsOut {
             cycles,
             total_cycles,
             max,

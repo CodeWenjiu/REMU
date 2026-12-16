@@ -94,4 +94,4 @@ CAS 延迟降低 4.8%，与模拟时间的降幅 4.2% 基本对应。这进一�
 
 - `TimingSimpleCPU-stats.txt`：第 2 组（反写学号，TimingSimpleCPU，1 GHz，DDR3-1600）
 - `MinorCPU-stats.txt`：第 3 组（反写学号，MinorCPU，1 GHz，DDR3-1600）
-- 配置脚本 `lab21.py`、程序 `factor.c`、自动化脚本 `run_lab21.sh`
+- 配置脚本 `lab21.py`、程序 `factor.c`、自动化脚本 `run_lab21.nu`

@@ -28,7 +28,7 @@ object CoreSimTest extends TestSuite:
     private val testDir = root / "nzea_core" / "test"
 
     private def program(name: String, isa: Isa, dir: os.Path): Int =
-        os.proc("bash", testDir / "asm" / "build-elf.sh", name, isa.name, dir).call(cwd = root)
+        os.proc("nu", "-n", testDir / "asm" / "build-elf.nu", name, isa.name, dir).call(cwd = root)
         val elf = dir / s"$name-${isa.name}.elf"
         val binary = dir / s"$name.bin"
         os.proc("llvm-objcopy", "-O", "binary", "--only-section=.text", elf, binary).call()

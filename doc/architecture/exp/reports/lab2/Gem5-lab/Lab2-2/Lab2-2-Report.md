@@ -38,7 +38,7 @@ gem5 v25 源码树只带 `hello`、`m5-exit`、`threads`，因此按讲义允许
 每个基准跑满 7 组，共 21 次模拟。每次输出独立目录，保留 `stats.txt` 与 `config.ini`。运行方式：
 
 ```sh
-BENCHES=rand ./lab2/run_lab22.sh
+BENCHES=rand nu -n ./lab2/run_lab22.nu
 ```
 
 ## 4. 结果
@@ -156,5 +156,5 @@ BENCHES=rand ./lab2/run_lab22.sh
 
 - `compute-stats.txt`、`seq-stats.txt`、`rand-stats.txt`：默认配置（`w8-1g-l2-256k-8`）下的完整统计
 - `lab22.py`：参数化配置脚本
-- `run_lab22.sh`：21 组配置的自动化脚本
+- `run_lab22.nu`：21 组配置的自动化脚本
 - `bench_compute.c`、`bench_seq.c`、`bench_rand.c`：微基准源码

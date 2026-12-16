@@ -1,25 +1,30 @@
-use std::collections::BTreeMap;
-
-use wellen::SignalRef;
+use super::query::Query;
 
 use crate::WaveError;
 
 impl crate::Pulse {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn property(
-        &mut self,
-        scope_path: Option<&str>,
-        on: Option<&str>,
-        evals: &[String],
-        event_tokens: &[String],
-        cycles: Option<crate::SerdeRange<u64>>,
-        max: Option<usize>,
-        count: bool,
-        samples: &[String],
-        radix: &str,
-    ) -> Result<(), WaveError> {
+    pub(crate) fn property(&mut self, args: crate::command::PropertyArgs) -> Result<(), WaveError> {
+        let crate::command::PropertyArgs {
+            script,
+            scope,
+            on,
+            eval,
+            event,
+            cycles,
+            max,
+            count,
+            sample,
+            radix,
+        } = args;
+        let scope_path = scope.as_deref();
+        let on = on.as_deref();
+        let samples = &sample;
+        let mut profile = super::profile::Profile::start();
+        let (bindings, evals) = super::event::Bindings::program(&event, script.as_deref(), &eval)?;
         if evals.is_empty() {
-            return Err(WaveError::Parse("at least one --eval is required".into()));
+            return Err(WaveError::Parse(
+                "expected at least one emit or --eval".into(),
+            ));
         }
         if count && max.is_some() {
             return Err(WaveError::Parse(
@@ -36,7 +41,7 @@ impl crate::Pulse {
                 "--sample requires exactly one --eval (multi-column sampling is ambiguous)".into(),
             ));
         }
-        let radix = crate::radix::Radix::from_str(radix)?;
+        let radix = crate::radix::Radix::from_str(&radix)?;
 
         // `--on` defaults to "posedge clock"; when the user did not pass it
         // explicitly and the scope has no clock signal, every time-table entry
@@ -45,110 +50,49 @@ impl crate::Pulse {
         let explicit_on = on.is_some();
         let on = on.unwrap_or("posedge clock");
         let clock_name = super::clock::parse_clock(on)?;
-        let events =
-            crate::command::EventDef::from_tokens(event_tokens).map_err(WaveError::Parse)?;
-
         let scope_path = match scope_path {
             Some(p) => p.to_string(),
             None => super::super::hierarchy::top_scope(self.wav.hierarchy())?,
         };
 
-        let mut event_defs: BTreeMap<String, super::expr::ast::Expr> = BTreeMap::new();
-        let mut event_scopes: BTreeMap<String, String> = BTreeMap::new();
-        for def in events {
-            let defs = super::event::load(&def.source)?;
-            for (local, expr) in defs {
-                event_defs.insert(format!("{}.{}", def.name, local), expr);
-            }
-            event_scopes.insert(def.name.clone(), def.scope.clone());
+        profile.mark("source");
+        let (bindings, plan) = self.session.compile(&evals, bindings, &mut profile)?;
+        let queries = &plan.queries;
+        let structured = queries.iter().any(|q| !q.is_event());
+        if structured && (count || !samples.is_empty()) {
+            return Err(WaveError::Parse(
+                "use count(...) or sample(...) inside a structured query".into(),
+            ));
+        }
+        if max.is_some() && queries.iter().any(Query::is_summary) {
+            return Err(WaveError::Parse(
+                "--max only limits rows, use --cycles to limit an aggregate".into(),
+            ));
         }
 
-        let mut asts: Vec<(String, super::expr::ast::Expr)> = Vec::new();
-        for e in evals {
-            let ast = crate::cmd::engine::compile(e, &event_defs, "")?;
-            asts.push((e.clone(), ast));
-        }
-
-        // A bare `--sample` names a signal; anything else is a value expression
-        // evaluated to 0/1 per match through the same engine pipeline as
-        // `--eval`. A comma is rejected here because the expression parser's
-        // "unexpected trailing input" would not hint at `--signals`-style comma
-        // splitting.
-        enum SampleSpec {
-            Signal(String),
-            Expr(super::expr::ast::Expr),
-        }
-        let mut sample_specs: Vec<(String, SampleSpec)> = Vec::new();
+        let mut sample_specs = Vec::new();
         for s in samples {
-            if s.contains(',') {
+            if s.contains(',') && !s.contains('(') {
                 return Err(WaveError::Parse(format!(
                     "--sample takes one name per occurrence, but '{s}' contains a comma; \
                      pass --sample once per signal (--sample does not split on commas, \
                      unlike --signals)"
                 )));
             }
-            let ast = crate::cmd::engine::compile(s, &event_defs, "")?;
-            match &ast {
-                super::expr::ast::Expr::Signal(name) => {
-                    sample_specs.push((s.clone(), SampleSpec::Signal(name.clone())))
-                }
-                _ => sample_specs.push((s.clone(), SampleSpec::Expr(ast))),
-            }
+            let ast = crate::cmd::engine::compile(s, bindings, "")?;
+            sample_specs.push((s, ast));
         }
 
-        let mut refs: Vec<(Option<String>, String)> = Vec::new();
-        for (_, ast) in &asts {
+        let mut refs = plan.refs.clone();
+        for (_, ast) in &sample_specs {
             super::event::collect_signal_refs(ast, &mut refs);
         }
-        // --sample signals belong to the main scope.
-        for (_, spec) in &sample_specs {
-            match spec {
-                SampleSpec::Signal(name) => refs.push((None, name.clone())),
-                SampleSpec::Expr(ast) => super::event::collect_signal_refs(ast, &mut refs),
-            }
+        profile.mark("compile");
+        if !plan.unused.is_empty() {
+            bindings.lookup(&self.wav, &scope_path, plan.unused.clone())?;
         }
-        refs.sort();
-        refs.dedup();
-
-        // Resolve signals: main scope (resolved + loaded in one step) plus
-        // each event set's scope.
-        let mut name_to_sref: BTreeMap<String, SignalRef> = BTreeMap::new();
-        let main_names: Vec<String> = refs
-            .iter()
-            .filter(|(ns, _)| ns.is_none())
-            .map(|(_, n)| n.clone())
-            .collect();
-        if !main_names.is_empty() {
-            let map =
-                crate::cmd::hierarchy::resolve_and_load(&mut self.wav, &scope_path, &main_names)?;
-            name_to_sref.extend(map);
-        }
-        for (ns, names) in group_by_namespace(&refs) {
-            let scope = event_scopes
-                .get(&ns)
-                .ok_or_else(|| WaveError::Parse(format!("undefined event set '{ns}'")))?;
-            let map = {
-                let h = self.wav.hierarchy();
-                super::super::hierarchy::resolve_signals(h, scope, &names)?
-            };
-            for (local, sr) in map {
-                name_to_sref.insert(format!("{ns}.{local}"), sr);
-            }
-        }
-
-        let all_cycles =
-            crate::cycle::build_cycles(&mut self.wav, &scope_path, Some(clock_name), explicit_on)?;
-
-        let srefs: Vec<SignalRef> = name_to_sref.values().copied().collect();
-        self.wav.load_signals(&srefs);
-
-        let signal_sigs: BTreeMap<String, &wellen::Signal> = name_to_sref
-            .iter()
-            .map(|(n, sr)| {
-                let sig = self.wav.get_signal(*sr).expect("signal not loaded");
-                (n.clone(), sig)
-            })
-            .collect();
+        let name_to_sref = bindings.resolve(&mut self.wav, &scope_path, refs)?;
+        let all_cycles = self.time_base(&scope_path, clock_name, explicit_on)?;
 
         let (from, to) = crate::cycle::window_bounds(all_cycles.len(), cycles.as_ref());
         if from >= all_cycles.len() || from >= to {
@@ -159,76 +103,77 @@ impl crate::Pulse {
         }
         let cycles = &all_cycles[from..to];
 
-        // The evaluator works in ticks (temporal pairing needs absolute time);
-        // matches are mapped back to global {cycle, tick} pairs by the shared
-        // TimeBase so consumers never convert.
-        let read_signal = |name: &str, cycle_idx: usize| -> bool {
-            if let Some(sig) = signal_sigs.get(name) {
-                let (tt_idx, _) = cycles[cycle_idx];
-                super::signals::read_bit(sig, tt_idx as u32)
-            } else {
-                false
-            }
-        };
-        let read_value = |name: &str, cycle_idx: usize| -> Option<u64> {
-            if let Some(sig) = signal_sigs.get(name) {
-                let (tt_idx, _) = cycles[cycle_idx];
-                super::signals::read_u64(sig, tt_idx as u32)
-            } else {
-                None
-            }
-        };
-
-        let columns: Vec<(String, Vec<crate::SerdeRange<crate::cycle::CycleTick>>)> = asts
+        profile.mark("bind");
+        let mut engine = super::expr::eval::Evaluator::bind(from, cycles, &self.wav, &name_to_sref);
+        engine.cache = self.session.take(&all_cycles, from..to, &name_to_sref);
+        if structured {
+            let results = plan.execute(&mut engine, max)?;
+            self.session
+                .save(&all_cycles, from..to, name_to_sref, engine.cache);
+            profile.mark("execute");
+            self.emit(&super::query::Report { from, to, results });
+            profile.mark("output");
+            return Ok(());
+        }
+        if count {
+            let counts = queries
+                .iter()
+                .map(|q| (q.name.clone(), engine.events(&q.event).count()))
+                .collect::<Vec<_>>();
+            self.session
+                .save(&all_cycles, from..to, name_to_sref, engine.cache);
+            profile.mark("execute");
+            self.emit(&super::output::counts(
+                counts,
+                crate::SerdeRange(from..=to),
+                all_cycles.len(),
+            ));
+            profile.mark("output");
+            return Ok(());
+        }
+        let columns: Vec<_> = queries
             .iter()
-            .map(|(name, ast)| {
-                let raw = super::expr::eval::eval_temporal(ast, cycles, &read_signal, &read_value);
-                let mut matches: Vec<crate::SerdeRange<crate::cycle::CycleTick>> = raw
+            .map(|q| {
+                let events = engine.events(&q.event);
+                let matches = events
                     .iter()
-                    .map(|r| crate::cycle::map_match(from, cycles, r))
-                    .collect();
-                if let Some(n) = max {
-                    matches.truncate(n);
-                }
-                (name.clone(), matches)
+                    .take(max.unwrap_or(usize::MAX))
+                    .map(|(a, b)| crate::SerdeRange(engine.time(a)..=engine.time(b)))
+                    .collect::<Vec<_>>();
+                (q.name.clone(), matches)
             })
             .collect();
 
-        // Signal samples render width-aware; expression samples evaluate
-        // through the same value engine (comparisons/logic → 0/1, X → "?").
         let mut sample_rows: Vec<(
             crate::SerdeRange<crate::cycle::CycleTick>,
             super::output::SampleOut,
         )> = Vec::new();
         if !sample_specs.is_empty() {
+            let readers: Vec<_> = sample_specs
+                .iter()
+                .map(|(name, ast)| {
+                    let signal = match ast {
+                        super::expr::ast::Expr::Signal(name) => {
+                            self.wav.get_signal(name_to_sref[name])
+                        }
+                        _ => None,
+                    };
+                    let get = engine.column(ast);
+                    (*name, signal, get)
+                })
+                .collect();
             for r in &columns[0].1 {
                 let ct = *r.0.start();
                 let ci = ct.cycle as usize - from;
                 let (tt_idx, tick) = cycles[ci];
-                let values: Vec<(String, String)> = sample_specs
+                let values = readers
                     .iter()
-                    .map(|(label, spec)| match spec {
-                        SampleSpec::Signal(name) => {
-                            let sig = signal_sigs
-                                .get(name)
-                                .unwrap_or_else(|| panic!("sample signal '{name}' not resolved"));
-                            (label.clone(), sample_value(sig, tt_idx as u32, radix))
-                        }
-                        SampleSpec::Expr(ast) => {
-                            let v = super::expr::eval::eval_value(
-                                ast,
-                                ci,
-                                cycles,
-                                &read_signal,
-                                &read_value,
-                            );
-                            (
-                                label.clone(),
-                                v.map(|b| if b == 0 { "0" } else { "1" })
-                                    .unwrap_or("?")
-                                    .into(),
-                            )
-                        }
+                    .map(|(label, signal, get)| {
+                        let value = match signal {
+                            Some(sig) => sample_value(sig, tt_idx as u32, radix),
+                            None => get.get(ci).map_or_else(|| "?".into(), |v| v.to_string()),
+                        };
+                        ((*label).clone(), value)
                     })
                     .collect();
                 sample_rows.push((
@@ -244,13 +189,16 @@ impl crate::Pulse {
 
         let out = super::output::render(
             &columns,
-            count,
             crate::SerdeRange(from..=to),
             all_cycles.len(),
             max,
             &sample_rows,
         );
+        self.session
+            .save(&all_cycles, from..to, name_to_sref, engine.cache);
+        profile.mark("execute");
         self.emit(&out);
+        profile.mark("output");
 
         Ok(())
     }
@@ -265,19 +213,8 @@ fn sample_value(sig: &wellen::Signal, tt_idx: u32, radix: crate::radix::Radix) -
     }
 }
 
-fn group_by_namespace(refs: &[(Option<String>, String)]) -> Vec<(String, Vec<String>)> {
-    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (ns, name) in refs {
-        if let Some(ns) = ns {
-            groups.entry(ns.clone()).or_default().push(name.clone());
-        }
-    }
-    groups.into_iter().collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
 
     /// An ILA-style flat export: one scope, every variable named by its path
     /// inside it (`ddr3/state`), and the ids Vivado's exporter actually writes —
@@ -367,6 +304,35 @@ b101 A/
     }
 
     #[test]
+    fn change_iteration_agrees_with_indexed_samples_for_arbitrary_windows() {
+        let (mut wav, path) = load_fixture("sample-windows");
+        let names = ["soak/done", "soak/step", "ddr3/issued", "ddr3/respValid"].map(String::from);
+        let map = crate::cmd::hierarchy::resolve_and_load(&mut wav, "dut", &names).unwrap();
+        let cycles = crate::cycle::build_cycles(&mut wav, "dut", None, false).unwrap();
+        for id in map.values() {
+            let sig = wav.get_signal(*id).unwrap();
+            let cursor = crate::read::Cursor::new(sig);
+            for &(t, _) in cycles.iter().chain(cycles.iter().rev()) {
+                let expected = sig
+                    .get_offset(t as u32)
+                    .and_then(|off| u64::try_from(sig.get_value_at(&off, 0)).ok());
+                assert_eq!(cursor.number(t as u32), expected);
+            }
+            for start in 0..=cycles.len() {
+                for end in start..=cycles.len() {
+                    let window = &cycles[start..end];
+                    let expected: Vec<_> = window
+                        .iter()
+                        .map(|&(t, _)| crate::read::read_bit(sig, t as u32))
+                        .collect();
+                    assert_eq!(crate::read::bits(sig, window), expected);
+                }
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn a_flat_export_reads_back_exactly() {
         let (mut wav, path) = load_fixture("flat-export-reads");
         let names: Vec<String> = [
@@ -422,7 +388,7 @@ b101 A/
         let map = crate::cmd::hierarchy::resolve_and_load(&mut wav, "dut", &names).unwrap();
         // No clock signal in a flat export: every time-table entry is a cycle.
         let cycles = crate::cycle::build_cycles(&mut wav, "dut", Some("clock"), false).unwrap();
-        let none = BTreeMap::new();
+        let none = Default::default();
 
         let m = crate::cmd::engine::eval_matches(
             &wav,

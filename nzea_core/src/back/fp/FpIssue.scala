@@ -57,5 +57,5 @@ object FpIssue
 
     def emit(dir: os.Path): Unit =
         val root = sys.env.get("MILL_WORKSPACE_ROOT").map(os.Path(_)).getOrElse(os.pwd)
-        os.proc("python3", root / "nzea_core" / "src" / "back" / "fp" / "hardfloat.py", dir / "FpIssue.sv").call()
+        os.proc("nu", "-n", root / "nzea_core" / "src" / "back" / "fp" / "hardfloat.nu", dir / "FpIssue.sv").call()
         FileList.append(dir, Seq("FpIssue.sv"))

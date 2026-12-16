@@ -82,6 +82,8 @@
       {
         devShells.default = pkgs.mkShell {
           packages = [
+            pkgs.nushell
+
             # === Scala 3 / zaozi ===
             zpkgs.jdk25
             zpkgs.mill

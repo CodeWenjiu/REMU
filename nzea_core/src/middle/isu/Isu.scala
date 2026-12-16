@@ -158,8 +158,16 @@ object Isu extends Generator[IsuParameter, IsuLayers, IsuIO, IsuProbe]:
         io.moved.valid := io.decoded.fire
 
         def counters(): Unit =
+            val candidate = io.decoded.valid & io.moved.ready
             val wait =
                 parameter.stats.stat("operand_wait", Regions.Throughput, "cycles a payload waits for its own operands")
-            wait.inc(io.decoded.valid & io.moved.ready & !read.io.ready)
+            wait.inc(candidate & !read.io.ready)
+            if parameter.isa.hasF then
+                val fpWait = parameter.stats.stat(
+                    "fp_wait",
+                    Regions.Throughput,
+                    "cycles the FP issue gate blocks a payload with ready operands"
+                )
+                fpWait.inc(candidate & read.io.ready & !permitted)
 
         if parameter.flow.counters then counters()

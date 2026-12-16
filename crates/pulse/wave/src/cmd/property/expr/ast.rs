@@ -10,12 +10,14 @@
 /// window   = "--" INT | INT "--" INT?   -- B within [n before A, m after A]
 ///          | term
 /// term     = comparison (("&&" | "||") comparison)*
-/// comparison = factor (("==" | "!=" | ">=" | "<=" | ">" | "<") factor)?
+/// comparison = sum (("==" | "!=" | ">=" | "<=" | ">" | "<") sum)?
+/// sum = product (("+" | "-") product)*
+/// product = factor (("*" | "%") factor)*
 /// factor   = "!"* atom
 /// atom     = NAME | NAME "[" INT "]" | INT | "0x" HEX | "(" event ")"
 ///          | NAME "(" [event ("," event)*] ")"   -- function call
 /// ```
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Expr {
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
@@ -49,13 +51,13 @@ pub(crate) enum Expr {
     Sequence(Vec<SequenceStep>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct SequenceStep {
     pub expr: Box<Expr>,
     pub delay: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum CmpOp {
     Eq,
     Ne,

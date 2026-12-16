@@ -1,3 +1,5 @@
+use std::io::{self, BufRead, Write};
+
 use clap::{CommandFactory, FromArgMatches, Parser};
 use wellen::simple;
 
@@ -83,7 +85,10 @@ fn hint_quoting(err: clap::Error) -> clap::Error {
 
 pub struct Pulse {
     wav: simple::Waveform,
+    session: cmd::Session,
+    clock_cache: Option<(Option<wellen::SignalRef>, cycle::TimeBase)>,
     json: bool,
+    reading_stdin: bool,
 }
 
 impl Pulse {
@@ -91,7 +96,10 @@ impl Pulse {
         let wave = cli.wave.clone().ok_or(WaveError::NoWaveform)?;
         Ok(Self {
             wav: load_waveform(&wave)?,
+            clock_cache: None,
+            session: Default::default(),
             json: cli.json,
+            reading_stdin: false,
         })
     }
 
@@ -130,20 +138,20 @@ impl Pulse {
                 args.px_per_sample,
             ),
             Command::Diff(args) => cmd::run_diff(self.json, &args),
-            Command::Property(args) => self.property(
-                args.scope.as_deref(),
-                args.on.as_deref(),
-                &args.eval,
-                &args.event,
-                args.cycles,
-                args.max,
-                args.count,
-                &args.sample,
-                &args.radix,
-            ),
+            Command::Property(args) => self.property(args),
             Command::Batch(args) => {
-                let script = read_script(&args.script)?;
-                if !self.batch(&script, args.keep_going)? {
+                let ok = if args.script == "-" {
+                    if self.reading_stdin {
+                        return Err(WaveError::Parse("batch is already reading stdin".into()));
+                    }
+                    self.reading_stdin = true;
+                    let result = self.batch_reader(io::stdin().lock(), args.keep_going);
+                    self.reading_stdin = false;
+                    result?
+                } else {
+                    self.batch(&std::fs::read_to_string(args.script)?, args.keep_going)?
+                };
+                if !ok {
                     return Err(WaveError::BatchFailed);
                 }
                 Ok(())
@@ -165,8 +173,14 @@ impl Pulse {
     /// echo goes to stderr so stdout stays pure output (NDJSON under
     /// `--json`).
     pub fn batch(&mut self, script: &str, keep_going: bool) -> Result<bool, WaveError> {
+        self.batch_reader(script.as_bytes(), keep_going)
+    }
+
+    fn batch_reader(&mut self, reader: impl BufRead, keep_going: bool) -> Result<bool, WaveError> {
         let mut ok = true;
-        for (lineno, raw) in script.lines().enumerate() {
+        let mut command = PulseCommand::command().no_binary_name(true);
+        for (lineno, raw) in reader.lines().enumerate() {
+            let raw = raw?;
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
@@ -185,10 +199,7 @@ impl Pulse {
             };
             // Lines carry a full subcommand invocation, so parse with the
             // top-level command.
-            let matches = match PulseCommand::command()
-                .no_binary_name(true)
-                .try_get_matches_from(&tokens)
-            {
+            let matches = match command.try_get_matches_from_mut(&tokens) {
                 Ok(m) => m,
                 Err(e) => {
                     eprintln!("line {}", lineno + 1);
@@ -241,6 +252,7 @@ impl Pulse {
             if line_json {
                 self.json = session_json;
             }
+            io::stdout().flush()?;
             if let Err(e) = r {
                 eprintln!("line {}: {e}", lineno + 1);
                 ok = false;
@@ -257,16 +269,6 @@ impl Pulse {
 /// `Pulse::new` (which binds a single `--wave`).
 pub fn diff(json: bool, args: &crate::command::DiffArgs) -> Result<(), WaveError> {
     cmd::run_diff(json, args)
-}
-
-fn read_script(source: &str) -> Result<String, WaveError> {
-    if source == "-" {
-        let mut s = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
-        Ok(s)
-    } else {
-        std::fs::read_to_string(source).map_err(WaveError::Io)
-    }
 }
 
 /// Split one script line into command tokens: whitespace separates words,

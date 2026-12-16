@@ -4,23 +4,25 @@ pulse is a waveform event engine and query tool for RTL debugging.
 It replaces wavepeek with a simpler, layered design: signal queries at the bottom,
 named-event composition in the middle, and a minimal query CLI at the top.
 
-Status: **implemented as of 2026-08**; the sections below record what exists
-today.
+Start with a module-local definition and a small counterexample. Generalize
+repeated patterns in `std.pulse`. Extend the evaluator only when a query needs
+new state or value semantics. The CLI owns inputs, execution and output.
 
 ## Architecture
 
 ```
 ┌─────────────────────────────────────────┐
 │  Query layer   (pulse_cli)              │
-│  $ pulse property --event cache.pulse  │
-│      --scope '*icache' --eval 'miss'   │
+│  $ pulse property --scope '*icache'    │
+│      --eval 'blocked(valid, ready)'    │
 │      --cycles 0-3000 --count --json    │
 └──────────────────┬──────────────────────┘
                    │ parses/normalizes, binds scopes
 ┌──────────────────▼──────────────────────┐
 │  Expression layer (pulse_wave)          │
 │  ast / parser (winnow) / walk / eval    │
-│  stdlib = std.pulse templates           │
+│  intervals / rows / reductions          │
+│  stdlib = std.pulse functions           │
 │  .pulse files per RTL module            │
 └──────────────────┬──────────────────────┘
                    │ reads signal values via wellen
@@ -49,7 +51,7 @@ today.
 - [x] Value comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`; dec/`0x` literals)
 - [x] Cross-module event reference via namespace prefix (`Cache.miss`)
 - [x] Fail-fast on undefined signals/namespaces (no silent empty results)
-- [x] Repeatable `--eval`: one scan, multi-column union table
+- [x] Repeatable `--eval`: shared evaluation, multi-column union table
 - [x] `--count` (match counts), `--max` (post-eval truncation), `--cycles`
   (window constraint — the primary speed lever)
 
@@ -65,12 +67,15 @@ today.
 - [x] `A >>N B` : pipeline sequence
 - [x] `sig[N]` : true for N consecutive cycles
 - [x] Operators are composable with `&&`/`||`/`!` and each other
-- [x] Stdlib function calls (`name(args)`): `rise`/`fall`/`stable` expanded
-  from `std.pulse` templates, plus two built-ins: `change` (value-level edge:
-  compares the operand across adjacent cycles, so multi-bit signals behave
-  correctly — templates cannot express value history) and `is_x` (reports X/Z
-  cycles, which comparisons treat as false — makes X visible in the event
-  domain; 2026-09-14)
+- [x] Standard library functions for `rise`, `fall`, `stable`, `fire`, `blocked`,
+  `unpaired_starts` and `unpaired_ends`. `change` and `is_x` expose value history
+  and unknown states.
+- [x] `pair` keeps pending starts per key, accepts a global clear signal and
+  emits intervals in completion order. `filter` keeps interval endpoints intact.
+  `starts` and `ends` select endpoint events.
+- [x] `sample`, `at_end` and `duration` project events and intervals into rows.
+  `group_by` partitions the inputs of `count`, `sum`, `min`, `max`, `mean`,
+  `percentile` and `histogram`.
 
 ### Phase 4 — Query CLI (pulse_cli)
 
@@ -92,7 +97,10 @@ today.
   (`--signals`: first cycle with a value difference + diverged list) and
   event-level (`--eval`: first cycle where an expression disagrees); bypasses
   the single-`--wave` path via `--wave-a`/`--wave-b` (2026-09-14)
-- [x] `property --event` definitions + `--eval` cross-module composition
+- [x] `property` and `diff` share `--event SOURCE SCOPE NAME` bindings. `diff`
+  compares `sample` and `duration` rows by occurrence and reports the first
+  mismatched or missing row with the original timestamps from each waveform.
+- [x] `batch -` runs commands as input arrives and reuses the waveform.
 - [x] `--max` (post-eval truncation), `--count` (match counts)
 - [x] `--cycles` window guidance documented in the pulse skill
 - [x] Flat-export names: an ILA VCD's variables carry their path (`ddr3/state`),
@@ -115,16 +123,48 @@ today.
 - [x] `nzea-debug-loop` skill updated to use pulse
 - [x] `wavepeek` skill retired; wavepeek submodule removed
 
+### Phase 6 — Composable programs
+
+- [x] `eval [SCRIPT.pulse]` and `diff [SCRIPT.pulse]` read definitions, `fn` functions and ordered `emit` statements. `property` remains an alias. The same compiled signal expressions drive `plot --mark` and `value --at match(...)`.
+- [x] Separate per-cycle signals, timestamped streams and terminal summaries. Reject malformed projections, nested summaries and out-of-scope state references before signal loading.
+- [x] `map`, `filter` and `scan` compose on single-field streams, retaining both endpoints. A clocked `scan` advances every cycle. A stream `scan` advances on each surviving row. Each state holds one nullable u64 and resets at the window boundary.
+- [x] Define `prev`, `when`, `running_count`, `running_sum`, `hold` and `streak` in the standard library. Arithmetic uses unsigned wrapping operations. Division by zero yields unknown.
+- [x] Iterate rows directly for comparison and aggregation. Exact percentiles retain the values. Histograms retain bins. Other summaries keep constant state per group. Clocked scans and sliding sums still scale with the window length.
+
+The executable examples in `cli/tests/queries.rs` cover reversed replies, state reset, lexical scope, unknown data, comparison, and the effect of ordering filter and scan. The [Pulse guide](wave/docs/skills/pulse.md) documents the language and command syntax.
+
+### Phase 7 — Shared execution plans
+
+- [x] Lower ordered `eval` outputs into typed projections, row operations and reductions. Group structurally equal source/projection pairs, then intern row operations by parent, operation, seed and expanded expression. Bind fresh state for each execution. Keep output order and duplicate outputs.
+- [x] Execute each group in one pass with one nullable value per active stage. A filtered row skips descendants. An unknown value remains a row. `diff` uses the same bound operators with independent iterators for the two traces.
+- [x] Read arithmetic and delayed fields on demand. Follow nearby signal changes with a cursor and seek for sparse or reversed reads. Eliminate work after the last filter in `count` while checking every referenced name.
+- [x] Keep one compiled program and one window per open waveform. Re-read definitions on each request. Reuse masks and intervals only with the same clock table, bounds and resolved signals. Retain at most 256 entries and 16 MiB of vector payload between requests. This budget excludes loaded waveform data, expression keys and working memory during a query.
+
+Run `cargo build --release -p pulse_cli` and `nu -n crates/pulse/cli/tests/bench.nu` in the development shell. Pass `--binary PATH` to measure another build with profiling support. The Nushell fixture generates 16,384 cycles and checks every response. The following release measurements are local medians in microseconds for execution alone. Each fresh sample follows a different one-cycle query to evict the plan and window while keeping the waveform open. Each warm sample repeats the same request. Both use 11 observations.
+
+| Query | Previous fresh | Shared fresh | Previous warm | Shared warm |
+|---|---:|---:|---:|---:|
+| Count requests | 363.96 | 107.77 | 367.89 | 2.14 |
+| Mean keyed latency | 1516.34 | 422.92 | 1481.36 | 19.22 |
+| Mean, max and histogram | 1607.66 | 464.61 | 1601.70 | 59.64 |
+| Three branches over a shared scan | 1684.56 | 355.41 | 1671.88 | 249.42 |
+| 1024-cycle lookahead | 32.88 | 28.35 | 32.46 | 2.24 |
+
+`PULSE_PROFILE=1` writes nanoseconds to stderr. `source` includes reading definitions, `compile` includes output parsing and expansion, `bind` resolves signals and the clock, `execute` includes result construction, and `output` includes formatting and printing. `parse` and `expand` are subtotals of `compile` on a plan miss. For the shared scan the fresh compile median was 20.65 µs, including 9.07 µs parsing and 4.74 µs expanding. The separate end-to-end table includes CLI parsing, pipes and Nushell job messaging. Its first request may reuse work from a previous query. The hot column uses seven repeats.
+
+Temporal masks, paired intervals, clocked scans and sliding sums still materialize per window. Exact percentiles retain the input values. Distinct projections may traverse the same cached events separately.
+
 ## Design decisions captured
 
 | Decision | Rationale |
 |----------|-----------|
-| No scope in `.pulse` file | Same events file reusable across tile/core/fpga hierarchies; scope bound via `--event SCOPE` (supports `*` unique-match) |
+| No scope in `.pulse` file | Same events file reusable across tile/core/fpga hierarchies; scope bound via `--event SOURCE SCOPE NAME` (supports `*` unique-match) |
 | Temporal operators are composable | They reduce to per-cycle booleans; `(a -> b) && c` is valid — supersedes the early "terminal" design |
-| Full expression engine | Parser (winnow) + AST + generic walkers (`walk::map`/`visit`); all passes are node-level callbacks |
-| Stdlib as `.pulse` templates | Text substitution before parsing; parameters may sit in any syntactic position; evaluator knows no template built-ins (`&&` aliases are noise). Value-level `change` is the one evaluator built-in because templates cannot sample integer values across cycles |
-| History sampling via `->n` | `x ->1 1` reads one cycle back; no `prev` function — the window operator `n--m` covers ranges |
-| Window operator `n--m` | One origin semantics: A is the origin, B within [n before, m after]; `--n`/`n--` are degenerate forms; lookahead is free on a loaded waveform |
+| Full expression engine | Parser (winnow) + AST + generic walkers (`walk::transform`/`visit`); all passes are node-level callbacks |
+| Alignment in the expression | Plain events compare cycles. Sampled rows compare occurrences, allowing extra stalls. |
 | Single Rust crate per layer | `pulse_wave` (library) + `pulse_cli`; the `mod_*!` macros live in the repo-level `crates/nzea_macro` |
 | JSON output on demand | `--json` flag on every command; text output stays the default for humans |
-| Search speed | Strong `--cycles` window is the primary lever; `--max` only truncates afterwards |
+| Full-value history | Use `delay(x, n)` or `prev(x)` for values and `x ->1 1` for a predicate. Missing history yields an unknown value or a false temporal match. |
+| Standard library | `std.pulse` and user functions share lexical AST substitution. Parameters preserve the caller's signal scope. |
+| Window queries | `A n--m B` uses a forward cursor. `window_sum(x, n, m)` uses a sliding sum and tracks unknowns. Both include the origin and clip at the selected boundaries. |
+| Shared work | Cache computed columns, masks and intervals per window. Limit displayed rows before serialization. Keep a single clock table for repeated batch queries. |

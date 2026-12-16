@@ -9,10 +9,10 @@
 ```sh
 nix develop -c env -u DISPLAY -u WAYLAND_DISPLAY -u REMU_ARM_MODEL just run-app robot_arm app-args=replay --platform host > target/r2-run1.log 2>&1
 nix develop -c env -u DISPLAY -u WAYLAND_DISPLAY -u REMU_ARM_MODEL just run-app robot_arm app-args=replay --platform host > target/r2-run2.log 2>&1
-nix develop -c python3 docs/remu-2026-12-15/r2-evidence/verify.py target/r2-run1.log target/r2-run2.log
+nu -n ../nzea/report/2026-12-18/remu-2026-12-15/r2-evidence/verify.nu target/r2-run1.log target/r2-run2.log
 ```
 
-- [录制日志](record.log) · [路径输入](../../../remu_app/bins/robot_arm/waypoints.csv) · [回放一](run1.log) · [回放二](run2.log) · [核对脚本](verify.py)
+- [录制日志](record.log) · [路径输入](record.log) · [回放一](run1.log) · [回放二](run2.log) · [核对脚本](verify.nu)
 - 两份回放日志均保留了标准输出和标准错误。从 `tick,phase,waypoint_id,...` 表头起为 CSV。`t_sample_s` 和 `t_end_s` 是调用控制器前后读取的 MuJoCo 仿真时间。`x_ref_m`、`y_ref_m`、`z_ref_m` 是该周期实际交给 IK 的参考点，不是仿真关节读数。
 - 两次运行均逐行比较应用输出，初始关节角、稳定阶段结束时的关节角、时间戳、参考坐标在日志精度下的差均为 0；周期编号、阶段和路径点 ID 必须完全相同。另将每个时间戳与理想的 16 ms 时间网格比较，允许绝对误差 `1e-6 s`，以覆盖 `f32` 读回精度。
 

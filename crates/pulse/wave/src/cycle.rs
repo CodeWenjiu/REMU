@@ -49,43 +49,73 @@ pub(crate) fn build_cycles(
     clock_name: Option<&str>,
     clock_required: bool,
 ) -> Result<Vec<(usize, u64)>, WaveError> {
-    let h = wav.hierarchy();
-    let clock_name = match clock_name {
-        Some(n) => n,
-        None => {
-            let tt = wav.time_table();
-            return Ok(tt.iter().enumerate().map(|(ti, &t)| (ti, t)).collect());
-        }
-    };
+    Ok(edges(
+        wav,
+        clock_ref(wav, scope_path, clock_name, clock_required)?,
+    ))
+}
 
-    let clock_sig: Option<SignalRef> =
-        match crate::cmd::hierarchy::resolve_signals(h, scope_path, &[clock_name.to_string()]) {
-            Ok(m) => m.get(clock_name).copied(),
-            Err(_) => None,
-        };
-    let Some(cs) = clock_sig else {
-        if clock_required {
-            return Err(WaveError::Parse(format!(
-                "clock signal '{clock_name}' not found in scope '{scope_path}'"
-            )));
-        }
-        let tt = wav.time_table();
-        return Ok(tt.iter().enumerate().map(|(ti, &t)| (ti, t)).collect());
-    };
+fn clock_ref(
+    wav: &wellen::simple::Waveform,
+    scope: &str,
+    name: Option<&str>,
+    required: bool,
+) -> Result<Option<SignalRef>, WaveError> {
+    let Some(name) = name else { return Ok(None) };
+    let signal = crate::cmd::hierarchy::resolve_signals(wav.hierarchy(), scope, &[name.to_owned()])
+        .ok()
+        .and_then(|names| names.get(name).copied());
+    if required && signal.is_none() {
+        return Err(WaveError::Parse(format!(
+            "clock signal '{name}' not found in scope '{scope}'"
+        )));
+    }
+    Ok(signal)
+}
 
-    wav.load_signals(&[cs]);
+pub(crate) type TimeBase = std::sync::Arc<Vec<(usize, u64)>>;
+impl crate::Pulse {
+    pub(crate) fn time_base(
+        &mut self,
+        scope: &str,
+        clock: &str,
+        required: bool,
+    ) -> Result<TimeBase, WaveError> {
+        let id = clock_ref(&self.wav, scope, Some(clock), required)?;
+        if let Some((key, cycles)) = &self.clock_cache
+            && *key == id
+        {
+            return Ok(cycles.clone());
+        }
+        let cycles = TimeBase::new(edges(&mut self.wav, id));
+        self.clock_cache = Some((id, cycles.clone()));
+        Ok(cycles)
+    }
+}
+
+fn edges(wav: &mut wellen::simple::Waveform, id: Option<SignalRef>) -> Vec<(usize, u64)> {
+    let Some(cs) = id else {
+        return wav.time_table().iter().copied().enumerate().collect();
+    };
+    crate::cmd::hierarchy::load_missing(wav, std::iter::once(cs));
     let sig = wav.get_signal(cs).expect("clock signal not loaded");
     let tt = wav.time_table();
     let mut out = Vec::new();
     let mut prev = false;
-    for (ti, &t) in tt.iter().enumerate() {
-        let v = crate::read::read_bit(sig, ti as u32);
+    let mut previous_index = None;
+    for (index, value) in sig.iter_changes() {
+        if previous_index == Some(index) {
+            continue;
+        }
+        previous_index = Some(index);
+        let ti = index as usize;
+        let v = crate::read::bit_value(value);
         if !prev && v {
-            out.push((ti, t));
+            out.push((ti, tt[ti]));
         }
         prev = v;
     }
-    Ok(out)
+    out
 }
 
 /// Slice the full cycle list per a `--cycles` window (same semantics as
@@ -119,54 +149,4 @@ pub(crate) fn window_bounds(n_cycles: usize, cycles: Option<&SerdeRange<u64>>) -
         }
         None => (0, n_cycles),
     }
-}
-
-/// Window-local index of the cycle whose tick equals `tick` (binary search;
-/// the cycle list is sorted by tick). The cycle list is the authoritative
-/// tick↔cycle mapping — never build a second one.
-pub(crate) fn tick_position(cycles: &[(usize, u64)], tick: u64) -> Option<usize> {
-    cycles.binary_search_by_key(&tick, |&(_ti, t)| t).ok()
-}
-
-/// Map a tick-domain match range onto `{cycle, tick}` pairs. `offset` is the
-/// global cycle index of the window's first entry, so the produced cycle
-/// numbers are global (matching the `--cycles` frame). An unknown tick falls
-/// back to using the tick value as the cycle (defensive; evaluator outputs
-/// always come from inside the window).
-pub(crate) fn map_match(
-    offset: usize,
-    cycles: &[(usize, u64)],
-    r: &SerdeRange<u64>,
-) -> SerdeRange<CycleTick> {
-    let cs = tick_position(cycles, *r.0.start())
-        .map(|i| offset + i)
-        .unwrap_or(*r.0.start() as usize) as u64;
-    let ce = tick_position(cycles, *r.0.end())
-        .map(|i| offset + i)
-        .unwrap_or(*r.0.end() as usize) as u64;
-    SerdeRange(
-        CycleTick {
-            cycle: cs,
-            tick: *r.0.start(),
-        }..=CycleTick {
-            cycle: ce,
-            tick: *r.0.end(),
-        },
-    )
-}
-
-/// Map tick-domain matches onto **window-local** cycle indices (the frame
-/// `diff` compares in, where both windows start at cycle 0).
-pub(crate) fn local_cycle_ranges(
-    win: &[(usize, u64)],
-    matches: &[SerdeRange<u64>],
-) -> Vec<SerdeRange<u64>> {
-    matches
-        .iter()
-        .map(|r| {
-            let s = tick_position(win, *r.0.start()).unwrap_or(0) as u64;
-            let e = tick_position(win, *r.0.end()).unwrap_or(0) as u64;
-            SerdeRange(s..=e)
-        })
-        .collect()
 }

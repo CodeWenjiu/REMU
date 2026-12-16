@@ -1,188 +1,112 @@
-//! Standard library for event expressions, loaded from `std.pulse`.
-//!
-//! Templates are expanded by **text substitution** before parsing: calling
-//! `rise(a && b)` renders the arguments, splices them into the template
-//! body, and parses the result. This lets parameters appear in any
-//! syntactic position.
+use super::{ast::Expr, parser, walk};
+use std::{collections::BTreeMap, sync::OnceLock};
 
-use std::collections::BTreeMap;
-use std::sync::OnceLock;
-
-use super::ast::Expr;
-
-/// Template parameters are named `__p1`, `__p2`, ... — outside the signal
-/// name character set, so they can never collide with real signals.
-const PARAM_PREFIX: &str = "__p";
-
-/// A template: parameter names plus the raw body text (not yet parsed,
-/// since parameters may sit in positions the parser rejects, e.g. `->__p2`).
-struct Template {
-    params: Vec<String>,
-    body: String,
+#[derive(PartialEq, Eq)]
+pub(crate) struct Function {
+    pub params: Vec<String>,
+    pub body: Expr,
 }
 
-fn stdlib() -> &'static BTreeMap<String, Template> {
-    static STDLIB: OnceLock<BTreeMap<String, Template>> = OnceLock::new();
-    STDLIB.get_or_init(|| {
-        let content = include_str!("std.pulse");
-        let mut lib = BTreeMap::new();
-        for (i, line) in content.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with("--") {
-                continue;
+pub(crate) fn identifier(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+impl Function {
+    pub(crate) fn parse(line: &str) -> Result<(String, Self), String> {
+        let (head, body) = line
+            .split_once('=')
+            .ok_or("expected fn name(args) = expression")?;
+        let (name, args) = head
+            .trim()
+            .strip_suffix(')')
+            .and_then(|h| h.split_once('('))
+            .ok_or("expected function parameters")?;
+        let name = name.trim();
+        if !identifier(name) {
+            return Err(format!("invalid function name '{name}'"));
+        }
+        let mut params = Vec::new();
+        if !args.trim().is_empty() {
+            for param in args.split(',').map(str::trim) {
+                if !identifier(param) || params.iter().any(|p| p == param) {
+                    return Err(format!("invalid or duplicate parameter '{param}'"));
+                }
+                params.push(param.to_string());
             }
-            let (name, params, body) =
-                parse_template(line).unwrap_or_else(|e| panic!("std.pulse:{}: {e}", i + 1));
-            validate_template(&params, &body)
-                .unwrap_or_else(|e| panic!("std.pulse:{}: {e}", i + 1));
-            lib.insert(name, Template { params, body });
         }
-        lib
-    })
-}
-
-/// Parse a template line `name(__p1, __p2) = <expr>`.
-fn parse_template(line: &str) -> Result<(String, Vec<String>, String), String> {
-    let (head, body) = line
-        .split_once('=')
-        .ok_or_else(|| format!("expected 'name(params) = expr', got '{line}'"))?;
-    let head = head.trim();
-    let (name, params_str) = head
-        .split_once('(')
-        .ok_or_else(|| format!("expected '(' after function name in '{line}'"))?;
-    let params_str = params_str
-        .strip_suffix(')')
-        .ok_or_else(|| format!("expected ')' in '{line}'"))?;
-    let name = name.trim().to_string();
-    if name.is_empty() {
-        return Err(format!("missing function name in '{line}'"));
-    }
-    let params: Vec<String> = params_str
-        .split(',')
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
-        .collect();
-    for p in &params {
-        if !p.starts_with(PARAM_PREFIX) {
-            return Err(format!(
-                "parameter '{p}' must be named {PARAM_PREFIX}N (reserved namespace)"
-            ));
-        }
-    }
-    Ok((name, params, body.trim().to_string()))
-}
-
-/// Check the template body parses once parameters are replaced with
-/// syntactically valid stand-ins (`0` works for operand and delay positions
-/// alike), and that it contains no function calls — templates must be pure
-/// core syntax, otherwise a nested call would survive desugaring and panic in
-/// the evaluator. Catches template typos at load time instead of at the first
-/// call.
-fn validate_template(params: &[String], body: &str) -> Result<(), String> {
-    let mut text = body.to_string();
-    // Replace longest parameters first so `__p1` never hits inside `__p12`.
-    let mut order: Vec<usize> = (0..params.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(params[i].len()));
-    for i in order {
-        text = text.replace(&params[i], "0");
-    }
-    let ast = super::parser::parse(&text).map_err(|e| e.to_string())?;
-    super::walk::visit(&ast, &mut |e| {
-        if let Expr::Call(name, _) = e {
-            return Err(format!("template body may not call function '{name}'"));
-        }
-        Ok(())
-    })
-}
-
-/// Validate every function call in an expression: name, arity, and argument
-/// shapes. Runs after normalization, before desugaring.
-pub(crate) fn check_functions(expr: &Expr) -> Result<(), String> {
-    super::walk::visit(expr, &mut |e| {
-        if let Expr::Call(name, args) = e {
-            check_call(name, args)?;
-        }
-        Ok(())
-    })
-}
-
-/// Built-in functions evaluated by the evaluator instead of template-expanded.
-/// `change(x)` reports every cycle whose **value** differs from the previous
-/// cycle; unlike `rise`/`fall` (bit-level, MSB of vectors) it compares the full
-/// value, so multi-bit signals toggle correctly and folded constants report 0.
-/// `is_x(x)` reports cycles where the operand's value is unknown (X/Z) — the
-/// value-level twin of the boolean `!x`, which comparisons (`==`, `!=`) treat as
-/// "false", i.e. invisible.
-fn builtin(name: &str) -> Option<usize> {
-    match name {
-        "change" | "is_x" => Some(1),
-        _ => None,
-    }
-}
-
-fn check_call(name: &str, args: &[Expr]) -> Result<(), String> {
-    if let Some(arity) = builtin(name) {
-        if args.len() == arity {
-            return Ok(());
-        }
-        return Err(format!(
-            "{name}: expected {arity} argument{}, got {}",
-            if arity == 1 { "" } else { "s" },
-            args.len()
-        ));
-    }
-    match stdlib().get(name) {
-        Some(tmpl) if args.len() == tmpl.params.len() => Ok(()),
-        Some(tmpl) => Err(format!(
-            "{name}: expected {} {}, got {}",
-            tmpl.params.len(),
-            if tmpl.params.len() == 1 {
-                "argument"
-            } else {
-                "arguments"
+        Ok((
+            name.into(),
+            Self {
+                params,
+                body: parser::parse(body).map_err(|e| e.to_string())?,
             },
-            args.len()
-        )),
-        None => Err(format!("unknown function '{name}'")),
+        ))
     }
 }
 
-/// Replace stdlib calls with their expanded template bodies. Built-ins are
-/// left as-is for the evaluator. Assumes `check_functions` has already
-/// validated the tree; after this pass no template-backed `Call` nodes remain,
-/// so the evaluator only ever sees built-ins.
-pub(crate) fn desugar(expr: &Expr) -> Expr {
-    super::walk::map(expr, &mut |e| match e {
-        Expr::Call(name, args) if builtin(name).is_some() => Expr::Call(name.clone(), args.clone()),
-        Expr::Call(name, args) => {
-            let tmpl = stdlib()
-                .get(name)
-                .unwrap_or_else(|| panic!("validated by check_functions: '{name}'"));
-            expand(tmpl, args).unwrap_or_else(|e| panic!("std.pulse template '{name}': {e}"))
-        }
-        _ => e.clone(),
+pub(crate) fn stdlib() -> &'static BTreeMap<String, Function> {
+    static LIB: OnceLock<BTreeMap<String, Function>> = OnceLock::new();
+    LIB.get_or_init(|| {
+        include_str!("std.pulse")
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with("--"))
+            .map(|line| Function::parse(line.strip_prefix("fn ").unwrap()).unwrap())
+            .collect()
     })
 }
 
-fn expand(tmpl: &Template, args: &[Expr]) -> Result<Expr, String> {
-    // Replace longest parameters first so `__p1` never hits inside `__p12`.
-    let mut order: Vec<usize> = (0..tmpl.params.len()).collect();
-    order.sort_by_key(|&i| std::cmp::Reverse(tmpl.params[i].len()));
-    let mut text = tmpl.body.clone();
-    for i in order {
-        text = text.replace(&tmpl.params[i], &render_arg(&args[i]));
+pub(crate) fn arity(name: &str, want: usize, got: usize) -> Result<(), String> {
+    if want == got {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name}: expected {want} argument{}, got {got}",
+            if want == 1 { "" } else { "s" }
+        ))
     }
-    super::parser::parse(&text).map_err(|e| e.to_string())
 }
 
-/// Render an argument for splicing: constants in decimal (delay positions
-/// only accept decimal integers), everything else via `Display`, which is
-/// round-trip safe.
-fn render_arg(e: &Expr) -> String {
-    match e {
-        Expr::Const(v) => v.to_string(),
-        other => other.to_string(),
-    }
+pub(crate) fn check_functions(expr: &Expr) -> Result<(), String> {
+    walk::visit(expr, &mut |e| {
+        let Expr::Call(name, args) = e else {
+            return Ok(());
+        };
+        let n = match name.as_str() {
+            "state" | "item" => 0,
+            "change" | "is_x" | "starts" | "ends" => 1,
+            "filter" | "add" | "sub" | "mul" | "div" | "rem" | "delay" => 2,
+            "select" | "scan" | "window_sum" => 3,
+            "pair" if matches!(args.len(), 4 | 5) => return Ok(()),
+            "pair" => return Err("expected pair(start, end, start_key, end_key[, clear])".into()),
+            _ => stdlib()
+                .get(name)
+                .ok_or_else(|| format!("unknown function '{name}'"))?
+                .params
+                .len(),
+        };
+        arity(name, n, args.len())?;
+        match name.as_str() {
+            "delay" if !matches!(args[1], Expr::Const(_)) => {
+                Err("delay requires a constant offset".into())
+            }
+            "window_sum" if !matches!(args[1..], [Expr::Const(_), Expr::Const(_)]) => {
+                Err("window_sum requires constant bounds".into())
+            }
+            "scan" if !matches!(args[1], Expr::Const(_)) => {
+                Err("scan requires a constant initial state".into())
+            }
+            _ => Ok(()),
+        }
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn desugar(ast: &Expr) -> Expr {
+    super::super::event::Bindings::default()
+        .expand(ast, "")
+        .unwrap()
 }
 
 #[cfg(test)]
@@ -196,8 +120,13 @@ mod tests {
     #[test]
     fn stdlib_loads_templates() {
         let lib = stdlib();
-        assert_eq!(lib.len(), 3, "std.pulse must define rise/fall/stable");
-        for (name, arity) in [("rise", 1), ("fall", 1), ("stable", 1)] {
+        for (name, arity) in [
+            ("rise", 1),
+            ("fall", 1),
+            ("stable", 1),
+            ("fire", 2),
+            ("blocked", 2),
+        ] {
             let tmpl = &lib[name];
             assert_eq!(tmpl.params.len(), arity, "{name}");
         }

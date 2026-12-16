@@ -13,8 +13,6 @@ pub(crate) enum SignalValue {
     Missing,
 }
 
-/// Classify a signal sample. The **only** place that matches on
-/// `wellen::SignalValueRef` variants for value reads.
 pub(crate) fn classify(sig: &wellen::Signal, tt_idx: u32) -> SignalValue {
     let Some(off) = sig.get_offset(tt_idx) else {
         return SignalValue::Missing;
@@ -38,27 +36,70 @@ pub(crate) fn classify(sig: &wellen::Signal, tt_idx: u32) -> SignalValue {
 
 /// Read one bit at a time-table index; for a multi-bit vector this is the
 /// **most-significant** bit (`format!` renders MSB-first).
+#[cfg(test)]
 pub(crate) fn read_bit(sig: &wellen::Signal, tt_idx: u32) -> bool {
     sig.get_offset(tt_idx)
-        .map(|off| {
-            let v = sig.get_value_at(&off, 0);
-            match v {
-                wellen::SignalValueRef::BitVec(bv) => {
-                    let msb = bv.width().saturating_sub(1);
-                    bv.get_bit(msb).as_ascii() == '1'
-                }
-                // Non-bit-vector values (Event/String/Real) are never '1'.
-                _ => false,
-            }
-        })
-        .unwrap_or(false)
+        .is_some_and(|off| bit_value(sig.get_value_at(&off, 0)))
 }
 
-/// Read a signal value as an unsigned integer (for comparisons/samples).
-/// Returns `None` on unknown values (X/Z, real, string) or missing data.
-pub(crate) fn read_u64(sig: &wellen::Signal, tt_idx: u32) -> Option<u64> {
-    let val = sig
-        .get_offset(tt_idx)
-        .map(|off| sig.get_value_at(&off, 0))?;
-    u64::try_from(val).ok()
+pub(crate) fn bit_value(value: wellen::SignalValueRef<'_>) -> bool {
+    match value {
+        wellen::SignalValueRef::BitVec(bv) => {
+            bv.get_bit(bv.width().saturating_sub(1)).as_ascii() == '1'
+        }
+        _ => false,
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Cursor<'a> {
+    signal: &'a wellen::Signal,
+    next: std::cell::Cell<usize>,
+}
+impl<'a> Cursor<'a> {
+    pub(crate) fn new(signal: &'a wellen::Signal) -> Self {
+        Self {
+            signal,
+            next: std::cell::Cell::new(0),
+        }
+    }
+    fn index(&self, tick: u32) -> Option<usize> {
+        let times = self.signal.time_indices();
+        let mut next = self.next.get();
+        if (next > 0 && times[next - 1] > tick) || times.get(next + 8).is_some_and(|&t| t <= tick) {
+            next = times.partition_point(|&t| t <= tick);
+        } else {
+            while next < times.len() && times[next] <= tick {
+                next += 1;
+            }
+        }
+        self.next.set(next);
+        let mut at = next.checked_sub(1)?;
+        // Wellen element zero selects the first change at a repeated timestamp.
+        while at > 0 && times[at - 1] == times[at] {
+            at -= 1;
+        }
+        Some(at)
+    }
+    pub(crate) fn number(&self, tick: u32) -> Option<u64> {
+        let index = self.index(tick)?;
+        u64::try_from(self.signal.data().get_value_at(index)).ok()
+    }
+}
+
+pub(crate) fn bits(sig: &wellen::Signal, cycles: &[(usize, u64)]) -> Vec<bool> {
+    let cursor = Cursor::new(sig);
+    let mut prev = None;
+    let mut bit = false;
+    cycles
+        .iter()
+        .map(|&(t, _)| {
+            let index = cursor.index(t as u32);
+            if index != prev {
+                bit = index.is_some_and(|i| bit_value(sig.data().get_value_at(i)));
+                prev = index;
+            }
+            bit
+        })
+        .collect()
 }

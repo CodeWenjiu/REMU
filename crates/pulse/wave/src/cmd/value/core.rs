@@ -20,10 +20,10 @@ impl crate::Pulse {
         // match() expressions may reference signals beyond --signals; collect
         // those names so everything is resolved and loaded together.
         let mut all_names: Vec<String> = signal_names.to_vec();
-        let mut match_exprs: Vec<String> = Vec::new();
+        let mut match_exprs = std::collections::BTreeMap::new();
         for spec in &specs {
             if let AtSpec::Match(expr) = spec {
-                let ast = crate::cmd::property::expr::parser::parse(expr)?;
+                let ast = crate::cmd::engine::compile(expr, &Default::default(), "")?;
                 let mut refs: Vec<(Option<String>, String)> = Vec::new();
                 crate::cmd::property::event::collect_signal_refs(&ast, &mut refs);
                 for (ns, name) in refs {
@@ -36,7 +36,7 @@ impl crate::Pulse {
                         all_names.push(name.clone());
                     }
                 }
-                match_exprs.push(expr.clone());
+                match_exprs.insert(expr, ast);
             }
         }
 
@@ -46,9 +46,21 @@ impl crate::Pulse {
         // Cycle list, once: cycle-domain --at specs and match() evaluation both
         // consume it (posedges of `clock`, or every tt entry when the scope has
         // no clock).
-        let all_cycles =
-            crate::cycle::build_cycles(&mut self.wav, scope_path, Some("clock"), false)?;
+        let all_cycles = if specs
+            .iter()
+            .any(|s| matches!(s, AtSpec::Cycles(_) | AtSpec::Match(_)))
+        {
+            self.time_base(scope_path, "clock", false)?
+        } else {
+            Default::default()
+        };
 
+        let mut engine = crate::cmd::property::expr::eval::Evaluator::bind(
+            0,
+            &all_cycles,
+            &self.wav,
+            &name_to_sref,
+        );
         let times: Vec<u64> = if changes {
             // --changes scans the whole trace; --at is rejected by clap.
             Vec::new()
@@ -76,18 +88,12 @@ impl crate::Pulse {
                         out.push(ns_to_ticks(*r.0.start(), u64::from(scale_f), scale_u))
                     }
                     AtSpec::Match(expr) => {
-                        // Every match's start tick is a sample point.
-                        let matches = crate::cmd::engine::eval_matches(
-                            &self.wav,
-                            &all_cycles,
-                            &name_to_sref,
-                            expr,
-                            &std::collections::BTreeMap::new(),
-                            "",
-                        )?;
-                        for m in &matches {
-                            out.push(*m.0.start());
-                        }
+                        out.extend(
+                            engine
+                                .events(&match_exprs[expr])
+                                .iter()
+                                .map(|(a, _)| all_cycles[a].1),
+                        );
                     }
                 }
             }

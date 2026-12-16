@@ -13,13 +13,12 @@
 --       --eval 'Uop.uop_issue -> Wbu.redirect'
 
 -- There is a payload in the issue stage: what the read presents, or what it still waits for.
-inflight = decoded_valid
+inflight = resetN && decoded_valid
 
--- The payload holds although the register below reports room: what stops it is its own operands — it reads the very
--- instruction that is finishing below it, and the write it waits for lands a cycle later. `moved_ready` is the
--- register's accept side, so it is the room; while `decoded_valid` holds and the room is there, the payload's own pace
--- is where the operand check lives.
-operand_wait = decoded_valid && moved_ready && !decoded_ready
+backpressure = inflight && !moved_ready
+candidate = inflight && moved_ready
+operand_wait = candidate && !_read_ready
+fp_wait = candidate && _read_ready && !decoded_ready
 
 -- The read places its operands: the uop moves into the execute slot this cycle, and the slot presents it the next one.
-uop_move = moved_valid && moved_ready
+uop_move = resetN && moved_valid && moved_ready
