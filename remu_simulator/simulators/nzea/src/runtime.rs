@@ -342,29 +342,30 @@ fn build_nzea_so(
 
     // Append firtool memory init files
     let files = append_memory_inits(&vlog, &verilog_rel, sv_files);
-    let files_arg = files.join(" ");
     let makeflags = format!("CC=\"{ccache_cc}\" CXX=\"{ccache_cxx}\"");
+    let mut include = std::ffi::OsString::from("-I");
+    include.push(&vlog);
+
+    let mut vcmd = Command::new("verilator");
+    vcmd.current_dir(&so_d)
+        .env("CC", &ccache_cc)
+        .env("CXX", &ccache_cxx)
+        .args(["--cc", "--build", "--vpi", "--trace-fst"])
+        .arg("-MAKEFLAGS")
+        .arg(makeflags)
+        .args(["-CFLAGS", "-fPIC", "--Mdir"])
+        .arg(&v_build)
+        .arg(include)
+        .args(["--top-module", top_module, "--prefix", &prefix]);
     // An external design keeps its own lint waivers (or none): its warnings are
     // the upstream's, so only errors stop this build. Its hand-written state is
     // also not all reset, and Verilator would otherwise give every uninitialised
     // variable a fresh random value per run — the same input would then produce
     // a different cycle count each time.
-    let warnings = if target.subject().is_some() {
-        " -Wno-fatal --x-initial 0"
-    } else {
-        ""
-    };
-    let cmd = format!(
-        "cd '{}' && verilator --cc --build --vpi --trace-fst -MAKEFLAGS '{makeflags}' -CFLAGS -fPIC --Mdir {} -I{} --top-module {top_module} --prefix {prefix}{warnings} {files_arg}",
-        so_d.display(),
-        v_build.display(),
-        vlog.display()
-    );
-
-    let mut vcmd = Command::new("sh");
-    vcmd.args(["-c", &cmd])
-        .env("CC", &ccache_cc)
-        .env("CXX", &ccache_cxx);
+    if target.subject().is_some() {
+        vcmd.args(["-Wno-fatal", "--x-initial", "0"]);
+    }
+    vcmd.args(files);
 
     run_silent(&mut vcmd, &format!("verilator {t}:{isa_str}"))?;
     spinner.inc(format!("compiling wrapper {t}:{isa_str}..."));
