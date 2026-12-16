@@ -1,0 +1,216 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mujoco model="Lois arm 6 plus gripper">
+  <compiler angle="radian" meshdir="meshes" autolimits="true" inertiafromgeom="false" fusestatic="false" />
+  <option timestep="0.001" integrator="implicitfast" gravity="0 0 -9.81" iterations="80" tolerance="1e-10" />
+  <statistic extent=".72666666667" center=".04 0 .35" />
+  <visual>
+    <global azimuth="63" elevation="-19" offwidth="1440" offheight="900" />
+    <headlight ambient=".39 .39 .39" diffuse=".44 .44 .44" specular=".13 .13 .13" />
+    <quality shadowsize="2048" />
+    <map znear=".005" zfar="18" />
+  </visual>
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1=".51 .63 .78" rgb2=".91 .94 .98" width="512" height="512" />
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3" markrgb="0.8 0.8 0.8" width="300" height="300" />
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.2" />
+    <material name="alloy" rgba="0.75 0.81 0.88 1" specular=".28" shininess=".34" />
+    <material name="dark" rgba="0.14 0.195 0.28 1" specular=".28" shininess=".34" />
+    <material name="accent" rgba="0.9 0.375 0.085 1" specular=".28" shininess=".34" />
+    <material name="case" rgba="0.32 0.43 0.58 1" specular=".28" shininess=".34" />
+    <material name="rubber" rgba="0.045 0.065 0.092 1" specular=".28" shininess=".34" />
+    <material name="touch" rgba="0.1 0.64 0.59 1" specular=".28" shininess=".34" />
+    <material name="pcb" rgba="0.065 0.28 0.23 1" specular=".28" shininess=".34" />
+    <mesh name="base_dark" file="base_dark.stl" maxhullvert="64" />
+    <mesh name="base_alloy" file="base_alloy.stl" maxhullvert="64" />
+    <mesh name="base_pcb" file="base_pcb.stl" maxhullvert="64" />
+    <mesh name="base_case" file="base_case.stl" maxhullvert="64" />
+    <mesh name="base_rubber" file="base_rubber.stl" maxhullvert="64" />
+    <mesh name="link1_alloy" file="link1_alloy.stl" maxhullvert="64" />
+    <mesh name="link1_accent" file="link1_accent.stl" maxhullvert="64" />
+    <mesh name="link1_dark" file="link1_dark.stl" maxhullvert="64" />
+    <mesh name="link1_rubber" file="link1_rubber.stl" maxhullvert="64" />
+    <mesh name="link2_alloy" file="link2_alloy.stl" maxhullvert="64" />
+    <mesh name="link2_accent" file="link2_accent.stl" maxhullvert="64" />
+    <mesh name="link2_case" file="link2_case.stl" maxhullvert="64" />
+    <mesh name="link2_pcb" file="link2_pcb.stl" maxhullvert="64" />
+    <mesh name="link2_dark" file="link2_dark.stl" maxhullvert="64" />
+    <mesh name="link2_rubber" file="link2_rubber.stl" maxhullvert="64" />
+    <mesh name="link3_dark" file="link3_dark.stl" maxhullvert="64" />
+    <mesh name="link3_accent" file="link3_accent.stl" maxhullvert="64" />
+    <mesh name="link3_alloy" file="link3_alloy.stl" maxhullvert="64" />
+    <mesh name="link3_pcb" file="link3_pcb.stl" maxhullvert="64" />
+    <mesh name="link3_case" file="link3_case.stl" maxhullvert="64" />
+    <mesh name="link3_rubber" file="link3_rubber.stl" maxhullvert="64" />
+    <mesh name="link4_alloy" file="link4_alloy.stl" maxhullvert="64" />
+    <mesh name="link4_dark" file="link4_dark.stl" maxhullvert="64" />
+    <mesh name="link4_pcb" file="link4_pcb.stl" maxhullvert="64" />
+    <mesh name="link4_case" file="link4_case.stl" maxhullvert="64" />
+    <mesh name="link4_accent" file="link4_accent.stl" maxhullvert="64" />
+    <mesh name="link4_rubber" file="link4_rubber.stl" maxhullvert="64" />
+    <mesh name="link5_case" file="link5_case.stl" maxhullvert="64" />
+    <mesh name="link5_dark" file="link5_dark.stl" maxhullvert="64" />
+    <mesh name="link5_pcb" file="link5_pcb.stl" maxhullvert="64" />
+    <mesh name="link5_accent" file="link5_accent.stl" maxhullvert="64" />
+    <mesh name="link5_rubber" file="link5_rubber.stl" maxhullvert="64" />
+    <mesh name="link6_dark" file="link6_dark.stl" maxhullvert="64" />
+    <mesh name="link6_alloy" file="link6_alloy.stl" maxhullvert="64" />
+    <mesh name="link6_accent" file="link6_accent.stl" maxhullvert="64" />
+    <mesh name="link6_case" file="link6_case.stl" maxhullvert="64" />
+    <mesh name="link6_pcb" file="link6_pcb.stl" maxhullvert="64" />
+    <mesh name="disc_accent" file="disc_accent.stl" maxhullvert="64" />
+    <mesh name="disc_alloy" file="disc_alloy.stl" maxhullvert="64" />
+    <mesh name="jaw1_dark" file="jaw1_dark.stl" maxhullvert="64" />
+    <mesh name="jaw1_case" file="jaw1_case.stl" maxhullvert="64" />
+    <mesh name="jaw1_alloy" file="jaw1_alloy.stl" maxhullvert="64" />
+    <mesh name="jaw1_touch" file="jaw1_touch.stl" maxhullvert="64" />
+    <mesh name="jaw2_dark" file="jaw2_dark.stl" maxhullvert="64" />
+    <mesh name="jaw2_case" file="jaw2_case.stl" maxhullvert="64" />
+    <mesh name="jaw2_alloy" file="jaw2_alloy.stl" maxhullvert="64" />
+    <mesh name="jaw2_touch" file="jaw2_touch.stl" maxhullvert="64" />
+    <mesh name="rod1_accent" file="rod1_accent.stl" maxhullvert="64" />
+    <mesh name="rod2_accent" file="rod2_accent.stl" maxhullvert="64" />
+  </asset>
+  <worldbody>
+    <light pos=".35 -.45 1.3" dir="-.22 .3 -1" diffuse=".54 .54 .54" specular=".2 .2 .2" />
+    <light pos="-.55 .35 .85" dir=".5 -.35 -1" diffuse=".34 .37 .4" castshadow="false" />
+    <geom name="floor" type="plane" size="0 0 0.05" material="groundplane" />
+    <body name="base" pos="0 0 0" gravcomp="0">
+      <inertial pos="-9.2234986746e-06 -4.9842032505e-06 0.044582456675" mass="1.2453839177" fullinertia="0.0021659228496 0.0021351991551 0.001816130389 1.4715533633e-05 3.0169717995e-07 -5.6055319777e-07" />
+      <geom name="vis_base_dark" type="mesh" mesh="base_dark" material="dark" contype="0" conaffinity="0" group="2" />
+      <geom name="vis_base_alloy" type="mesh" mesh="base_alloy" material="alloy" contype="0" conaffinity="0" group="2" />
+      <geom name="vis_base_pcb" type="mesh" mesh="base_pcb" material="pcb" contype="0" conaffinity="0" group="2" />
+      <geom name="vis_base_case" type="mesh" mesh="base_case" material="case" contype="0" conaffinity="0" group="2" />
+      <geom name="vis_base_rubber" type="mesh" mesh="base_rubber" material="rubber" contype="0" conaffinity="0" group="2" />
+      <geom name="proxy_base_0" type="box" pos="0 0 0.0049999998882" quat="0.39753530741 0.39753530741 0.58477831643 0.58477831643" size="0.058799998686 0.0049999998882 0.053899999708" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+      <geom name="proxy_base_1" type="cylinder" pos="0 0 0.0475" quat="1 0 0 0" size="0.049 0.0375" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+      <body name="link1" pos="0 0 0.086" gravcomp="1">
+        <inertial pos="-0.0065486091721 -0.0042025485215 0.033035574754" mass="0.21236319275" fullinertia="0.00037193567124 0.00023288059222 0.000308242726 -1.2171328745e-05 5.1097850105e-05 2.8454627143e-05" />
+        <joint name="J1" axis="0 0 1" type="hinge" range="-1.57 1.57" damping=".65" armature=".005" />
+        <geom name="vis_link1_alloy" type="mesh" mesh="link1_alloy" material="alloy" contype="0" conaffinity="0" group="2" />
+        <geom name="vis_link1_accent" type="mesh" mesh="link1_accent" material="accent" contype="0" conaffinity="0" group="2" />
+        <geom name="vis_link1_dark" type="mesh" mesh="link1_dark" material="dark" contype="0" conaffinity="0" group="2" />
+        <geom name="vis_link1_rubber" type="mesh" mesh="link1_rubber" material="rubber" contype="0" conaffinity="0" group="2" />
+        <geom name="proxy_link1_0" type="cylinder" pos="0 0 0.006" quat="1 0 0 0" size="0.037 0.0065" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+        <geom name="proxy_link1_1" type="box" pos="-0.009 -0.0415 0.043" quat="1 0 0 0" size="0.026 0.0015 0.0285" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+        <geom name="proxy_link1_2" type="box" pos="-0.009 0.0415 0.043" quat="1 0 0 0" size="0.026 0.0015 0.0285" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+        <body name="link2" pos="-0.02 0.036125 0.06455" gravcomp="1">
+          <inertial pos="0.12708618447 -0.032467290292 0.03543916675" mass="1.0182280775" fullinertia="0.0016611828685 0.014587480479 0.013932125703 -3.596860799e-06 -0.0035437379882 8.7772769601e-06" />
+          <joint name="J2" axis="0 -1 0" type="hinge" range="-0.3 1.4" damping=".65" armature=".005" />
+          <geom name="vis_link2_alloy" type="mesh" mesh="link2_alloy" material="alloy" contype="0" conaffinity="0" group="2" />
+          <geom name="vis_link2_accent" type="mesh" mesh="link2_accent" material="accent" contype="0" conaffinity="0" group="2" />
+          <geom name="vis_link2_case" type="mesh" mesh="link2_case" material="case" contype="0" conaffinity="0" group="2" />
+          <geom name="vis_link2_pcb" type="mesh" mesh="link2_pcb" material="pcb" contype="0" conaffinity="0" group="2" />
+          <geom name="vis_link2_dark" type="mesh" mesh="link2_dark" material="dark" contype="0" conaffinity="0" group="2" />
+          <geom name="vis_link2_rubber" type="mesh" mesh="link2_rubber" material="rubber" contype="0" conaffinity="0" group="2" />
+          <geom name="proxy_link2_0" type="box" pos="0 -0.023499999195 0" quat="0.52988496421 0.46821141027 0.46821141027 0.52988496421" size="0.022794999219 0.023652660921 0.023646721207" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+          <geom name="proxy_link2_1" type="box" pos="0.25500441782 -0.023499999195 0.068328229111" quat="0.52988496421 0.46821141027 0.46821141027 0.52988496421" size="0.022794999219 0.023652660921 0.023646721207" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+          <geom name="proxy_link2_2" type="box" pos="0.12783428654 -0.035999998927 0.032700179354" quat="0.092295957296 -0.70105738443 0.70105738443 -0.092295957296" size="0.034104000479 0.093067128081 0.024655999243" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+          <body name="link3" pos="0.25500441782 0 0.068328229111" gravcomp="1">
+            <inertial pos="-0.15172434673 -0.034677577938 0.015290448625" mass="0.78178850735" fullinertia="0.0011771001469 0.0079438280134 0.0081150453758 0.00030786222349 -0.0011423163385 1.9558878637e-05" />
+            <joint name="J3" axis="0 1 0" type="hinge" range="0 2.55" damping=".65" armature=".005" />
+            <geom name="vis_link3_dark" type="mesh" mesh="link3_dark" material="dark" contype="0" conaffinity="0" group="2" />
+            <geom name="vis_link3_accent" type="mesh" mesh="link3_accent" material="accent" contype="0" conaffinity="0" group="2" />
+            <geom name="vis_link3_alloy" type="mesh" mesh="link3_alloy" material="alloy" contype="0" conaffinity="0" group="2" />
+            <geom name="vis_link3_pcb" type="mesh" mesh="link3_pcb" material="pcb" contype="0" conaffinity="0" group="2" />
+            <geom name="vis_link3_case" type="mesh" mesh="link3_case" material="case" contype="0" conaffinity="0" group="2" />
+            <geom name="vis_link3_rubber" type="mesh" mesh="link3_rubber" material="rubber" contype="0" conaffinity="0" group="2" />
+            <geom name="proxy_link3_0" type="box" pos="-0.23533004806 -0.019945000947 -0.00068804704736" quat="0.64947514044 -0.2796105183 -0.2796105183 0.64947514044" size="0.024734999537 0.023653747756 0.023650828144" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+            <geom name="proxy_link3_1" type="box" pos="-0.10637195667 -0.036195 0.033900985415" quat="0.0922959573 0.70105738443 0.70105738443 0.0922959573" size="0.039941750951 0.095246280432 0.018307359144" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+            <body name="link4" pos="-0.23533334672 0.0055549999913 -0.00068423629686" gravcomp="1">
+              <inertial pos="-0.069843115827 -0.044059156244 0.032921283127" mass="0.49450479226" fullinertia="0.00054745141333 0.00090317592776 0.0010315492352 7.347356672e-05 0.00023673721097 -3.4390214108e-05" />
+              <joint name="J4" axis="0 1 0" type="hinge" range="0 1.65" damping=".65" armature=".005" />
+              <geom name="vis_link4_alloy" type="mesh" mesh="link4_alloy" material="alloy" contype="0" conaffinity="0" group="2" />
+              <geom name="vis_link4_dark" type="mesh" mesh="link4_dark" material="dark" contype="0" conaffinity="0" group="2" />
+              <geom name="vis_link4_pcb" type="mesh" mesh="link4_pcb" material="pcb" contype="0" conaffinity="0" group="2" />
+              <geom name="vis_link4_case" type="mesh" mesh="link4_case" material="case" contype="0" conaffinity="0" group="2" />
+              <geom name="vis_link4_accent" type="mesh" mesh="link4_accent" material="accent" contype="0" conaffinity="0" group="2" />
+              <geom name="vis_link4_rubber" type="mesh" mesh="link4_rubber" material="rubber" contype="0" conaffinity="0" group="2" />
+              <geom name="proxy_link4_0" type="box" pos="-0.09246058672 -0.041949533272 0.042518212982" quat="-0.38713294249 0.69248653986 -0.29705755439 -0.53136361027" size="0.024734999537 0.023653747756 0.023650828144" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+              <geom name="proxy_link4_1" type="box" pos="-0.075901463339 -0.041944998613 0.022626226124" quat="0.56098552702 0.43045933428 0.43045933428 0.56098552702" size="0.044566649906 0.003999998793 0.043903835616" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+              <body name="link5" pos="-0.085862825809 -0.041944998613 0.017886534118" gravcomp="1">
+                <inertial pos="0.0051677604523 3.1902815571e-06 -0.038923349421" mass="0.3571655746" fullinertia="0.00017335936619 0.00021491694754 0.00017579054064 -2.3039754553e-08 -6.9022318379e-06 -3.1539393235e-08" />
+                <joint name="J5" axis="0.25881904611 0 -0.96592582602" type="hinge" range="-1.57 1.57" damping=".65" armature=".005" />
+                <geom name="vis_link5_case" type="mesh" mesh="link5_case" material="case" contype="0" conaffinity="0" group="2" />
+                <geom name="vis_link5_dark" type="mesh" mesh="link5_dark" material="dark" contype="0" conaffinity="0" group="2" />
+                <geom name="vis_link5_pcb" type="mesh" mesh="link5_pcb" material="pcb" contype="0" conaffinity="0" group="2" />
+                <geom name="vis_link5_accent" type="mesh" mesh="link5_accent" material="accent" contype="0" conaffinity="0" group="2" />
+                <geom name="vis_link5_rubber" type="mesh" mesh="link5_rubber" material="rubber" contype="0" conaffinity="0" group="2" />
+                <geom name="proxy_link5_0" type="box" pos="0.0015084979553 5.027096868e-06 -0.043077773661" quat="0.093564067838 0.091010176355 0.71068964624 -0.69129092264" size="0.024734999537 0.023653747756 0.023650828144" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+                <geom name="proxy_link5_1" type="box" pos="0.0067104381953 0 -0.03340133137" quat="0.5609855267 0.43045933387 0.4304593347 0.56098552734" size="0.02350000035 0.020399999544 0.023377272338" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+                <body name="link6" pos="-0.023122705232 0 -0.049677309818" gravcomp="1">
+                  <inertial pos="-0.046109896867 -0.0026657098676 0.0010299034499" mass="0.52158823691" fullinertia="0.00085809292487 0.00083068223111 0.00053534706485 -1.7107588374e-05 8.5932616988e-05 6.8819503996e-05" />
+                  <joint name="J6" axis="-0.96592582602 -1.4871552937e-09 -0.25881904611" type="hinge" range="-1.57 1.57" damping=".65" armature=".005" />
+                  <geom name="vis_link6_dark" type="mesh" mesh="link6_dark" material="dark" contype="0" conaffinity="0" group="2" />
+                  <geom name="vis_link6_alloy" type="mesh" mesh="link6_alloy" material="alloy" contype="0" conaffinity="0" group="2" />
+                  <geom name="vis_link6_accent" type="mesh" mesh="link6_accent" material="accent" contype="0" conaffinity="0" group="2" />
+                  <geom name="vis_link6_case" type="mesh" mesh="link6_case" material="case" contype="0" conaffinity="0" group="2" />
+                  <geom name="vis_link6_pcb" type="mesh" mesh="link6_pcb" material="pcb" contype="0" conaffinity="0" group="2" />
+                  <geom name="proxy_link6_0" type="box" pos="-0.042017930051 5.0019637405e-06 -0.011258030009" quat="0.10197743008 0.081472024303 0.77459547729 -0.61884146563" size="0.024734999537 0.023653747756 0.023650828144" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+                  <geom name="proxy_link6_1" type="box" pos="-0.06984683988 -0.019538507554 0.083496070383" quat="0.41834898656 -0.59165364639 0.62727696882 -0.28540093299" size="0.044490013998 0.0121492499 0.011999980956" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+                  <geom name="proxy_link6_2" type="box" pos="-0.079592285371 -1.225372972e-10 -0.021326688678" quat="0.51642801119 0.60021668713 0.48301357124 -0.37381804096" size="0.003500000108 0.002400000114 0.072499997914" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+                  <body name="disc" pos="-0.066648879405 -1.0260961259e-10 -0.017858513487" gravcomp="1">
+                    <inertial pos="-0.0053919439531 -1.6442074682e-08 -0.0014447324099" mass="0.020824557443" fullinertia="6.2199953321e-06 3.0729492004e-06 4.2946315213e-06 -5.2989514068e-07 5.5580765727e-07 1.9775757613e-06" />
+                    <joint name="J7" axis="-0.96592582602 -1.4871553492e-09 -0.25881904611" type="hinge" range="0 1.2834920049" damping=".035" armature="0.0002" />
+                    <geom name="vis_disc_accent" type="mesh" mesh="disc_accent" material="accent" contype="0" conaffinity="0" group="2" />
+                    <geom name="vis_disc_alloy" type="mesh" mesh="disc_alloy" material="alloy" contype="0" conaffinity="0" group="2" />
+                    <geom name="proxy_disc_0" type="cylinder" pos="-0.0038637033041 0 -0.0010352761844" quat="-0.60876142859 -4.5266140745e-10 0.79335334061 -5.8991983213e-10" size="0.016 0.003" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+                    <body name="rod1" pos="-0.020111577689 -0.021862736039 0.012079065907" gravcomp="1">
+                      <inertial pos="0.0017226342823 -0.016184901434 -0.0064289584366" mass="0.0026275302276" fullinertia="3.8220913648e-07 7.3378607186e-08 3.2103171947e-07 3.1117555171e-08 1.7660399382e-08 -1.1613229462e-07" />
+                      <joint name="bar_R" axis="-0.96592582602 -1.4871552937e-09 -0.25881904611" type="hinge" range="-1.45 0.1" damping="0.0005" armature="0.000001" />
+                      <geom name="vis_rod1_accent" type="mesh" mesh="rod1_accent" material="accent" contype="0" conaffinity="0" group="2" />
+                    </body>
+                    <body name="rod2" pos="-0.011377604256 0.02186273599 -0.020516566814" gravcomp="1">
+                      <inertial pos="-0.0017226342283 0.016184901434 0.0064289584511" mass="0.0026275302276" fullinertia="3.8220913648e-07 7.3378607186e-08 3.2103171947e-07 3.1117555171e-08 1.7660399382e-08 -1.1613229462e-07" />
+                      <joint name="bar_L" axis="-0.96592582602 -1.4871552937e-09 -0.25881904611" type="hinge" range="-1.45 0.1" damping="0.0005" armature="0.000001" />
+                      <geom name="vis_rod2_accent" type="mesh" mesh="rod2_accent" material="accent" contype="0" conaffinity="0" group="2" />
+                    </body>
+                  </body>
+                  <body name="jaw1" pos="-0.083315188594 -0.054232538416 -0.018637364429" gravcomp="1">
+                    <inertial pos="-0.013436621014 0.0070422966539 -0.016559059375" mass="0.056156165361" fullinertia="1.5042196794e-05 3.1334321026e-05 2.375894034e-05 3.9226838694e-06 -1.857376562e-06 2.6847632836e-06" />
+                    <joint name="slide_R" axis="-0.050139823677 0.98105579395 0.18712436303" type="slide" range="0 0.033565242115" damping=".25" armature="0.000001" />
+                    <geom name="vis_jaw1_dark" type="mesh" mesh="jaw1_dark" material="dark" contype="0" conaffinity="0" group="2" />
+                    <geom name="vis_jaw1_case" type="mesh" mesh="jaw1_case" material="case" contype="0" conaffinity="0" group="2" />
+                    <geom name="vis_jaw1_alloy" type="mesh" mesh="jaw1_alloy" material="alloy" contype="0" conaffinity="0" group="2" />
+                    <geom name="vis_jaw1_touch" type="mesh" mesh="jaw1_touch" material="touch" contype="0" conaffinity="0" group="2" />
+                    <geom name="proxy_jaw1_0" type="box" pos="-0.05630942772 0.01737893977 -0.026308997137" quat="-0.47031014407 0.50372458402 0.6129201143 -0.38652146813" size="0.004 0.0099 0.0099" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+                    <geom name="proxy_jaw1_1" type="box" pos="-0.037455438788 0.0075683818587 -0.023262678892" quat="-0.47031014407 0.50372458402 0.6129201143 -0.38652146813" size="0.006 0.0085 0.0275" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+                    <geom name="proxy_jaw1_2" type="box" pos="0.0040861330779 0.0027111629137 -0.013124619655" quat="0.38652146813 0.6129201143 -0.50372458402 -0.47031014407" size="0.010800000429 0.0083300004527 0.0031850000657" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+                  </body>
+                  <body name="jaw2" pos="-0.08147175216 0.054232538162 -0.025517163454" gravcomp="1">
+                    <inertial pos="-0.019915984823 -0.0070422967053 0.0076222555384" mass="0.056156165361" fullinertia="1.5612847432e-05 3.1334321e-05 2.3188289728e-05 -4.7395255718e-06 -2.8457724068e-06 3.6373124771e-07" />
+                    <joint name="slide_L" axis="0.050139823677 -0.98105579395 -0.18712436303" type="slide" range="0 0.033565242115" damping=".25" armature="0.000001" />
+                    <geom name="vis_jaw2_dark" type="mesh" mesh="jaw2_dark" material="dark" contype="0" conaffinity="0" group="2" />
+                    <geom name="vis_jaw2_case" type="mesh" mesh="jaw2_case" material="case" contype="0" conaffinity="0" group="2" />
+                    <geom name="vis_jaw2_alloy" type="mesh" mesh="jaw2_alloy" material="alloy" contype="0" conaffinity="0" group="2" />
+                    <geom name="vis_jaw2_touch" type="mesh" mesh="jaw2_touch" material="touch" contype="0" conaffinity="0" group="2" />
+                    <geom name="proxy_jaw2_0" type="box" pos="-0.061919893385 -0.017378939952 -0.0053704541065" quat="0.38652146813 0.6129201143 -0.50372458402 -0.47031014407" size="0.004 0.0099 0.0099" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+                    <geom name="proxy_jaw2_1" type="box" pos="-0.044068700928 -0.0075683819842 0.0014183513998" quat="0.38652146813 0.6129201143 -0.50372458402 -0.47031014407" size="0.006 0.0085 0.0275" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+                    <geom name="proxy_jaw2_2" type="box" pos="-0.0030236147988 -0.0027111629121 0.013409320571" quat="-0.47031014407 0.50372458402 0.6129201143 -0.38652146813" size="0.010800000429 0.0083300004527 0.0031850000657" group="3" contype="1" conaffinity="2" rgba=".16 .85 .48 0" friction="1 .005 .0001" />
+                  </body>
+                  <site name="tool0" pos="-0.14150813093 -2.1786393788e-10 -0.037916989563" quat="0.38652146813 0.6129201143 -0.50372458402 -0.47031014407" rgba="1 0 0 0" size=".002" />
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <equality>
+    <connect name="loop_1" body1="rod1" body2="jaw1" anchor="0.0034452684999 -0.032369802275 -0.012857916848" solref=".003 1" solimp=".98 .999 .001" />
+    <connect name="loop_2" body1="rod2" body2="jaw2" anchor="-0.0034452684999 0.032369802275 0.012857916848" solref=".003 1" solimp=".98 .999 .001" />
+  </equality>
+  <actuator>
+    <position name="drive_J1" joint="J1" kp="80" kv="8" ctrlrange="-1.57 1.57" forcerange="-10 10" />
+    <position name="drive_J2" joint="J2" kp="90" kv="9" ctrlrange="-0.3 1.4" forcerange="-10 10" />
+    <position name="drive_J3" joint="J3" kp="70" kv="6" ctrlrange="0 2.55" forcerange="-10 10" />
+    <position name="drive_J4" joint="J4" kp="35" kv="1.7" ctrlrange="0 1.65" forcerange="-4 4" />
+    <position name="drive_J5" joint="J5" kp="20" kv="1" ctrlrange="-1.57 1.57" forcerange="-4 4" />
+    <position name="drive_J6" joint="J6" kp="18" kv="0.65" ctrlrange="-1.57 1.57" forcerange="-4 4" />
+    <position name="drive_J7" joint="J7" kp="5" kv="0.055" ctrlrange="0 1.2834920049" forcerange="-1 1" />
+  </actuator>
+  <keyframe>
+    <key name="cad" qpos="0 0 0 0 0 0 0 0 0 0 0" ctrl="0 0 0 0 0 0 0" />
+    <key name="inspect" qpos="0.1 0.2 1.15 0.34 0.22 0.15 0.55 -0.74228963945 -0.74228963945 0.015477102781 0.015477102781" ctrl="0.1 0.2 1.15 0.34 0.22 0.15 0.55" />
+  </keyframe>
+</mujoco>

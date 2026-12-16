@@ -13,7 +13,7 @@ use core::ptr::{read_volatile, write_volatile};
 /// channels (read [`read_nu`]).
 pub const ARM_TARGETS_MAX: usize = 8;
 /// Register-map capacity of the position block.
-pub const ARM_QPOS_MAX: usize = 10;
+pub const ARM_QPOS_MAX: usize = 11;
 
 // Register offsets (32-bit registers; f32 values travel as their bit pattern).
 const REG_NU: usize = 0x00; // r: actuator target count (ctrl channels)
@@ -21,11 +21,12 @@ const REG_NQ: usize = 0x04; // r: joint position count
 const REG_TARGET: usize = 0x08; // r/w: actuator targets, stride 4
 const REG_COMMIT: usize = 0x28; // w: apply targets + advance + publish
 const REG_STEPS: usize = 0x2C; // r/w: microsteps per commit (default 16)
-const REG_QPOS: usize = 0x30; // r: joint positions (radians), stride 4
+const REG_QPOS: usize = 0x30; // r: qpos[0..10], stride 4
 const REG_TIME: usize = 0x58; // r: simulated time (seconds)
 const REG_COMMITS: usize = 0x5C; // r: completed commits (wrapping u32)
 const REG_STATUS: usize = 0x60; // r: bit 0 = armview monitor window alive
 const REG_TIMESTEP: usize = 0x64; // r: model timestep (seconds)
+const REG_QPOS_10: usize = 0x68; // r: qpos[10], after the existing registers
 
 /// Actuator target count of the loaded model (joints, plus one gripper
 /// channel for models that have one).
@@ -73,11 +74,12 @@ pub fn set_steps(steps: u32) {
 /// Read a joint position (radians) as of the last commit.
 #[inline]
 pub fn read_qpos(joint: usize) -> f32 {
-    if joint < ARM_QPOS_MAX {
-        f32::from_bits(unsafe { read_volatile((ARM_BASE + REG_QPOS + joint * 4) as *const u32) })
-    } else {
-        0.0
-    }
+    let offset = match joint {
+        0..10 => REG_QPOS + joint * 4,
+        10 => REG_QPOS_10,
+        _ => return 0.0,
+    };
+    f32::from_bits(unsafe { read_volatile((ARM_BASE + offset) as *const u32) })
 }
 
 /// Simulated time (seconds) as of the last commit.

@@ -1,10 +1,7 @@
 #![cfg_attr(any(target_os = "none", target_os = "rcore"), no_std, no_main)]
 #![allow(unexpected_cfgs)]
 
-// Panda controller: drives a Franka Emika Panda (7 joint servos + 1
-// gripper channel) through the arm device registers. The host loads the
-// Menagerie scene declared by `[package.metadata.remu] env.REMU_ARM_MODEL`;
-// this app exits early when the model is not a Panda.
+// Lois arm: J1–J6 position tool0; J7 drives the closed-linkage gripper.
 //
 // Motion: the arm view publishes waypoints through the `motion` device. The
 // app follows them at a fixed speed; without a command it holds the current
@@ -13,16 +10,16 @@
 // and feeds the rest to the solver as 2.5D columns. Each control tick runs
 // dense damped least-squares IK (`kinematics`, over the model-generated joint
 // chain) and streams the solved configuration; the gripper opens and closes on
-// a slow cycle. The chain length, `home` pose and the expected model counts are
+// a slow cycle. The chain length and the expected model counts are
 // generated from the MJCF at build time (see `kin`). Run with the world device
 // group: `--dev-addon configs/devices/world.conf`.
 
 extern crate alloc;
 
-remu_macro::mod_prv!(kin, perceive, playback, replay, trace);
+remu_macro::mod_prv!(demo, gripper, kin, perceive, playback, replay, trace);
 
 use kinematics::prelude::{Avoiding, Chain, IkError, Residual, Task, Vec3};
-use libm::{roundf, sinf, sqrtf};
+use libm::{roundf, sqrtf};
 use remu_hal::{
     MOTION_BLOCKED, MOTION_MAX_POINTS, MOTION_REACHED, MOTION_RUNNING, MOTION_UNREACHABLE,
     MTIME_TICK_HZ, SCAN_RAYS_MAX, armview_alive, bench_start, bench_stop, commit, exit_success,
@@ -36,12 +33,8 @@ use remu_hal::{
 const JOINTS: usize = kin::NJ;
 const GRIPPER: usize = JOINTS;
 
-/// `home` keyframe pose (joints only), from the model's `home` key when
-/// present; the hold target is its FK tip position.
-const HOME: [f32; JOINTS] = match kin::HOME_Q {
-    Some(home) => home,
-    None => [0.0; JOINTS],
-};
+/// Lois starts in its all-zero `cad` pose.
+const HOME: [f32; JOINTS] = [0.0; JOINTS];
 
 /// The generated chain as const data; `ARM.reach(..)` specializes to `NJ`.
 const ARM: Chain<{ kin::NJ }> = Chain {
@@ -59,9 +52,8 @@ const IK_ITERS: u32 = 16;
 const AVOID_CLEARANCE: f32 = 0.08;
 const AVOID_WEIGHT: f32 = 4.0;
 
-/// Gripper channel range (model: 0..255, 255 = open).
-const GRIPPER_OPEN: f32 = 255.0;
-const GRIPPER_MOSTLY_CLOSED: f32 = 60.0;
+/// Keep J7 below the geometric closure limit of 1.283492 rad.
+const GRIPPER_MOSTLY_CLOSED: f32 = 1.1;
 
 /// Control period (~60 Hz).
 const TICK_MS: u64 = 16;
@@ -116,23 +108,21 @@ struct Controller {
     tick: u32,
 }
 
+fn model_matches() -> bool {
+    kin::NAMES.as_slice() == ["J1", "J2", "J3", "J4", "J5", "J6"]
+        && kin::QPOS.as_slice() == [0, 1, 2, 3, 4, 5]
+        && kin::CTRL.as_slice() == [Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)]
+        && (kin::NU, kin::NQ) == (7, 11)
+        && (read_nu(), read_nq()) == (7, 11)
+}
+
 impl Controller {
     fn new() -> Option<Self> {
-        let nu = read_nu();
-        let nq = read_nq();
-        remu_hal::println!("robot_arm: Menagerie Panda (nu={nu}, nq={nq})");
-        if nu != kin::NU as u32 || nq != kin::NQ as u32 {
-            remu_hal::println!(
-                "robot_arm: unexpected model (nu={nu}, nq={nq}; expected nu={}, nq={}); set \
-                 REMU_ARM_MODEL=$MUJOCO_MENAGERIE_DIR/{} (dev shell) and retry",
-                kin::NU,
-                kin::NQ,
-                kin::SOURCE
-            );
+        if !model_matches() {
+            remu_hal::println!("robot_arm: expected Lois J1..J6 + J7 from {}", kin::SOURCE);
             return None;
         }
-
-        // One commit ≈ TICK_MS of simulated time (the Panda steps at 2 ms).
+        remu_hal::println!("robot_arm: {} (nu={}, nq={})", kin::MODEL, kin::NU, kin::NQ);
         set_steps(Self::steps_per_tick());
 
         let home_tip = ARM.tip_pos(&HOME);
@@ -174,10 +164,16 @@ impl Controller {
         let ms = read_mtime().wrapping_sub(self.t0) * 1000 / MTIME_TICK_HZ;
         let t = ms as f32 / 1000.0;
 
-        bench_start();
+        // Only nzea maps the benchmark timer at 0x0020_0000.
+        let bench = option_env!("REMU_BACKEND") == Some("nzea");
+        if bench {
+            bench_start();
+        }
         self.motion.poll();
         let (residual, _) = self.control(t);
-        bench_stop();
+        if bench {
+            bench_stop();
+        }
         self.telemetry(t, residual.pos, residual.gap);
         self.tick = self.tick.wrapping_add(1);
         self.wait(ms);
@@ -212,7 +208,7 @@ impl Controller {
         for (j, &qi) in self.q.iter().enumerate() {
             set_target(j, qi);
         }
-        set_target(GRIPPER, gripper(t));
+        set_target(GRIPPER, gripper_target(t));
         commit();
     }
 
@@ -376,6 +372,6 @@ impl Scan {
 }
 
 /// Slow open/close cycle on the gripper channel.
-fn gripper(t: f32) -> f32 {
-    GRIPPER_MOSTLY_CLOSED + (GRIPPER_OPEN - GRIPPER_MOSTLY_CLOSED) * 0.5 * (1.0 + sinf(0.3 * t))
+fn gripper_target(t: f32) -> f32 {
+    GRIPPER_MOSTLY_CLOSED * 0.5 * (1.0 - libm::cosf(0.3 * t))
 }

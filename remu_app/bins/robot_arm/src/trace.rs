@@ -106,7 +106,7 @@ mod tests {
             applied_id: 1,
             target: ARM.tip_pos(&HOME),
             command: HOME,
-            gripper: 100.0,
+            gripper: 0.55,
             before: [0.0; JOINTS],
             after,
             residual: residual.pos,

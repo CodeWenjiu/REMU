@@ -18,8 +18,6 @@ mjcf = { path = "mjcf" }
 workspace = true
 
 [package.metadata.remu]
-# MJCF scene loaded by the arm view; the MuJoCo crate wraps it with its
-# compiler/meshdir template. `mjcf` generates the app's kinematics from this
-# same declaration.
-env = { REMU_ARM_MODEL = "${MUJOCO_MENAGERIE_DIR}/franka_emika_panda/scene.xml" }
+# Shared by `mjcf` code generation and the simulation world.
+env = { REMU_ARM_MODEL = "${CARGO_MANIFEST_DIR}/lois_arm/arm.xml" }
 dev-addons = ["configs/devices/world.conf"]

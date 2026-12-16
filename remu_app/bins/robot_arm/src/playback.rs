@@ -5,12 +5,11 @@ use std::io::{self, Write};
 
 use kinematics::prelude::Vec3;
 use remu_hal::{
-    commit, read_arm_ctrl, read_commits, read_nq, read_nu, read_qpos, read_time, read_timestep,
-    set_steps, set_target,
+    commit, read_arm_ctrl, read_commits, read_qpos, read_time, read_timestep, set_steps, set_target,
 };
 
 use super::replay::{MOTION, SETTLE, init_headless};
-use super::{ARM, Controller, GRIPPER, HOME, JOINTS, TICK_MS, gripper, kin};
+use super::{ARM, Controller, GRIPPER, HOME, JOINTS, TICK_MS, gripper_target, kin};
 
 struct Command {
     id: i32,
@@ -29,6 +28,14 @@ struct Frame {
 fn parse(input: &str) -> io::Result<Vec<Frame>> {
     let mut lines = input.lines();
     let header: Vec<_> = lines.next().unwrap_or_default().split(',').collect();
+    if header
+        .iter()
+        .filter(|key| key.starts_with("q_cmd_"))
+        .count()
+        != JOINTS
+    {
+        return Err(io::Error::other("expected a six-axis Lois command trace"));
+    }
     let mut frames = Vec::new();
     for (tick, line) in lines.enumerate() {
         let values: Vec<_> = line.split(',').collect();
@@ -114,15 +121,13 @@ pub(super) fn run(args: &str) -> io::Result<()> {
     };
     let frames = parse(&fs::read_to_string(input)?)?;
     init_headless()?;
-    if read_nu() as usize != JOINTS + 1 || read_nq() as usize != kin::NQ {
-        return Err(io::Error::other("unexpected Panda dimensions"));
-    }
+
     let steps = Controller::steps_per_tick();
     set_steps(steps);
     let hold = Command {
         id: -1,
         joints: HOME,
-        gripper: gripper(0.0),
+        gripper: gripper_target(0.0),
     };
     let mut out = io::BufWriter::new(File::create_new(output)?);
     header(&mut out)?;

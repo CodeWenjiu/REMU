@@ -49,6 +49,7 @@ enum Wake {
     /// A device requested an auxiliary window (the request is stored in
     /// `Backend::aux_request`).
     OpenAux,
+    Shutdown,
 }
 
 /// A window hosted besides the display. The device that asked for it creates
@@ -108,6 +109,8 @@ struct Backend {
     aux_closed: AtomicBool,
     /// Pending auxiliary-window request.
     aux_request: Mutex<Option<AuxRequest>>,
+    stopping: AtomicBool,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 static BACKEND: OnceLock<Backend> = OnceLock::new();
@@ -120,7 +123,7 @@ fn backend() -> &'static Backend {
     BACKEND.get_or_init(|| {
         let shared: &'static Shared = Box::leak(Box::new(Shared::new()));
         // Spawn the event loop on a background thread (Linux: any thread ok).
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             if let Err(e) = render_loop(shared) {
                 eprintln!("display backend error: {e}");
             }
@@ -138,11 +141,28 @@ fn backend() -> &'static Backend {
             display_wanted: AtomicBool::new(false),
             aux_closed: AtomicBool::new(false),
             aux_request: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+            thread: Mutex::new(Some(thread)),
         }
     })
 }
 
-/// The shared window state, starting the backend on first use; any display
+/// Finish GL teardown on the rendering thread before process-wide EGL cleanup.
+pub(crate) fn shutdown() {
+    let Some(backend) = BACKEND.get() else {
+        return;
+    };
+    backend.stopping.store(true, Ordering::Release);
+    if let Some(proxy) = PROXY.get() {
+        let _ = proxy.send_event(Wake::Shutdown);
+    }
+    let thread = backend.thread.lock().unwrap().take();
+    if let Some(thread) = thread {
+        let _ = thread.join();
+    }
+}
+
+/// Get the shared window state, starting the backend on first use; any display
 /// device use implies wanting the display window.
 #[inline]
 pub(crate) fn shared() -> &'static Shared {
@@ -491,6 +511,10 @@ fn render_loop(shared: &'static Shared) -> Result<(), Box<dyn std::error::Error>
             if self.started {
                 return;
             }
+            if backend().stopping.load(Ordering::Acquire) {
+                event_loop.exit();
+                return;
+            }
             self.started = true;
             // Requests recorded before the loop was up are served here; later
             // ones arrive as user events.
@@ -520,6 +544,7 @@ fn render_loop(shared: &'static Shared) -> Result<(), Box<dyn std::error::Error>
                     }
                 }
                 Wake::OpenAux => self.maybe_open_aux(event_loop),
+                Wake::Shutdown => event_loop.exit(),
             }
         }
 

@@ -120,9 +120,8 @@ fn declared_caps(manifest: &Path, app: &str) -> Result<Option<Vec<Cap>>, String>
 }
 
 /// Parse `[package.metadata.remu] env = { NAME = "value", ... }`: environment
-/// variables exported for the app's runs. Values are emitted verbatim inside
-/// double quotes, so shell references such as `${PROJECT_ROOT}` are expanded
-/// when the printed command runs.
+/// variables exported for the app's runs. Resolve `${CARGO_MANIFEST_DIR}`
+/// against the app, leaving shell references such as `${PROJECT_ROOT}` intact.
 pub(crate) fn app_env(workspace_root: &Path, app: &str) -> Result<Vec<(String, String)>, String> {
     let Some(manifest) = app_manifest(workspace_root, app) else {
         return Ok(Vec::new());
@@ -143,6 +142,14 @@ pub(crate) fn app_env(workspace_root: &Path, app: &str) -> Result<Vec<(String, S
     let table = value.as_table().ok_or_else(|| {
         format!("app `{app}`: [package.metadata.remu] `env` must be a table of strings")
     })?;
+    let dir = manifest
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('`', "\\`")
+        .replace('$', "\\$")
+        .replace('"', "\\\"");
     let mut vars = Vec::with_capacity(table.len());
     for (name, value) in table {
         if !valid_env_name(name) {
@@ -158,7 +165,8 @@ pub(crate) fn app_env(workspace_root: &Path, app: &str) -> Result<Vec<(String, S
                 "app `{app}`: environment variable `{name}` contains an unsupported character"
             ));
         }
-        vars.push((name.clone(), value.to_owned()));
+
+        vars.push((name.clone(), value.replace("${CARGO_MANIFEST_DIR}", &dir)));
     }
     Ok(vars)
 }
@@ -410,6 +418,26 @@ mod tests {
         assert!(validate_app_target(&ws, "x", "riscv32im").is_ok());
         let err = validate_app_target(&ws, "x", "riscv64i").unwrap_err();
         assert!(err.contains("remu_app/bins/x/x/Cargo.toml"), "{err}");
+        cleanup(ws);
+    }
+
+    #[test]
+    fn env_resolves_the_app_manifest_directory() {
+        let ws = tempdir("app_env_dir");
+        let app_dir = ws.join("remu_app/bins/x");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::write(
+            app_dir.join("Cargo.toml"),
+            "[package]\nname = \"remu_app_x\"\n[package.metadata.remu]\nenv = { MODEL = \"${CARGO_MANIFEST_DIR}/arm.xml\" }\n",
+        )
+        .unwrap();
+        assert_eq!(
+            app_env(&ws, "x").unwrap(),
+            vec![(
+                "MODEL".to_owned(),
+                app_dir.join("arm.xml").display().to_string()
+            )]
+        );
         cleanup(ws);
     }
 

@@ -1,12 +1,8 @@
-<!-- Run-model wrapper for file scenes, embedded by the arm view and wrapped
-     around the app's declared scene at load time; the SCENE/MESH placeholders
-     are substituted before use. Obstacles are not part of the model: the arm
-     view injects its interactive mocap bodies at runtime.
-     The compiler must follow the include: the included scene's own compiler
-     (meshdir, angle, autolimits) is not honored. -->
+<!-- The compiler follows the include so paths resolve from the original
+     scene directory, not the temporary obstacle wrapper. -->
 <mujoco model="remu arm demo">
   <include file="@SCENE@"/>
-  <compiler angle="radian" autolimits="true" meshdir="@MESH@"/>
+  @COMPILER@
   <worldbody>
   </worldbody>
 </mujoco>

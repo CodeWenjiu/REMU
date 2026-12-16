@@ -43,6 +43,7 @@ pub(crate) struct Obstacle {
 type V3 = [f64; 3];
 /// (w, x, y, z)
 type Quat = [f64; 4];
+type Pose = (V3, Quat);
 
 const IDENTITY: Quat = [1.0, 0.0, 0.0, 0.0];
 
@@ -66,18 +67,32 @@ pub(crate) fn extract(root: &Element) -> Result<Model, String> {
         defaults: &defaults,
         angle,
         qpos: 0,
+        tool0: None,
     };
     let mut bodies = Vec::new();
     for worldbody in root.children_named("worldbody") {
+        if worldbody
+            .children_named("site")
+            .any(|s| s.attr("name") == Some("tool0"))
+        {
+            return Err("site `tool0` must belong to an arm body".to_owned());
+        }
         for body in worldbody.children_named("body") {
             bodies.push(builder.body(body, None)?);
         }
     }
 
-    let base = pick_base(&bodies)?;
     let mut path = Vec::new();
-    select_chain(base, &mut path)?;
-    let (joints, tip, tip_inertial) = assemble(&path, &ctrl)?;
+    if builder.tool0.is_some() {
+        let mut level = bodies.as_slice();
+        while let Some(body) = level.iter().find(|b| b.on_tool_path) {
+            path.push(body);
+            level = &body.children;
+        }
+    } else {
+        select_chain(pick_base(&bodies)?, &mut path)?;
+    }
+    let (joints, tip, tip_inertial) = assemble(&path, &ctrl, builder.tool0)?;
     let nq = builder.qpos;
 
     Ok(Model {
@@ -221,6 +236,7 @@ struct Body {
     inertial: Option<Inertial>,
     joints: Vec<JointSpec>,
     free: bool,
+    on_tool_path: bool,
     children: Vec<Body>,
 }
 
@@ -237,25 +253,38 @@ struct Builder<'a> {
     defaults: &'a Defaults,
     angle: f64,
     qpos: usize,
+    tool0: Option<Pose>,
+}
+
+fn local_pose(el: &Element, name: &str) -> Result<Pose, String> {
+    for attr in ["euler", "axisangle", "zaxis", "xyaxes", "fromto"] {
+        if el.attr(attr).is_some() {
+            return Err(format!(
+                "{} `{name}`: `{attr}` is not supported (use `pos` and `quat`)",
+                el.tag
+            ));
+        }
+    }
+    Ok((vec3(el.attr("pos"))?, quat(el.attr("quat"))?))
 }
 
 impl Builder<'_> {
     fn body(&mut self, el: &Element, class_ctx: Option<&str>) -> Result<Body, String> {
         let name = el.attr("name").unwrap_or("body").to_owned();
-        for attr in ["euler", "axisangle", "zaxis", "xyaxes"] {
-            if el.attr(attr).is_some() {
-                return Err(format!(
-                    "body `{name}`: `{attr}` orientation is not supported (use `quat`)"
-                ));
-            }
-        }
         let class_ctx = el.attr("childclass").or(class_ctx);
-        let pos = vec3(el.attr("pos"))?;
-        let quat = quat(el.attr("quat"))?;
+        let (pos, quat) = local_pose(el, &name)?;
+        let mut on_tool_path = false;
         let mut joints = Vec::new();
         let mut free = false;
         for child in &el.children {
             match child.tag.as_str() {
+                "site" if child.attr("name") == Some("tool0") => {
+                    if self.tool0.is_some() {
+                        return Err("multiple sites named `tool0`".to_owned());
+                    }
+                    self.tool0 = Some(local_pose(child, "tool0")?);
+                    on_tool_path = true;
+                }
                 "joint" => joints.push(self.joint(child, class_ctx)?),
                 "freejoint" => {
                     free = true;
@@ -267,7 +296,9 @@ impl Builder<'_> {
         let inertial = parse_inertial(el, &name)?;
         let mut children = Vec::new();
         for child in el.children_named("body") {
-            children.push(self.body(child, class_ctx)?);
+            let body = self.body(child, class_ctx)?;
+            on_tool_path |= body.on_tool_path;
+            children.push(body);
         }
         Ok(Body {
             name,
@@ -276,6 +307,7 @@ impl Builder<'_> {
             inertial,
             joints,
             free,
+            on_tool_path,
             children,
         })
     }
@@ -378,7 +410,8 @@ fn select_chain<'a>(body: &'a Body, path: &mut Vec<&'a Body>) -> Result<(), Stri
 fn assemble(
     path: &[&Body],
     ctrl: &HashMap<String, usize>,
-) -> Result<(Vec<Joint>, (V3, Quat), Option<Inertial>), String> {
+    tool0: Option<Pose>,
+) -> Result<(Vec<Joint>, Pose, Option<Inertial>), String> {
     let mut acc_pos = [0.0; 3];
     let mut acc_quat = IDENTITY;
     let mut joints = Vec::new();
@@ -412,12 +445,17 @@ fn assemble(
             });
             // The next offsets live in this joint's frame: step back from the
             // anchor to the body origin (same orientation, `-joint pos`).
-            acc_pos = neg(rotate(acc_quat, spec.pos));
+            acc_pos = neg(spec.pos);
             acc_quat = IDENTITY;
         }
     }
     if joints.is_empty() {
         return Err("no hinge joints in the chain".to_owned());
+    }
+
+    if let Some((pos, quat)) = tool0 {
+        let tip = (add(acc_pos, rotate(acc_quat, pos)), mul(acc_quat, quat));
+        return Ok((joints, tip, None));
     }
 
     // Continue through fixed single-child bodies below the last joint (e.g.
@@ -750,6 +788,97 @@ mod tests {
         assert_eq!(j1.ctrl, Some(0));
         assert_eq!(j3.ctrl, Some(2));
         assert_eq!(m.home_q.as_deref(), Some(&[0.1, 0.2, 0.3][..]));
+    }
+
+    #[test]
+    fn tool0_stops_at_the_wrist_but_counts_the_whole_gripper() {
+        let root = parse::load_str(
+            r#"<mujoco>
+              <worldbody>
+                <body><joint name="J1"/>
+                  <body><joint name="J2"/>
+                    <body><joint name="J3"/>
+                      <body><joint name="J4"/>
+                        <body><joint name="J5"/>
+                          <body name="link6" pos="0 0 1" quat="1 0 0 1">
+                            <joint name="J6" pos="0.1 0 0"/>
+                            <site name="tool0" pos="0.3 0 0.2" quat="1 1 0 0"/>
+                            <body><joint name="J7"/>
+                              <body><joint/><body><joint/></body></body>
+                              <body><joint/><body><joint/></body></body>
+                            </body>
+                          </body>
+                        </body>
+                      </body>
+                    </body>
+                  </body>
+                </body>
+              </worldbody>
+              <actuator>
+                <motor joint="J7"/><motor joint="J1"/><motor joint="J2"/>
+                <motor joint="J3"/><motor joint="J4"/><motor joint="J5"/><motor joint="J6"/>
+              </actuator>
+            </mujoco>"#,
+        )
+        .unwrap();
+        let m = extract(&root).unwrap();
+        assert_eq!((m.joints.len(), m.nq, m.nu), (6, 11, 7));
+        assert!(m.home_q.is_none());
+        for (i, j) in m.joints.iter().enumerate() {
+            assert_eq!(j.name, format!("J{}", i + 1));
+            assert_eq!((j.qpos_index, j.ctrl), (i, Some(i + 1)));
+        }
+        assert!(near3(m.joints[5].offset, [0.0, 0.1, 1.0]));
+        assert!(near3(m.tip_offset, [0.2, 0.0, 0.2]));
+        assert!(near3(fk_tip_at_zero(&m), [0.0, 0.3, 1.2]));
+        assert!(near3(rotate(m.tip_quat, [0.0, 1.0, 0.0]), [0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn tool0_selects_exact_ancestors_and_composes_the_fixed_mount() {
+        let root = parse::load_str(
+            r#"<mujoco>
+              <worldbody>
+                <body><joint/><body><joint/></body></body>
+                <body><joint name="base"/>
+                  <body><joint type="slide"/><site name="tool01"/></body>
+                  <body><joint name="wrist"/>
+                    <body pos="1 0 0" quat="1 0 0 1">
+                      <site name="tool0" pos="2 0 0" quat="1 1 0 0"/>
+                      <body pos="0 0 9"/>
+                    </body>
+                  </body>
+                </body>
+              </worldbody>
+              <actuator><motor joint="wrist"/><motor joint="base"/></actuator>
+              <keyframe><key name="home" qpos="0 0 0.1 0 0.2"/></keyframe>
+            </mujoco>"#,
+        )
+        .unwrap();
+        let m = extract(&root).unwrap();
+        let [base, wrist] = &m.joints[..] else {
+            panic!()
+        };
+        assert_eq!((base.qpos_index, base.ctrl), (2, Some(1)));
+        assert_eq!((wrist.qpos_index, wrist.ctrl), (4, Some(0)));
+        assert_eq!(m.home_q.as_deref(), Some(&[0.1, 0.2][..]));
+        assert!(near3(m.tip_offset, [1.0, 2.0, 0.0]));
+        assert!(m.tip_quat.iter().all(|&v| near(v, 0.5)));
+    }
+
+    #[test]
+    fn rejects_duplicate_tool0_sites() {
+        for sites in [
+            r#"<site name="tool0"/><site name="tool0"/>"#,
+            r#"<site name="tool0"/><body><site name="tool0"/></body>"#,
+        ] {
+            let root = parse::load_str(&format!(
+                "<mujoco><worldbody><body><joint/>{sites}</body></worldbody></mujoco>"
+            ))
+            .unwrap();
+            let err = extract(&root).err().expect("duplicate site must fail");
+            assert!(err.contains("tool0") && err.contains("multiple"), "{err}");
+        }
     }
 
     fn tempdir(tag: &str) -> PathBuf {

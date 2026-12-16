@@ -5,6 +5,7 @@ use std::ffi::CString;
 use std::os::raw::c_int;
 use std::time::{Duration, Instant};
 
+use crate::engine::ModelSource;
 use crate::engine::ffi::{self, GEOM_LINE, MjvScene, MujocoApi, SAMEFRAME_NONE};
 
 /// End-effector trail: samples within this window of time, thinned by
@@ -21,26 +22,30 @@ const TRAIL_WIDTH_PX: f64 = 6.0;
 /// Recent tip world positions, appended to the scene as fading line
 /// connectors (user geoms, `mjv_initGeom`/`mjv_connector` family).
 pub(super) struct Trail {
-    body: Option<c_int>,
+    target: Option<(c_int, [f64; 3])>,
     points: VecDeque<(Instant, [f64; 3])>,
 }
 
 impl Trail {
-    /// Track the model's end-effector body: menagerie arms name it `hand`,
-    /// the built-in toy arm `tip`; without either, no trail is drawn.
-    pub(super) fn new(api: &MujocoApi, model: *const ffi::MjModel) -> Self {
-        let find = |name: &str| {
-            let Ok(name_c) = CString::new(name) else {
-                return -1;
-            };
-            unsafe { api.name2id(model, ffi::OBJ_BODY, name_c.as_ptr()) }
+    pub(super) fn new(api: &MujocoApi, model: *const ffi::MjModel, source: &ModelSource) -> Self {
+        let find = |name: &str, pos| {
+            let name = CString::new(name).ok()?;
+            let id = unsafe { api.name2id(model, ffi::OBJ_BODY, name.as_ptr()) };
+            (id >= 0).then_some((id, pos))
         };
-        let body = ["hand", "tip"].into_iter().map(find).find(|&id| id >= 0);
-        if body.is_none() {
-            eprintln!("armview: no `hand`/`tip` body in the model; trail disabled");
+        let target = source
+            .tool0()
+            .and_then(|(name, pos)| find(&name, pos))
+            .or_else(|| {
+                ["hand", "tip"]
+                    .into_iter()
+                    .find_map(|name| find(name, [0.0; 3]))
+            });
+        if target.is_none() {
+            eprintln!("armview: no `tool0` site or `hand`/`tip` body; trail disabled");
         }
         Self {
-            body,
+            target,
             points: VecDeque::new(),
         }
     }
@@ -50,10 +55,9 @@ impl Trail {
     }
 
     fn follow_at(&mut self, api: &MujocoApi, data: *mut ffi::MjData, now: Instant) {
-        let Some(body) = self.body else {
+        let Some((body, local)) = self.target else {
             return;
         };
-        let local = [0.0f64; 3];
         let mut tip = [0.0f64; 3];
         unsafe {
             api.local2_global(
@@ -136,7 +140,7 @@ mod tests {
 
     use super::*;
     use crate::engine::runtime;
-    use crate::{ARM_XML, ModelSource, Session};
+    use crate::{ARM_XML, Session};
 
     fn make_scene(api: &MujocoApi, session: &Session, maxgeom: c_int) -> Box<MjvScene> {
         let mut scene = Box::new(unsafe { MaybeUninit::<MjvScene>::zeroed().assume_init() });
@@ -147,9 +151,10 @@ mod tests {
     #[test]
     fn tip_body_resolved_and_tracked() {
         let api = runtime::api().unwrap();
-        let mut session = Session::from_xml_str(ARM_XML).unwrap();
-        let mut trail = Trail::new(api, session.model_ptr());
-        assert!(trail.body.is_some(), "built-in arm declares a `tip` body");
+        let source = ModelSource::Xml(ARM_XML.to_owned());
+        let mut session = source.load().unwrap();
+        let mut trail = Trail::new(api, session.model_ptr(), &source);
+        assert!(trail.target.is_some(), "built-in arm declares a `tip` body");
 
         session.forward();
         let t0 = Instant::now();
@@ -193,7 +198,7 @@ mod tests {
         let session = Session::from_xml_str(ARM_XML).unwrap();
         let mut scene = make_scene(api, &session, 64);
         let mut trail = Trail {
-            body: None,
+            target: None,
             points: VecDeque::new(),
         };
         let t0 = Instant::now();
@@ -244,13 +249,64 @@ mod tests {
     }
 
     #[test]
+    fn tool0_offset_rotates_with_its_parent_and_takes_priority_over_hand() {
+        let xml = r#"<mujoco><worldbody>
+            <body name="wrist" pos="0 0 0.3">
+                <joint axis="0 0 1"/>
+                <geom type="sphere" size="0.02"/>
+                <body name="hand" pos="0 0 0.1"/>
+                <site name="tool0" pos="0.1 -0.2 0.05"/>
+            </body>
+        </worldbody></mujoco>"#;
+        check_trail(ModelSource::Xml(xml.to_owned()), (0, 1), [0.1, -0.2, 0.35]);
+    }
+
+    #[test]
     #[ignore = "needs the menagerie checkout (MUJOCO_MENAGERIE_DIR)"]
     fn panda_trail_body_is_the_hand() {
         let dir = std::env::var("MUJOCO_MENAGERIE_DIR").expect("MUJOCO_MENAGERIE_DIR");
         let path = std::path::Path::new(&dir).join("franka_emika_panda/scene.xml");
-        let session = ModelSource::File(path).load().unwrap();
+        check_trail(ModelSource::File(path), (8, 9), [0.088, 0.0, 0.926]);
+    }
+
+    #[test]
+    #[ignore = "needs Lois arm.xml and meshes (REMU_ARM_MODEL)"]
+    fn lois_trail_tracks_tool0() {
+        let path = std::env::var_os("REMU_ARM_MODEL").expect("REMU_ARM_MODEL");
+        check_trail(
+            ModelSource::File(path.into()),
+            (7, 11),
+            [-0.25082259, -0.000265, 0.14848623],
+        );
+    }
+
+    fn check_trail(source: ModelSource, dims: (usize, usize), zero: [f64; 3]) {
         let api = runtime::api().unwrap();
-        let trail = Trail::new(api, session.model_ptr());
-        assert!(trail.body.is_some());
+        let obstacle = [[0.1, 0.4, 0.0]];
+        for obstacles in [&[][..], &obstacle[..]] {
+            let mut session = source.load_with(obstacles).unwrap();
+            assert_eq!((session.nu(), session.nq()), dims);
+            assert_eq!(session.mocap_count(), obstacles.len());
+            if !obstacles.is_empty() {
+                let mut pos = [0.0; 3];
+                session.read_mocap(&mut pos).unwrap();
+                assert_eq!(pos, obstacle[0]);
+            }
+            let mut trail = Trail::new(api, session.model_ptr(), &source);
+            let mut qpos = vec![0.0; session.nq()];
+            for angle in [0.0_f64, 0.5] {
+                qpos[0] = angle;
+                session.set_qpos(&qpos).unwrap();
+                session.forward();
+                trail.follow(api, session.data_ptr());
+                let actual = trail.points.back().unwrap().1;
+                let [x, y, z] = zero;
+                let (s, c) = angle.sin_cos();
+                let expected = [x * c - y * s, x * s + y * c, z];
+                for (a, b) in actual.into_iter().zip(expected) {
+                    assert!((a - b).abs() < 1e-8, "{actual:?} vs {expected:?}");
+                }
+            }
+        }
     }
 }

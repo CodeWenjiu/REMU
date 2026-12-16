@@ -28,7 +28,7 @@ use super::{AuxRequest, DeviceContext, WindowHost, WorldHost};
 /// (the `NU` register reports the truth).
 const MAX_TARGETS: usize = 8;
 /// Register-map capacity of the position block.
-const MAX_QPOS: usize = 10;
+const MAX_QPOS: usize = 11;
 
 // Register offsets (32-bit registers; f32 values travel as their bit pattern).
 const REG_NU: usize = 0x00; // r: actuator targets (ctrl channels)
@@ -36,12 +36,22 @@ const REG_NQ: usize = 0x04; // r: joint positions
 const REG_TARGET: usize = 0x08; // r/w: actuator targets, stride 4
 const REG_COMMIT: usize = 0x28; // w: apply targets + advance + publish
 const REG_STEPS: usize = 0x2C; // r/w: microsteps per commit (default 16)
-const REG_QPOS: usize = 0x30; // r: joint positions (radians), stride 4
+const REG_QPOS: usize = 0x30; // r: qpos[0..10], stride 4
 const REG_TIME: usize = 0x58; // r: simulated time (seconds)
 const REG_COMMITS: usize = 0x5C; // r: completed commits (wrapping u32)
 const REG_STATUS: usize = 0x60; // r: bit 0 = armview monitor window alive
 const REG_TIMESTEP: usize = 0x64; // r: model timestep (seconds)
-const ARM_REG_SIZE: usize = 0x68;
+const REG_QPOS_10: usize = 0x68; // r: qpos[10], after the existing registers
+const ARM_REG_SIZE: usize = REG_QPOS_10 + 4;
+
+fn qpos_index(offset: usize, nq: usize) -> Option<usize> {
+    let joint = match offset {
+        REG_QPOS..REG_TIME => (offset - REG_QPOS) / 4,
+        REG_QPOS_10 => 10,
+        _ => return None,
+    };
+    (joint < nq).then_some(joint)
+}
 
 pub(crate) struct Arm {
     /// The shared world; attached at bus build time.
@@ -95,15 +105,16 @@ impl crate::bus::device::DeviceAccess for Arm {
     fn read_32(&mut self, offset: usize) -> Result<u32, BusError> {
         let world = self.world.as_ref().expect("arm: world not attached");
         let (nu, nq) = world.with_core(|c| (c.nu(), c.nq()));
+        if let Some(joint) = qpos_index(offset, nq) {
+            return Ok(world.with_core(|c| c.read_qpos_f32(joint).to_bits()));
+        }
         Ok(match offset {
             REG_NU => nu as u32,
             REG_NQ => nq as u32,
             o if (REG_TARGET..REG_TARGET + 4 * nu).contains(&o) => {
                 world.with_core(|c| c.target((o - REG_TARGET) / 4).to_bits())
             }
-            o if (REG_QPOS..REG_QPOS + 4 * nq).contains(&o) => {
-                world.with_core(|c| c.read_qpos_f32((o - REG_QPOS) / 4).to_bits())
-            }
+
             REG_STEPS => world.with_core(|c| c.steps()),
             REG_TIME => world.with_core(|c| (c.time() as f32).to_bits()),
             REG_COMMITS => world.with_core(|c| c.commits()),
@@ -178,7 +189,7 @@ mod tests {
 
     use super::*;
 
-    /// A test context over the built-in toy-arm world, no window.
+    /// A test context over the configured world, no window.
     fn test_ctx() -> DeviceContext {
         DeviceContext::with_world(Arc::new(WorldHost::new()))
     }
@@ -187,6 +198,40 @@ mod tests {
         let mut a = Arm::new();
         a.attach_context(ctx);
         a
+    }
+
+    #[test]
+    fn qpos_skips_time_and_status_registers() {
+        assert_eq!(Arm::new().size(), 0x6C);
+        for i in 0..10 {
+            assert_eq!(qpos_index(0x30 + 4 * i, 11), Some(i));
+        }
+        for offset in [0x58, 0x5C, 0x60, 0x64] {
+            assert_eq!(qpos_index(offset, 11), None);
+        }
+        assert_eq!(qpos_index(0x68, 11), Some(10));
+        assert_eq!(qpos_index(0x68, 10), None);
+        assert_eq!(qpos_index(0x3C, 3), None);
+    }
+
+    #[test]
+    #[ignore = "needs Lois arm.xml and meshes (REMU_ARM_MODEL)"]
+    fn lois_register_readback() {
+        let ctx = test_ctx();
+        let mut a = arm(&ctx);
+        assert_eq!(a.read_32(0x00).unwrap(), 7);
+        assert_eq!(a.read_32(0x04).unwrap(), 11);
+        a.write_32(REG_TARGET + 6 * 4, 0.55f32.to_bits()).unwrap();
+        a.write_32(REG_COMMIT, 1).unwrap();
+
+        let snapshot = ctx.world().snapshot();
+        let snap = snapshot.read();
+        assert_eq!(a.read_32(0x68).unwrap(), (snap.qpos[10] as f32).to_bits());
+        let time = f32::from_bits(a.read_32(0x58).unwrap());
+        assert!((time - 0.016).abs() < 1e-6, "time = {time}");
+        assert_eq!(a.read_32(0x5C).unwrap(), 1);
+        assert_eq!(a.read_32(0x60).unwrap(), 0);
+        assert_eq!(a.read_32(0x64).unwrap(), 0.001f32.to_bits());
     }
 
     #[test]

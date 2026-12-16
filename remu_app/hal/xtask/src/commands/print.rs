@@ -297,7 +297,7 @@ fn print_run_qemu(inv: &RunAppInvocation) -> Result<(), String> {
         &app,
         &target,
         Platform::Qemu,
-        inv.apps[0].app_args.as_deref(),
+        Some(&inv.apps[0]),
     )?;
     println!("{command}");
     print_objdump(&elf);
@@ -323,7 +323,7 @@ fn print_run_spike(inv: &RunAppInvocation) -> Result<(), String> {
         &app,
         &target,
         Platform::Spike,
-        inv.apps[0].app_args.as_deref(),
+        Some(&inv.apps[0]),
     )?;
     println!("{command}");
     print_objdump(&elf);
@@ -383,8 +383,7 @@ fn print_run_remu_apps(
 
     for (node, (spec, target)) in specs.iter().enumerate() {
         let app = spec.name.as_str();
-        let (command, elf) =
-            build_app_command(&ws, &hal, app, target, inv.platform, spec.app_args.as_deref())?;
+        let (command, elf) = build_app_command(&ws, &hal, app, target, inv.platform, Some(spec))?;
         println!("{command}");
         print_objdump(&elf);
 
@@ -512,7 +511,7 @@ fn build_app_command(
     app: &str,
     target: &str,
     platform: Platform,
-    app_args: Option<&str>,
+    spec: Option<&AppSpec>,
 ) -> Result<(String, PathBuf), String> {
     let resolved = resolve_for_hal_dir(target)?;
     crate::app_caps::validate_app_target(ws, app, target)?;
@@ -526,8 +525,11 @@ fn build_app_command(
         "CARGO_TARGET_DIR={}",
         shell_escape(target_dir.to_str().expect("utf-8 path"))
     )];
-    if let Some(args) = app_args {
+    if let Some(args) = spec.and_then(|s| s.app_args.as_deref()) {
         env_parts.push(format!("REMU_APP_ARGS={}", shell_escape(args)));
+    }
+    if let Some(backend) = spec.and_then(|s| s.backend.as_deref()) {
+        env_parts.push(format!("REMU_BACKEND={}", shell_escape(backend)));
     }
 
     let rustflags_parts: Vec<String> = platform.rustflags();

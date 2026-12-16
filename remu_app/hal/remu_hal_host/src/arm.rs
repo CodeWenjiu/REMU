@@ -18,7 +18,7 @@ use crate::world;
 /// identically on both platforms.
 pub const ARM_TARGETS_MAX: usize = 8;
 /// Register-map capacity of the position block.
-pub const ARM_QPOS_MAX: usize = 10;
+pub const ARM_QPOS_MAX: usize = 11;
 
 /// Open the arm monitor window on the shared event loop, publishing into
 /// `snapshot`.

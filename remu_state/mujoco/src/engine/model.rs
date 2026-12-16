@@ -1,7 +1,10 @@
 //! The arm model source: the built-in toy arm, or an MJCF scene selected by
 //! the `REMU_ARM_MODEL` environment variable.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+
+use roxmltree::Document;
 
 use super::session::Session;
 use crate::MujocoError;
@@ -71,7 +74,7 @@ pub const ARM_XML: &str = r#"
 pub enum ModelSource {
     /// Inline MJCF (the built-in toy arm, or tests).
     Xml(String),
-    /// An MJCF scene on disk; the arm view wraps it in [`RUN_MODEL_TEMPLATE`].
+    /// An MJCF scene on disk, wrapped only when injecting obstacles.
     File(PathBuf),
 }
 
@@ -85,7 +88,10 @@ impl ModelSource {
     }
 
     pub fn load(&self) -> Result<Session, MujocoError> {
-        self.load_with(&[])
+        match self {
+            Self::Xml(xml) => Session::from_xml_str(xml),
+            Self::File(path) => Session::from_xml_file(path),
+        }
     }
 
     /// Load the model with `obstacles` (world-frame `x y z`) injected as
@@ -93,38 +99,51 @@ impl ModelSource {
     /// itself must not declare mocap bodies (the obstacle set is owned by the
     /// caller).
     pub fn load_with(&self, obstacles: &[[f64; 3]]) -> Result<Session, MujocoError> {
+        if obstacles.is_empty() {
+            return self.load();
+        }
+
+        let mut xml = self.mjcf()?;
+        if let Self::File(path) = self {
+            let scene = path
+                .canonicalize()
+                .map_err(|e| MujocoError::Xml(e.to_string()))?;
+            let compiler = scene_compiler(&xml, scene.parent().unwrap_or(Path::new(".")))?;
+            xml = RUN_MODEL_TEMPLATE
+                .replace("@SCENE@", &xml_path(&scene)?)
+                .replace("@COMPILER@", &compiler)
+                .into();
+        }
+        Session::from_xml_str(&inject_obstacles(&xml, obstacles))
+    }
+
+    fn mjcf(&self) -> Result<Cow<'_, str>, MujocoError> {
         match self {
-            Self::Xml(xml) => {
-                let xml = if obstacles.is_empty() {
-                    xml.clone()
-                } else {
-                    inject_obstacles(xml, obstacles)
-                };
-                Session::from_xml_str(&xml)
+            Self::Xml(xml) => Ok(Cow::Borrowed(xml)),
+            Self::File(path) => std::fs::read_to_string(path)
+                .map(Cow::Owned)
+                .map_err(|e| MujocoError::Xml(format!("{}: {e}", path.display()))),
+        }
+    }
+
+    pub(crate) fn tool0(&self) -> Option<(String, [f64; 3])> {
+        let xml = self.mjcf().ok()?;
+        let doc = Document::parse(&xml).ok()?;
+        let site = doc
+            .descendants()
+            .find(|node| node.has_tag_name("site") && node.attribute("name") == Some("tool0"))?;
+        let body = site.parent_element().filter(|n| n.has_tag_name("body"))?;
+        let mut pos = [0.0; 3];
+        if let Some(value) = site.attribute("pos") {
+            let mut coords = value.split_whitespace();
+            for x in &mut pos {
+                *x = coords.next()?.parse().ok()?;
             }
-            Self::File(path) => {
-                let scene = path.canonicalize().unwrap_or_else(|_| path.clone());
-                let mesh = scene
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join("assets");
-                let scene_s = scene
-                    .to_str()
-                    .ok_or_else(|| MujocoError::Xml("model path is not UTF-8".to_string()))?;
-                let mesh_s = mesh
-                    .to_str()
-                    .ok_or_else(|| MujocoError::Xml("asset path is not UTF-8".to_string()))?;
-                let xml = RUN_MODEL_TEMPLATE
-                    .replace("@SCENE@", scene_s)
-                    .replace("@MESH@", mesh_s);
-                let xml = if obstacles.is_empty() {
-                    xml
-                } else {
-                    inject_obstacles(&xml, obstacles)
-                };
-                Session::from_xml_str(&xml)
+            if coords.next().is_some() {
+                return None;
             }
         }
+        Some((body.attribute("name")?.to_owned(), pos))
     }
 
     /// The built-in toy arm lacks `<visual><global>` camera hints, so the
@@ -132,6 +151,50 @@ impl ModelSource {
     pub fn is_builtin(&self) -> bool {
         matches!(self, Self::Xml(_))
     }
+}
+
+fn xml_path(path: &Path) -> Result<String, MujocoError> {
+    Ok(path
+        .to_str()
+        .ok_or_else(|| MujocoError::Xml("model path is not UTF-8".to_string()))?
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;"))
+}
+
+fn scene_compiler(xml: &str, dir: &Path) -> Result<String, MujocoError> {
+    let doc = Document::parse(xml).map_err(|e| MujocoError::Xml(e.to_string()))?;
+    let Some(node) = doc
+        .root_element()
+        .children()
+        .find(|n| n.has_tag_name("compiler"))
+    else {
+        let mesh = xml_path(&dir.join("assets"))?;
+        return Ok(format!(
+            r#"<compiler angle="radian" autolimits="true" meshdir="{mesh}"/>"#
+        ));
+    };
+
+    let range = node.range();
+    let mut compiler = xml[range.clone()].to_owned();
+    // Edit back to front so the original byte offsets stay valid.
+    for attr in node.attributes().rev() {
+        if matches!(attr.name(), "meshdir" | "texturedir" | "assetdir") {
+            let value = attr.range_value();
+            compiler.replace_range(
+                value.start - range.start..value.end - range.start,
+                &xml_path(&dir.join(attr.value()))?,
+            );
+        }
+    }
+    if !node.has_attribute("meshdir") && !node.has_attribute("assetdir") {
+        compiler.insert_str(
+            "<compiler".len(),
+            &format!(r#" meshdir="{}""#, xml_path(dir)?),
+        );
+    }
+    Ok(compiler)
 }
 
 /// Insert one mocap capsule per obstacle before the document's closing
@@ -178,6 +241,23 @@ fn inject_obstacles(xml: &str, obstacles: &[[f64; 3]]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapper_preserves_compiler_and_rebases_relative_paths() {
+        let xml = r#"<mujoco>
+            <compiler angle="radian" meshdir='meshes' texturedir="/textures"
+                autolimits="true" inertiafromgeom="false" fusestatic="false"/>
+        </mujoco>"#;
+        let compiler = scene_compiler(xml, Path::new("/models/A&B")).unwrap();
+        let doc = Document::parse(&compiler).unwrap();
+        let node = doc.root_element();
+        assert_eq!(node.attribute("meshdir"), Some("/models/A&B/meshes"));
+        assert_eq!(node.attribute("texturedir"), Some("/textures"));
+        assert_eq!(node.attribute("angle"), Some("radian"));
+        assert_eq!(node.attribute("autolimits"), Some("true"));
+        assert_eq!(node.attribute("inertiafromgeom"), Some("false"));
+        assert_eq!(node.attribute("fusestatic"), Some("false"));
+    }
 
     /// A file scene is wrapped (include + compiler) and accepts runtime
     /// obstacles while keeping the scene's dimensions.

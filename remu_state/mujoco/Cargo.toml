@@ -8,6 +8,7 @@ remu_macro = { path = "../../remu_macro" }
 
 thiserror.workspace = true
 dlopen2.workspace = true
+roxmltree.workspace = true
 winit.workspace = true
 glutin.workspace = true
 glow = "0.18"

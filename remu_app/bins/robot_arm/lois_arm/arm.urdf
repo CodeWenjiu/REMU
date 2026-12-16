@@ -1,0 +1,770 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="lois_arm">
+  <!-- SI units. CAD pose = q0. Illustrative joint limits and inertias. See README. -->
+  <mujoco>
+    <compiler strippath="false" discardvisual="false" fusestatic="false" balanceinertia="true" />
+  </mujoco>
+  <link name="base">
+    <inertial>
+      <origin xyz="-9.2234986746e-06 -4.9842032505e-06 0.044582456675" rpy="0 0 0" />
+      <mass value="1.2453839177" />
+      <inertia ixx="0.0021659228496" ixy="1.4715533633e-05" ixz="3.0169717995e-07" iyy="0.0021351991551" iyz="-5.6055319777e-07" izz="0.001816130389" />
+    </inertial>
+    <visual name="base_dark">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/base_dark.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_base_dark">
+        <color rgba="0.14 0.195 0.28 1" />
+      </material>
+    </visual>
+    <visual name="base_alloy">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/base_alloy.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_base_alloy">
+        <color rgba="0.75 0.81 0.88 1" />
+      </material>
+    </visual>
+    <visual name="base_pcb">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/base_pcb.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_base_pcb">
+        <color rgba="0.065 0.28 0.23 1" />
+      </material>
+    </visual>
+    <visual name="base_case">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/base_case.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_base_case">
+        <color rgba="0.32 0.43 0.58 1" />
+      </material>
+    </visual>
+    <visual name="base_rubber">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/base_rubber.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_base_rubber">
+        <color rgba="0.045 0.065 0.092 1" />
+      </material>
+    </visual>
+    <collision name="proxy_base_0">
+      <origin xyz="0 0 0.0049999998882" rpy="1.5707963268 0 1.94750585" />
+      <geometry>
+        <box size="0.11759999737 0.0099999997765 0.10779999942" />
+      </geometry>
+    </collision>
+    <collision name="proxy_base_1">
+      <origin xyz="0 0 0.0475" rpy="0 0 0" />
+      <geometry>
+        <cylinder radius="0.049" length="0.075" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="link1">
+    <inertial>
+      <origin xyz="-0.0065486091721 -0.0042025485215 0.033035574754" rpy="0 0 0" />
+      <mass value="0.21236319275" />
+      <inertia ixx="0.00037193567124" ixy="-1.2171328745e-05" ixz="5.1097850105e-05" iyy="0.00023288059222" iyz="2.8454627143e-05" izz="0.000308242726" />
+    </inertial>
+    <visual name="link1_alloy">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link1_alloy.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link1_alloy">
+        <color rgba="0.75 0.81 0.88 1" />
+      </material>
+    </visual>
+    <visual name="link1_accent">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link1_accent.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link1_accent">
+        <color rgba="0.9 0.375 0.085 1" />
+      </material>
+    </visual>
+    <visual name="link1_dark">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link1_dark.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link1_dark">
+        <color rgba="0.14 0.195 0.28 1" />
+      </material>
+    </visual>
+    <visual name="link1_rubber">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link1_rubber.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link1_rubber">
+        <color rgba="0.045 0.065 0.092 1" />
+      </material>
+    </visual>
+    <collision name="proxy_link1_0">
+      <origin xyz="0 0 0.006" rpy="0 0 0" />
+      <geometry>
+        <cylinder radius="0.037" length="0.013" />
+      </geometry>
+    </collision>
+    <collision name="proxy_link1_1">
+      <origin xyz="-0.009 -0.0415 0.043" rpy="0 0 0" />
+      <geometry>
+        <box size="0.052 0.003 0.057" />
+      </geometry>
+    </collision>
+    <collision name="proxy_link1_2">
+      <origin xyz="-0.009 0.0415 0.043" rpy="0 0 0" />
+      <geometry>
+        <box size="0.052 0.003 0.057" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="J1" type="revolute">
+    <parent link="base" />
+    <child link="link1" />
+    <origin xyz="0 0 0.086" rpy="0 0 0" />
+    <axis xyz="0 0 1" />
+    <limit lower="-1.57" upper="1.57" effort="10" velocity="1" />
+    <dynamics damping="0.05" />
+  </joint>
+  <link name="link2">
+    <inertial>
+      <origin xyz="0.12708618447 -0.032467290292 0.03543916675" rpy="0 0 0" />
+      <mass value="1.0182280775" />
+      <inertia ixx="0.0016611828685" ixy="-3.596860799e-06" ixz="-0.0035437379882" iyy="0.014587480479" iyz="8.7772769601e-06" izz="0.013932125703" />
+    </inertial>
+    <visual name="link2_alloy">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link2_alloy.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link2_alloy">
+        <color rgba="0.75 0.81 0.88 1" />
+      </material>
+    </visual>
+    <visual name="link2_accent">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link2_accent.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link2_accent">
+        <color rgba="0.9 0.375 0.085 1" />
+      </material>
+    </visual>
+    <visual name="link2_case">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link2_case.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link2_case">
+        <color rgba="0.32 0.43 0.58 1" />
+      </material>
+    </visual>
+    <visual name="link2_pcb">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link2_pcb.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link2_pcb">
+        <color rgba="0.065 0.28 0.23 1" />
+      </material>
+    </visual>
+    <visual name="link2_dark">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link2_dark.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link2_dark">
+        <color rgba="0.14 0.195 0.28 1" />
+      </material>
+    </visual>
+    <visual name="link2_rubber">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link2_rubber.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link2_rubber">
+        <color rgba="0.045 0.065 0.092 1" />
+      </material>
+    </visual>
+    <collision name="proxy_link2_0">
+      <origin xyz="0 -0.023499999195 0" rpy="1.4473708904 0 1.5707963268" />
+      <geometry>
+        <box size="0.045589998439 0.047305321842 0.047293442413" />
+      </geometry>
+    </collision>
+    <collision name="proxy_link2_1">
+      <origin xyz="0.25500441782 -0.023499999195 0.068328229111" rpy="1.4473708904 0 1.5707963268" />
+      <geometry>
+        <box size="0.045589998439 0.047305321842 0.047293442413" />
+      </geometry>
+    </collision>
+    <collision name="proxy_link2_2">
+      <origin xyz="0.12783428654 -0.035999998927 0.032700179354" rpy="-2.8797932611 0 -1.5707963268" />
+      <geometry>
+        <box size="0.068208000958 0.18613425616 0.049311998487" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="J2" type="revolute">
+    <parent link="link1" />
+    <child link="link2" />
+    <origin xyz="-0.02 0.036125 0.06455" rpy="0 0 0" />
+    <axis xyz="0 -1 0" />
+    <limit lower="-0.3" upper="1.4" effort="10" velocity="1" />
+    <dynamics damping="0.05" />
+  </joint>
+  <link name="link3">
+    <inertial>
+      <origin xyz="-0.15172434673 -0.034677577938 0.015290448625" rpy="0 0 0" />
+      <mass value="0.78178850735" />
+      <inertia ixx="0.0011771001469" ixy="0.00030786222349" ixz="-0.0011423163385" iyy="0.0079438280134" iyz="1.9558878637e-05" izz="0.0081150453758" />
+    </inertial>
+    <visual name="link3_dark">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link3_dark.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link3_dark">
+        <color rgba="0.14 0.195 0.28 1" />
+      </material>
+    </visual>
+    <visual name="link3_accent">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link3_accent.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link3_accent">
+        <color rgba="0.9 0.375 0.085 1" />
+      </material>
+    </visual>
+    <visual name="link3_alloy">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link3_alloy.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link3_alloy">
+        <color rgba="0.75 0.81 0.88 1" />
+      </material>
+    </visual>
+    <visual name="link3_pcb">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link3_pcb.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link3_pcb">
+        <color rgba="0.065 0.28 0.23 1" />
+      </material>
+    </visual>
+    <visual name="link3_case">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link3_case.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link3_case">
+        <color rgba="0.32 0.43 0.58 1" />
+      </material>
+    </visual>
+    <visual name="link3_rubber">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link3_rubber.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link3_rubber">
+        <color rgba="0.045 0.065 0.092 1" />
+      </material>
+    </visual>
+    <collision name="proxy_link3_0">
+      <origin xyz="-0.23533004806 -0.019945000947 -0.00068804704736" rpy="-0.81306971555 0 1.5707963268" />
+      <geometry>
+        <box size="0.049469999075 0.047307495512 0.047301656287" />
+      </geometry>
+    </collision>
+    <collision name="proxy_link3_1">
+      <origin xyz="-0.10637195667 -0.036195 0.033900985415" rpy="2.8797932611 0 1.5707963268" />
+      <geometry>
+        <box size="0.079883501902 0.19049256086 0.036614718288" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="J3" type="revolute">
+    <parent link="link2" />
+    <child link="link3" />
+    <origin xyz="0.25500441782 0 0.068328229111" rpy="0 0 0" />
+    <axis xyz="0 1 0" />
+    <limit lower="0" upper="2.55" effort="10" velocity="1" />
+    <dynamics damping="0.05" />
+  </joint>
+  <link name="link4">
+    <inertial>
+      <origin xyz="-0.069843115827 -0.044059156244 0.032921283127" rpy="0 0 0" />
+      <mass value="0.49450479226" />
+      <inertia ixx="0.00054745141333" ixy="7.347356672e-05" ixz="0.00023673721097" iyy="0.00090317592776" iyz="-3.4390214108e-05" izz="0.0010315492352" />
+    </inertial>
+    <visual name="link4_alloy">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link4_alloy.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link4_alloy">
+        <color rgba="0.75 0.81 0.88 1" />
+      </material>
+    </visual>
+    <visual name="link4_dark">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link4_dark.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link4_dark">
+        <color rgba="0.14 0.195 0.28 1" />
+      </material>
+    </visual>
+    <visual name="link4_pcb">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link4_pcb.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link4_pcb">
+        <color rgba="0.065 0.28 0.23 1" />
+      </material>
+    </visual>
+    <visual name="link4_case">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link4_case.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link4_case">
+        <color rgba="0.32 0.43 0.58 1" />
+      </material>
+    </visual>
+    <visual name="link4_accent">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link4_accent.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link4_accent">
+        <color rgba="0.9 0.375 0.085 1" />
+      </material>
+    </visual>
+    <visual name="link4_rubber">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link4_rubber.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link4_rubber">
+        <color rgba="0.045 0.065 0.092 1" />
+      </material>
+    </visual>
+    <collision name="proxy_link4_0">
+      <origin xyz="-0.09246058672 -0.041949533272 0.042518212982" rpy="-2.1220666498 1.308996938 0" />
+      <geometry>
+        <box size="0.049469999075 0.047307495512 0.047301656287" />
+      </geometry>
+    </collision>
+    <collision name="proxy_link4_1">
+      <origin xyz="-0.075901463339 -0.041944998613 0.022626226124" rpy="1.308996938 0 1.5707963268" />
+      <geometry>
+        <box size="0.089133299813 0.007999997586 0.087807671232" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="J4" type="revolute">
+    <parent link="link3" />
+    <child link="link4" />
+    <origin xyz="-0.23533334672 0.0055549999913 -0.00068423629686" rpy="0 0 0" />
+    <axis xyz="0 1 0" />
+    <limit lower="0" upper="1.65" effort="4" velocity="1" />
+    <dynamics damping="0.05" />
+  </joint>
+  <link name="link5">
+    <inertial>
+      <origin xyz="0.0051677604523 3.1902815571e-06 -0.038923349421" rpy="0 0 0" />
+      <mass value="0.3571655746" />
+      <inertia ixx="0.00017335936619" ixy="-2.3039754553e-08" ixz="-6.9022318379e-06" iyy="0.00021491694754" iyz="-3.1539393235e-08" izz="0.00017579054064" />
+    </inertial>
+    <visual name="link5_case">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link5_case.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link5_case">
+        <color rgba="0.32 0.43 0.58 1" />
+      </material>
+    </visual>
+    <visual name="link5_dark">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link5_dark.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link5_dark">
+        <color rgba="0.14 0.195 0.28 1" />
+      </material>
+    </visual>
+    <visual name="link5_pcb">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link5_pcb.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link5_pcb">
+        <color rgba="0.065 0.28 0.23 1" />
+      </material>
+    </visual>
+    <visual name="link5_accent">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link5_accent.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link5_accent">
+        <color rgba="0.9 0.375 0.085 1" />
+      </material>
+    </visual>
+    <visual name="link5_rubber">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link5_rubber.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link5_rubber">
+        <color rgba="0.045 0.065 0.092 1" />
+      </material>
+    </visual>
+    <collision name="proxy_link5_0">
+      <origin xyz="0.0015084979553 5.027096868e-06 -0.043077773661" rpy="-1.5984678738 0.26179938884 -3.1415926521" />
+      <geometry>
+        <box size="0.049469999075 0.047307495512 0.047301656287" />
+      </geometry>
+    </collision>
+    <collision name="proxy_link5_1">
+      <origin xyz="0.0067104381953 0 -0.03340133137" rpy="1.308996938 3.8494629706e-10 1.5707963282" />
+      <geometry>
+        <box size="0.0470000007 0.040799999088 0.046754544675" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="J5" type="revolute">
+    <parent link="link4" />
+    <child link="link5" />
+    <origin xyz="-0.085862825809 -0.041944998613 0.017886534118" rpy="0 0 0" />
+    <axis xyz="0.25881904611 0 -0.96592582602" />
+    <limit lower="-1.57" upper="1.57" effort="4" velocity="1" />
+    <dynamics damping="0.05" />
+  </joint>
+  <link name="link6">
+    <inertial>
+      <origin xyz="-0.046109896867 -0.0026657098676 0.0010299034499" rpy="0 0 0" />
+      <mass value="0.52158823691" />
+      <inertia ixx="0.00085809292487" ixy="-1.7107588374e-05" ixz="8.5932616988e-05" iyy="0.00083068223111" iyz="6.8819503996e-05" izz="0.00053534706485" />
+    </inertial>
+    <visual name="link6_dark">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link6_dark.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link6_dark">
+        <color rgba="0.14 0.195 0.28 1" />
+      </material>
+    </visual>
+    <visual name="link6_alloy">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link6_alloy.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link6_alloy">
+        <color rgba="0.75 0.81 0.88 1" />
+      </material>
+    </visual>
+    <visual name="link6_accent">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link6_accent.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link6_accent">
+        <color rgba="0.9 0.375 0.085 1" />
+      </material>
+    </visual>
+    <visual name="link6_case">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link6_case.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link6_case">
+        <color rgba="0.32 0.43 0.58 1" />
+      </material>
+    </visual>
+    <visual name="link6_pcb">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/link6_pcb.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_link6_pcb">
+        <color rgba="0.065 0.28 0.23 1" />
+      </material>
+    </visual>
+    <collision name="proxy_link6_0">
+      <origin xyz="-0.042017930051 5.0019637405e-06 -0.011258030009" rpy="-1.7934259406 0.26179938884 -3.1415926521" />
+      <geometry>
+        <box size="0.049469999075 0.047307495512 0.047301656287" />
+      </geometry>
+    </collision>
+    <collision name="proxy_link6_1">
+      <origin xyz="-0.06984683988 -0.019538507554 0.083496070383" rpy="-2.0895738704 0.18823398079 -1.5197327311" />
+      <geometry>
+        <box size="0.088980027996 0.024298499801 0.023999961913" />
+      </geometry>
+    </collision>
+    <collision name="proxy_link6_2">
+      <origin xyz="-0.079592285371 -1.225372972e-10 -0.021326688678" rpy="2.1967877487 1.2457224309 0.65173832416" />
+      <geometry>
+        <box size="0.0070000002161 0.004800000228 0.14499999583" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="J6" type="revolute">
+    <parent link="link5" />
+    <child link="link6" />
+    <origin xyz="-0.023122705232 0 -0.049677309818" rpy="0 0 0" />
+    <axis xyz="-0.96592582602 -1.4871552937e-09 -0.25881904611" />
+    <limit lower="-1.57" upper="1.57" effort="4" velocity="1" />
+    <dynamics damping="0.05" />
+  </joint>
+  <link name="disc">
+    <inertial>
+      <origin xyz="-0.0053919439531 -1.6442074682e-08 -0.0014447324099" rpy="0 0 0" />
+      <mass value="0.020824557443" />
+      <inertia ixx="6.2199953321e-06" ixy="-5.2989514068e-07" ixz="5.5580765727e-07" iyy="3.0729492004e-06" iyz="1.9775757613e-06" izz="4.2946315213e-06" />
+    </inertial>
+    <visual name="disc_accent">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/disc_accent.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_disc_accent">
+        <color rgba="0.9 0.375 0.085 1" />
+      </material>
+    </visual>
+    <visual name="disc_alloy">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/disc_alloy.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_disc_alloy">
+        <color rgba="0.75 0.81 0.88 1" />
+      </material>
+    </visual>
+    <collision name="proxy_disc_0">
+      <origin xyz="-0.0038637033041 0 -0.0010352761844" rpy="-3.1415926521 -1.308996938 -3.1415926536" />
+      <geometry>
+        <cylinder radius="0.016" length="0.006" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="J7" type="revolute">
+    <parent link="link6" />
+    <child link="disc" />
+    <origin xyz="-0.066648879405 -1.0260961259e-10 -0.017858513487" rpy="0 0 0" />
+    <axis xyz="-0.96592582602 -1.4871553492e-09 -0.25881904611" />
+    <limit lower="0" upper="1.2834920049" effort="1" velocity="1" />
+    <dynamics damping="0.003" />
+  </joint>
+  <link name="jaw1">
+    <inertial>
+      <origin xyz="-0.013436621014 0.0070422966539 -0.016559059375" rpy="0 0 0" />
+      <mass value="0.056156165361" />
+      <inertia ixx="1.5042196794e-05" ixy="3.9226838694e-06" ixz="-1.857376562e-06" iyy="3.1334321026e-05" iyz="2.6847632836e-06" izz="2.375894034e-05" />
+    </inertial>
+    <visual name="jaw1_dark">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/jaw1_dark.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_jaw1_dark">
+        <color rgba="0.14 0.195 0.28 1" />
+      </material>
+    </visual>
+    <visual name="jaw1_case">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/jaw1_case.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_jaw1_case">
+        <color rgba="0.32 0.43 0.58 1" />
+      </material>
+    </visual>
+    <visual name="jaw1_alloy">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/jaw1_alloy.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_jaw1_alloy">
+        <color rgba="0.75 0.81 0.88 1" />
+      </material>
+    </visual>
+    <visual name="jaw1_touch">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/jaw1_touch.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_jaw1_touch">
+        <color rgba="0.1 0.64 0.59 1" />
+      </material>
+    </visual>
+    <collision name="proxy_jaw1_0">
+      <origin xyz="-0.05630942772 0.01737893977 -0.026308997137" rpy="-1.8374169466 -0.18823398079 1.6218599225" />
+      <geometry>
+        <box size="0.008 0.0198 0.0198" />
+      </geometry>
+    </collision>
+    <collision name="proxy_jaw1_1">
+      <origin xyz="-0.037455438788 0.0075683818587 -0.023262678892" rpy="-1.8374169466 -0.18823398079 1.6218599225" />
+      <geometry>
+        <box size="0.012 0.017 0.055" />
+      </geometry>
+    </collision>
+    <collision name="proxy_jaw1_2">
+      <origin xyz="0.0040861330779 0.0027111629137 -0.013124619655" rpy="1.8374169466 0.18823398079 -1.5197327311" />
+      <geometry>
+        <box size="0.021600000858 0.016660000905 0.0063700001314" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="slide_R" type="prismatic">
+    <parent link="link6" />
+    <child link="jaw1" />
+    <origin xyz="-0.083315188594 -0.054232538416 -0.018637364429" rpy="0 0 0" />
+    <axis xyz="-0.050139823677 0.98105579395 0.18712436303" />
+    <limit lower="0" upper="0.033565242115" effort="10" velocity="0.05" />
+    <dynamics damping="0.003" />
+  </joint>
+  <link name="jaw2">
+    <inertial>
+      <origin xyz="-0.019915984823 -0.0070422967053 0.0076222555384" rpy="0 0 0" />
+      <mass value="0.056156165361" />
+      <inertia ixx="1.5612847432e-05" ixy="-4.7395255718e-06" ixz="-2.8457724068e-06" iyy="3.1334321e-05" iyz="3.6373124771e-07" izz="2.3188289728e-05" />
+    </inertial>
+    <visual name="jaw2_dark">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/jaw2_dark.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_jaw2_dark">
+        <color rgba="0.14 0.195 0.28 1" />
+      </material>
+    </visual>
+    <visual name="jaw2_case">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/jaw2_case.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_jaw2_case">
+        <color rgba="0.32 0.43 0.58 1" />
+      </material>
+    </visual>
+    <visual name="jaw2_alloy">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/jaw2_alloy.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_jaw2_alloy">
+        <color rgba="0.75 0.81 0.88 1" />
+      </material>
+    </visual>
+    <visual name="jaw2_touch">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/jaw2_touch.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_jaw2_touch">
+        <color rgba="0.1 0.64 0.59 1" />
+      </material>
+    </visual>
+    <collision name="proxy_jaw2_0">
+      <origin xyz="-0.061919893385 -0.017378939952 -0.0053704541065" rpy="1.8374169466 0.18823398079 -1.5197327311" />
+      <geometry>
+        <box size="0.008 0.0198 0.0198" />
+      </geometry>
+    </collision>
+    <collision name="proxy_jaw2_1">
+      <origin xyz="-0.044068700928 -0.0075683819842 0.0014183513998" rpy="1.8374169466 0.18823398079 -1.5197327311" />
+      <geometry>
+        <box size="0.012 0.017 0.055" />
+      </geometry>
+    </collision>
+    <collision name="proxy_jaw2_2">
+      <origin xyz="-0.0030236147988 -0.0027111629121 0.013409320571" rpy="-1.8374169466 -0.18823398079 1.6218599225" />
+      <geometry>
+        <box size="0.021600000858 0.016660000905 0.0063700001314" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="slide_L" type="prismatic">
+    <parent link="link6" />
+    <child link="jaw2" />
+    <origin xyz="-0.08147175216 0.054232538162 -0.025517163454" rpy="0 0 0" />
+    <axis xyz="0.050139823677 -0.98105579395 -0.18712436303" />
+    <limit lower="0" upper="0.033565242115" effort="10" velocity="0.05" />
+    <dynamics damping="0.003" />
+  </joint>
+  <link name="rod1">
+    <inertial>
+      <origin xyz="0.0017226342823 -0.016184901434 -0.0064289584366" rpy="0 0 0" />
+      <mass value="0.0026275302276" />
+      <inertia ixx="3.8220913648e-07" ixy="3.1117555171e-08" ixz="1.7660399382e-08" iyy="7.3378607186e-08" iyz="-1.1613229462e-07" izz="3.2103171947e-07" />
+    </inertial>
+    <visual name="rod1_accent">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/rod1_accent.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_rod1_accent">
+        <color rgba="0.9 0.375 0.085 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="bar_R" type="revolute">
+    <parent link="disc" />
+    <child link="rod1" />
+    <origin xyz="-0.020111577689 -0.021862736039 0.012079065907" rpy="0 0 0" />
+    <axis xyz="-0.96592582602 -1.4871552937e-09 -0.25881904611" />
+    <limit lower="-1.45" upper="0.1" effort="0.1" velocity="2" />
+    <dynamics damping="0.003" />
+  </joint>
+  <link name="rod2">
+    <inertial>
+      <origin xyz="-0.0017226342283 0.016184901434 0.0064289584511" rpy="0 0 0" />
+      <mass value="0.0026275302276" />
+      <inertia ixx="3.8220913648e-07" ixy="3.1117555171e-08" ixz="1.7660399382e-08" iyy="7.3378607186e-08" iyz="-1.1613229462e-07" izz="3.2103171947e-07" />
+    </inertial>
+    <visual name="rod2_accent">
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/rod2_accent.stl" scale="1 1 1" />
+      </geometry>
+      <material name="paint_rod2_accent">
+        <color rgba="0.9 0.375 0.085 1" />
+      </material>
+    </visual>
+  </link>
+  <joint name="bar_L" type="revolute">
+    <parent link="disc" />
+    <child link="rod2" />
+    <origin xyz="-0.011377604256 0.02186273599 -0.020516566814" rpy="0 0 0" />
+    <axis xyz="-0.96592582602 -1.4871552937e-09 -0.25881904611" />
+    <limit lower="-1.45" upper="0.1" effort="0.1" velocity="2" />
+    <dynamics damping="0.003" />
+  </joint>
+  <link name="tool0" />
+  <joint name="tcp_fixed" type="fixed">
+    <parent link="link6" />
+    <child link="tool0" />
+    <origin xyz="-0.14150813093 -2.1786393788e-10 -0.037916989563" rpy="1.8374169466 0.18823398079 -1.5197327311" />
+  </joint>
+</robot>

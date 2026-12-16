@@ -4894,6 +4894,7 @@ dependencies = [
  "glow",
  "glutin",
  "remu_macro",
+ "roxmltree",
  "slint",
  "slint-build",
  "thiserror 2.0.21",

@@ -102,7 +102,7 @@ impl MujocoView {
 
         // Derived state for the first frame before any snapshot arrives.
         session.forward();
-        let trail = Trail::new(api, session.model_ptr());
+        let trail = Trail::new(api, model, source);
         let qpos = vec![0.0; session.nq()];
         Ok(Self {
             api,
@@ -171,7 +171,7 @@ impl MujocoView {
         self.session = session;
         self.scene = scene;
         self.con = con;
-        self.trail = Trail::new(self.api, self.session.model_ptr());
+        self.trail = Trail::new(self.api, model, &self.source);
         self.qpos = vec![0.0; self.session.nq()];
         self.end_mocap_drag();
         self.scene_ready = false;
@@ -892,13 +892,23 @@ mod tests {
         const XML: &str = "<mujoco model=\"floor\"><worldbody>\
             <geom name=\"floor\" type=\"plane\" size=\"0 0 0.05\"/>\
             </worldbody></mujoco>";
+        check_floor_pick(Session::from_xml_str(XML).unwrap());
+    }
+
+    #[test]
+    #[ignore = "needs Lois arm.xml and meshes (REMU_ARM_MODEL)"]
+    fn lois_floor_is_pickable() {
+        let path = std::env::var_os("REMU_ARM_MODEL").expect("REMU_ARM_MODEL");
+        check_floor_pick(ModelSource::File(path.into()).load().unwrap());
+    }
+
+    fn check_floor_pick(mut session: Session) {
         let api = runtime::api().unwrap();
-        let mut session = Session::from_xml_str(XML).unwrap();
         session.forward();
 
         let mut cam = unsafe { MaybeUninit::<MjvCamera>::zeroed().assume_init() };
         unsafe { api.default_free_camera(session.model_ptr(), &mut cam) };
-        cam.lookat = [0.0, 0.0, 0.0];
+        cam.lookat = [0.4, 0.0, 0.0];
         cam.distance = 2.0;
         cam.azimuth = 90.0;
         cam.elevation = -45.0;
