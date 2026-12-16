@@ -90,18 +90,14 @@ object Bru extends Generator[BruParameter, BruLayers, BruIO, BruProbe]:
         // JALR clears bit zero after addition. All PC-relative branch offsets are already even.
         val sum = prefixAdder(io.in.base, io.in.offset, false.B, width)
         val target = (Node(sum.asBits).bits(width - 1, 1) ## 0.B(1)).asUInt
-        // The orderings are borrow scans, not the `<` primitive: left to synthesis the primitive serializes into a
-        // one-gate-per-bit borrow ripple (see `lessThan`), and four of the eight outcomes ride it — the same cone the ALU
-        // already took off its compares. Signed shares the unsigned scan (when the signs differ, the negative side is the
-        // smaller), and equality is one compare with its negation beside it.
         val lessU = lessThan(io.in.rs1, io.in.rs2, width)
         val signDiff: Referable[Bool] = rs1Bits.bit(width - 1) ^ rs2Bits.bit(width - 1)
-        val lessS: Referable[Bool] = signDiff ? (rs1Bits.bit(width - 1), lessU)
         val equal: Referable[Bool] = io.in.rs1 === io.in.rs2
-        val taken = mux1H(
-            op,
-            Seq(true.B, true.B, equal, !equal, lessS, !lessS, lessU, !lessU)
-        )
+        // Opposite signs reverse unsigned ordering. Resolve both outcomes before the borrow arrives.
+        def takenFor(less: Referable[Bool]): Node[Bool] =
+            val signed = less ^ signDiff
+            mux1H(op, Seq(true.B, true.B, equal, !equal, signed, !signed, less, !less))
+        val taken = lessU ? (takenFor(true.B), takenFor(false.B))
 
         io.taken := taken
         io.target := target

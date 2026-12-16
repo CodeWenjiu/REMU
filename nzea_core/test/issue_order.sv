@@ -9,7 +9,9 @@ module tb #(
     reg [31:0] code [0:127];
     reg memory_test, late_ack, branch_test, irq_test, fence_test;
     reg calls_test, hints_test;
-    reg reuse = 0;
+    integer x5_issues = 0;
+    reg load_retired = 0;
+    integer lui_cycle = -1, addi_cycle = -1;
     integer links = 0;
     integer return_misses = 0, return_gaps = 0, return_cycle = -1, hints = 0;
     wire [XLEN-1:0] execute_pc = dut.back.int_0.path_issue_bits_pc;
@@ -112,9 +114,15 @@ module tb #(
         cycle <= cycle + 1;
         if (cycle > 512) $fatal(1, "timeout: %0d data requests", transactions);
         if (memory_test && !late_ack && delay == 6) irq <= 128;
-        if (dut.middle.retire_valid && dut.middle.retire_ready && dut.middle.retire_bits_rd_index == 5 &&
-            dut.middle.moved_valid && dut.middle.moved_ready && dut.middle.moved_bits_rd_index == 5)
-            reuse <= 1;
+        if (commit && rd == 4) load_retired <= 1;
+        if (dut.middle.moved_valid && dut.middle.moved_ready) begin
+            if (dut.middle.moved_bits_rd_index == 5 && !load_retired && !(commit && rd == 4))
+                x5_issues <= x5_issues + 1;
+            if (dut.middle.moved_bits_rd_index == 18) begin
+                if (lui_cycle < 0) lui_cycle <= cycle;
+                else addi_cycle <= cycle;
+            end
+        end
         if ((calls_test || hints_test) && d_valid) $fatal(1, "unexpected data request");
         if (calls_test && dut.back.int_0.path_issue_first && dut.back.int_0.path_issue_valid) begin
             if (return_cycle >= 0) begin
@@ -327,6 +335,8 @@ module tb #(
             @(negedge resetN);
             @(posedge resetN);
             transactions = 0;
+            x5_issues = 0;
+            load_retired = 0;
             stalls = 0;
             i_reply = 0;
         end
@@ -361,7 +371,9 @@ module tb #(
         wait (transactions == 4);
         repeat (4) @(posedge clock);
         if (acks != stores) $fatal(1, "missing store ACK");
-        if (QUEUED && EXECUTE && !reuse) $fatal(1, "x5 not reused on CQ departure");
+        if (QUEUED && EXECUTE && x5_issues < 2) $fatal(1, "x5 rewrite waited for unrelated load");
+        if (QUEUED && EXECUTE && XLEN == 32 && !HAS_M && RAS_DEPTH == 0 && addi_cycle != lui_cycle + 1)
+            $fatal(1, "dependent x18 rewrite stalled at %0d -> %0d", lui_cycle, addi_cycle);
         if (HAS_M && QUEUED && (!add_overlap || !div_overlap)) $fatal(1, "independent ADD did not overlap MUL/DIV");
         $display("ISSUE_ORDER PASS cycle=%0d", cycle);
         $finish;

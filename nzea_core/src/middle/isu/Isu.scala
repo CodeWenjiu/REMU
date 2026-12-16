@@ -59,7 +59,6 @@ class IsuIO(parameter: IsuParameter) extends HWBundle(parameter):
     val csr_read = Flipped(new CsrPort(width))
 
     val forward = Flipped(new ForwardBus(width, parameter.offerCount))
-    val leaving_rd = Flipped(UInt(Gpr.indexWidth))
 
 class IsuProbe(parameter: IsuParameter) extends DVBundle[IsuParameter, IsuLayers](parameter)
 
@@ -95,7 +94,6 @@ object Isu extends Generator[IsuParameter, IsuLayers, IsuIO, IsuProbe]:
         read.io.csr_read :<>= io.csr_read
 
         read.io.forward :<= io.forward
-        read.io.leaving_rd := io.leaving_rd
 
         val dec = io.decoded.bits
         io.moved.bits.pc := dec.pc

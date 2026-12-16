@@ -49,10 +49,10 @@ module queue_order #(
         end
     endtask
 
-    task automatic answer(input integer index);
+    task automatic answer(input integer index, input integer result = -1);
         begin
             response_tag = index % TAGS;
-            response_data = 100 + index;
+            response_data = 100 + (result < 0 ? index : result);
             reply = 1;
             tick();
         end
@@ -62,6 +62,15 @@ module queue_order #(
         begin
             pop = 1;
             tick(request, index);
+        end
+    endtask
+
+    task automatic check_writer(input bit available);
+        begin
+            if (dut.forward_arf_offers_1_valid !== 0 || dut.forward_arf_offers_2_valid !== 1 ||
+                dut.forward_arf_offers_2_index !== 5 || dut.forward_arf_offers_2_armed !== available ||
+                (available && dut.forward_arf_offers_2_data !== 137))
+                $fatal(1, "wrong x5 producer at %0t", $time);
         end
     endtask
 
@@ -104,6 +113,18 @@ module queue_order #(
         consume(TAGS - 1);
         consume(TAGS);
         repeat (3) tick();
+        load(5);
+        tick(1);
+        load(5);
+        tick(2);
+        check_writer(0);
+        answer(2, 37);
+        check_writer(1);
+        answer(1, 5);
+        check_writer(1);
+        consume(5);
+        consume(37);
+        tick();
         $display("QUEUE_ORDER PASS depth=%0d", DEPTH);
         $finish;
     end

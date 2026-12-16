@@ -137,6 +137,7 @@ object Completion extends Generator[CompletionParameter, CompletionLayers, Compl
             for index <- 0 until entryCount do
                 io.view.entries.ref(index).valid := false.B
                 io.view.entries.ref(index).done := false.B
+                io.view.entries.ref(index).gpr_valid := false.B
                 io.view.entries.ref(index).rd_index := 0.U(Gpr.indexWidth)
                 io.view.entries.ref(index).data := 0.U(width)
                 io.view.entries.ref(index).csr_type := 0.U(CsrType.width)

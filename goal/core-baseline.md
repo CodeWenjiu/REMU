@@ -2,6 +2,29 @@
 
 The design direction and acceptance gates are in [the control-core roadmap](../doc/roadmap.md). This file tracks the working implementation. The September measurements below describe an earlier design, not the current RTL.
 
+## GPR forwarding and issue throughput
+
+On 2026-12-17 the default CQ4 Core passed 1 GHz with multiple outstanding writes to the same GPR. The previous RTL is `b092c157` and A0 is `ba5b4b69`. Each `issue_order` measurement ends at the MMIO finisher's retirement, inclusive. The [timing flow](#reproduction-and-checks) and constraints are unchanged.
+
+| ISA | Commits | Cycles A0 → previous → current | IPC previous → current | Main path MHz | Setup / hold (ps) | Gating setup / hold (ps) | Cell area vs previous |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| RV32I | 15 | 50 → 52 → 49 | 0.2885 → 0.3061 | 1026.581 | +26 / +67 | +49 / +95 | 44,227.40 (−1.99%) |
+| RV32IM | 22 | 99 → 93 → 90 | 0.2366 → 0.2444 | 1019.464 | +19 / +67 | +37 / +73 | 66,495.52 (+0.75%) |
+
+Both mapped Cores have zero setup and hold TNS and zero Yosys check problems. The branch unit prepares both possible outcomes while the borrow scan runs. The CQ computes both occupancy changes before push and pop resolve. The analysis uses the H7CL typical corner before layout. The control workload and RV32IMF results below belong to the earlier revision.
+
+Pulse matched all `(next_pc, rd, value, mmio, csr)` retirement samples through the finisher for each ISA. RV32I issued the two `x5` writes at trace cycles 17 and 18 instead of 17 and 35. The dependent `x18` pair issued at 45 and 46 instead of 47 and 49. The testbench cycle counter starts three cycles after the trace clock. To inspect the `+wave` trace, run the following from the repository root.
+
+```bash
+target/release/pulse_cli --wave build/ipc/after/trace.vcd eval \
+  --event nzea_core/src/middle/isu/issue.pulse tb.dut.middle.isu I \
+  --eval 'sample(I.uop_move && I.decoded_bits_rd_index == 5,cycle)' \
+  --eval 'sample(I.uop_move && I.decoded_bits_rd_index == 18,cycle)' \
+  --eval 'sample(commit && mmio,cycle+1)'
+```
+
+The short regressions covered RV32IM with CQ depths 0, 2, 4 and 8, all four integer ISAs at depth 4, and reverse-order responses to two loads targeting one GPR at depths 2, 4 and 8. RV32I and RV32IM also passed memory ordering, delayed ACK, FENCE, branch recovery and interrupt cases. RV32IM passed reset during a long operation.
+
 ## Core timing at 1 GHz
 
 On 2026-12-16, the default RV32I and RV32IM Cores passed **1.000 ns** and RV32IMF passed **1.923 ns** (520 MHz). All three had zero setup and hold TNS and zero Yosys check problems. The 2 ns Core results later in this file describe earlier iterations. These runs use Yosys 0.68 and iEDA iSTA on the mapped NzeaCore with the icsprout55 H7CL typical library at 1.2 V, 25 °C. The configuration retains CQ4, Execute bypass, bimodal 64:4 and no RAS. Only the synthesis and STA clock target changes. No new timing exceptions or platform clock changes were used.
@@ -42,7 +65,7 @@ The issue-order measurement counts rising edges after reset through the MMIO fin
 | RV32IM control | 42,925 | 85,044 / 0.5047 / 87.488 | 77,480 / 0.5540 / 103.575 | 77,480 / 0.5540 / 77.480 | +12.92% |
 | RV32IMF control | 1,461 | unavailable | 12,787 / 0.1143 / 31.035 | 12,787 / 0.1143 / 24.590 | unavailable |
 
-RV32I retains a two-cycle penalty versus A0 on this short sequence. The higher clock covers that cost. The two control binaries produced the same 56 words as the host reference. Within each ISA the recorded commit traces matched byte for byte across revisions. IMF control throughput increased 26.21% from Start. The slowest of three measured FOC steps after warmup took 11,188 cycles (11.188 µs) on IM and 1,633 cycles (3.140 µs) on IMF. The corresponding contact steps took at most 9,035 and 1,418 cycles. See the [control kernels](#a0-a4-and-a5-matched-control-kernels) for inputs, compiler settings and measurement boundaries.
+The December 16 RV32I run took two more cycles than A0. The [December 17 run](#gpr-forwarding-and-issue-throughput) recovered that loss. The two control binaries produced the same 56 words as the host reference. Within each ISA the recorded commit traces matched byte for byte across revisions. IMF control throughput increased 26.21% from Start. The slowest of three measured FOC steps after warmup took 11,188 cycles (11.188 µs) on IM and 1,633 cycles (3.140 µs) on IMF. The corresponding contact steps took at most 9,035 and 1,418 cycles. See the [control kernels](#a0-a4-and-a5-matched-control-kernels) for inputs, compiler settings and measurement boundaries.
 
 These are short, local Core simulations and pre-layout timing estimates. Small positive margins leave routing and corner risk. The results do not establish post-route frequency, power, Tile or FPGA timing, full ISA compliance, external FP difftest or closed-loop deadlines.
 
@@ -83,7 +106,7 @@ The local `build/ghz/` directory contains A0 dumps (`a0-riscv32i`, `a0-riscv32im
 
 - [Core](../nzea_core/src/Core.scala) exposes instruction and data buses, interrupts, commit and trap traces. [NzeaCore](../nzea_top/src/NzeaCore.scala) owns the simulation bridges. The integer matrix is RV32I, RV32IM, RV64I and RV64IM, with sequential fetch or bimodal prediction and None, Commit or Execute bypass. RV32IMF adds a serialized FP32 path and a retirement trace. These tests do not establish ISA conformance.
 - Front owns IF/ID. The IFU sends PC, prediction, fall-through, PHT count and epoch with each request. It increments the current PC in parallel with branch resolution. A redirect changes epoch and drops younger fetch metadata. IDU validates instruction patterns and operation windows against [CorePlan](../nzea_core/src/back/uop/CorePlan.scala) before lowering.
-- Middle owns ID/IS, EX/WB and the architectural GPR and CSR files. ISU places four ready operands before issue. The execute slot and physical completion queue (CQ) entries publish writers. A reader waits for a matching unarmed offer. In queued mode a second writer to the same nonzero GPR waits until the old producer transfers from CQ to WB. Its value is still a RAW source on that edge, subject to bypass policy. Accesses to a CSR with an older writer also wait. The retiring write uses the register file commit path. No renaming or out-of-order issue is required.
+- Middle owns ID/IS, EX/WB and the architectural GPR and CSR files. ISU reads four operands before issue. The execute slot takes priority over the completion queue (CQ). For each nonzero GPR only its youngest queued writer can forward or block a read. A new write hides older offers while preserving every retirement record. A late result can complete a hidden entry without making it visible again. A read waits when the selected producer cannot forward under the configured bypass policy. CSR accesses still wait for older writes to the same CSR.
 - Back owns IS/EX and accepts one instruction at a time in program order. With `lsqDepth=0` it holds the slot until completion. A power of two of at least two builds the CQ for **all** instructions. A full CQ can replace a retiring head in the same cycle. Only the oldest completed entry can retire.
 - In queued M configurations, MUL and DIV reserve a CQ slot at launch. MUL can start every cycle and returns three edges after acceptance. DIV retains its operands. A coincident MUL wins the shared result port; DIV holds its result and refuses a new start until served. A retirement flush kills both units and pending results. I-only designs omit both units; blocking designs omit the tagged result port.
 
@@ -105,16 +128,16 @@ JAL/JALR writing `x1` or `x5` push the fall-through. JALR with a link base diffe
 
 `fence_order.S` holds off acknowledgements until 32 stores are outstanding, then checks a 33rd write and two loads separated by fences. RV32IM passed in 152 cycles with the test bus and 167 with the generated Tile DCache inserted. In `mem_order.S` an IRQ at cycle 160 and MRET at 169 leave a store outstanding; the last ACK arrives at 189 and FENCE retires at 192. `just test nzea_cache` checks hit/ACK arbitration, stalls, misses and uncached reads.
 
-`issue_order.S` cycles at depth 4, Execute bypass, Bimodal(64, 4):
+The `issue_order.S` testbench totals below include five cycles after the measurement boundary used for IPC. All runs use depth 4, Execute bypass and Bimodal(64, 4).
 
-| ISA | Original | Tagged M units | Early redirect | Same-edge GPR reuse |
-| --- | ---: | ---: | ---: | ---: |
-| RV32I | 55 | 62 | 60 | 57 |
-| RV32IM | 104 | 103 | 101 | 98 |
-| RV64I | 58 | 64 | 62 | 60 |
-| RV64IM | 138 | 137 | 135 | 132 |
+| ISA | Original | Tagged M units | Early redirect | Same-edge GPR reuse | Youngest GPR writer |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RV32I | 55 | 62 | 60 | 57 | 54 |
+| RV32IM | 104 | 103 | 101 | 98 | 95 |
+| RV64I | 58 | 64 | 62 | 60 | 56 |
+| RV64IM | 138 | 137 | 135 | 132 | 129 |
 
-On RV32I the second `x5` writer now issues at CQ departure (pulse cycle 35); `addi x18` takes the departing `lui` result at 49. The final MMIO request moves from 59 to 56. Both I-only cases remain two cycles slower than the original. Do not relax irrevocability to recover these cycles.
+The last column retains the same store and MMIO irrevocability checks. See [GPR forwarding and issue throughput](#gpr-forwarding-and-issue-throughput) for the trace comparison.
 
 `ras_calls.S`, RV32IM, depth 4, Execute bypass, unstalled instruction bus, 16 calls and 16 returns. Cells show **misses / lost execute cycles** from resolution to the next correct-path instruction (excluding the two endpoints). The original trace excludes younger wrong-path instructions. Only the last two rows isolate the RAS.
 

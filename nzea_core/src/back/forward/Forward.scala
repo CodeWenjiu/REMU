@@ -111,7 +111,7 @@ object Forward extends Generator[ForwardParameter, ForwardLayers, ForwardIO, For
                 val entry = io.view.entries.ref(k)
                 val ready = if parameter.bypass.execute then entry.done else false.B
                 val offer = io.forward.arf_offers.ref(1 + k)
-                offer.valid := entry.valid & (entry.rd_index =/= 0.U(indexWidth))
+                offer.valid := entry.gpr_valid
                 offer.armed := offer.valid & ready
                 offer.index := entry.rd_index
                 offer.data := entry.data

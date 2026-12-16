@@ -42,6 +42,7 @@ class CompletionQueueLayers(parameter: CompletionQueueParameter) extends LayerIn
   */
 class CompletionQueueEntry(config: CoreConfig) extends Bundle:
     val record = Aligned(new RetireEvent(config.width))
+    val ownsRd = Aligned(Bool())
     val done = Aligned(Bool())
     val valid = Aligned(Bool())
     val memory = Aligned(Bool())
@@ -55,6 +56,7 @@ class CompletionQueueEntry(config: CoreConfig) extends Bundle:
 class QueueEntryView(width: Int) extends Bundle:
     val valid = Aligned(Bool())
     val done = Aligned(Bool())
+    val gpr_valid = Aligned(Bool())
     val rd_index = Aligned(UInt(Gpr.indexWidth))
     val data = Aligned(UInt(width))
     val csr_type = Aligned(UInt(CsrType.width))
@@ -161,13 +163,9 @@ object CompletionQueue
         io.retire.valid := headValid & headDone & !io.flush.valid
         io.retire.bits :<= entries.ref(head).record
 
-        // One update each: a push and a pop in the same cycle net out in the count instead of one overwriting the
-        // other, and the flush's own clearing comes last.
-        count := addWrap(
-            count,
-            subWrap(push ? (1.U(cntW), 0.U(cntW)), pop ? (1.U(cntW), 0.U(cntW)), cntW),
-            cntW
-        )
+        val incremented = addWrap(count, 1.U(cntW), cntW)
+        val decremented = subWrap(count, 1.U(cntW), cntW)
+        when(push ^ pop) { count := push ? (incremented, decremented) }
 
         /** One instruction's entry, written whole when the slot releases it. A load's entry starts unfinished, and the
           * answer writes its `data` when it arrives; the value the completion carries at the release is don't-care
@@ -179,14 +177,18 @@ object CompletionQueue
             val record = RetireEvent.of(width, io.complete.bits, io.issue.bits.rd_index)
             when(push) {
                 for index <- 0 until depth do
+                    val entry = entries.ref(index)
+                    // A younger writer hides this result from reads. Retirement still needs the original destination.
+                    when(entry.record.rd_index === io.issue.bits.rd_index) { entry.ownsRd := false.B }
                     when(tail === index.U(ptrW)) {
-                        entries.ref(index).record :<= record
-                        entries.ref(index).done := io.complete.valid
-                        entries.ref(index).valid := true.B
-                        entries.ref(index).memory := isMem
-                        entries.ref(index).tag := io.reqTag
-                        entries.ref(index).offset := io.offset
-                        entries.ref(index).op := lsuOp
+                        entry.ownsRd := io.issue.bits.rd_index =/= 0.U(Gpr.indexWidth)
+                        entry.record :<= record
+                        entry.done := io.complete.valid
+                        entry.valid := true.B
+                        entry.memory := isMem
+                        entry.tag := io.reqTag
+                        entry.offset := io.offset
+                        entry.op := lsuOp
                     }
                 tail := tailNext
             }
@@ -236,12 +238,14 @@ object CompletionQueue
 
         def exportEntries(): Unit =
             for index <- 0 until depth do
-                io.entries.ref(index).valid := entries.ref(index).valid
-                io.entries.ref(index).done := entries.ref(index).done
-                io.entries.ref(index).rd_index := entries.ref(index).record.rd_index
-                io.entries.ref(index).data := entries.ref(index).record.data
-                io.entries.ref(index).csr_type := entries.ref(index).record.csr_type
-                io.entries.ref(index).csr_data := entries.ref(index).record.csr_data
+                val entry = entries.ref(index)
+                io.entries.ref(index).valid := entry.valid
+                io.entries.ref(index).done := entry.done
+                io.entries.ref(index).gpr_valid := entry.valid & entry.ownsRd
+                io.entries.ref(index).rd_index := entry.record.rd_index
+                io.entries.ref(index).data := entry.record.data
+                io.entries.ref(index).csr_type := entry.record.csr_type
+                io.entries.ref(index).csr_data := entry.record.csr_data
 
         def answerInteger(): Unit =
             for result <- io.late do

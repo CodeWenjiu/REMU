@@ -42,7 +42,6 @@ class OperandReadIO(parameter: OperandReadParameter) extends HWBundle(parameter)
     val csr_read = Flipped(new CsrPort(width))
 
     val forward = Flipped(new ForwardBus(width, parameter.offerCount))
-    val leaving_rd = Flipped(UInt(Gpr.indexWidth))
 
     val src_a = Aligned(UInt(width))
     val src_b = Aligned(UInt(width))
@@ -109,14 +108,17 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
           */
         def answers(index: Referable[UInt], commitHit: Referable[Bool]): Wake =
             val offers = (0 until parameter.offerCount).map(i => io.forward.arf_offers.ref(i))
-            val armed = offers.map(offer => ForwardSource(offer.valid & offer.armed, offer.index, offer.data))
-            val hit =
-                armed.map(source => source.armed & (source.index === index)).foldLeft(false.B: Referable[Bool])(_ | _)
-            val blocking = offers
-                .map(offer => offer.valid & !offer.armed & (offer.index === index))
-                .foldLeft(false.B: Referable[Bool])(_ | _)
+            val slot = offers.head
+            val slotHit = slot.valid & (slot.index === index)
+            val queued = offers.tail
+            val matches = queued.map(offer => offer.valid & (offer.index === index))
+            val waiting = queued.zip(matches).map((offer, hit) => hit & !offer.armed).reduce(_ | _)
             val commitBlocks = commitHit & !io.forward.commit_armed
-            Wake(!(blocking | commitBlocks), hit, forwardRead(index, 0.U(width), armed))
+            val ready = slotHit ? (slot.armed, !(waiting | commitBlocks))
+            // The execution slot is younger than every CQ entry. Only one CQ entry can own a given GPR.
+            val select = Node(matches.reverse.map(_.asBits).reduce(_ ## _)).asUInt
+            val value = mux1H(select, queued.map(_.data), width)
+            Wake(ready, slotHit | matches.reduce(_ | _), slotHit ? (slot.data, value))
 
         val wake1 = answers(io.rs1_index, io.rs1_commit_hit)
         val wake2 = answers(io.rs2_index, io.rs2_commit_hit)
@@ -137,26 +139,16 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
         val csrWake = csrAnswers()
         val readsCsr = readsRegister(Operand.Csr)
 
-        // With a single writer per destination the physical CQ slots are the scoreboard; no age sort is needed.
-        def destinationBusy: Referable[Bool] =
+        def csrDestinationBusy: Referable[Bool] =
             if parameter.lsqDepth == 0 then false.B
             else
-                // The sole writer may still supply RAW data on its way to WB. Only its WAW reservation expires.
-                val leaving = io.leaving_rd === io.decoded.rd_index
-                val indices = 0 until parameter.offerCount
-                val gprBusy = indices
-                    .map { i =>
-                        val gpr = io.forward.arf_offers.ref(i)
-                        gpr.valid & (gpr.index === io.decoded.rd_index)
-                    }
-                    .reduce(_ | _)
-                val csrBusy = indices
+                val csrBusy = (0 until parameter.offerCount)
                     .map { i =>
                         val csr = io.forward.csr_offers.ref(i)
                         csr.valid & (csr.index === csrCode)
                     }
                     .reduce(_ | _)
-                (gprBusy & !leaving) | (readsCsr & csrBusy)
+                readsCsr & csrBusy
 
         def placeOperands(): (Referable[UInt], Referable[UInt], Referable[UInt], Referable[UInt]) =
             val dec = io.decoded
@@ -186,7 +178,8 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
             def placeSlot(pick: Srcs => Operand, src: Referable[UInt]): Referable[UInt] =
                 val fromRs1 = readsSlot(pick, Operand.Rs1) & wake1.from_net
                 val fromRs2 = readsSlot(pick, Operand.Rs2) & wake2.from_net
-                val fromCsr = if parameter.lsqDepth == 0 then readsSlot(pick, Operand.Csr) & csrWake.from_net else false.B
+                val fromCsr =
+                    if parameter.lsqDepth == 0 then readsSlot(pick, Operand.Csr) & csrWake.from_net else false.B
                 fromRs1 ? (wake1.value, fromRs2 ? (wake2.value, fromCsr ? (csrWake.value, src)))
 
             (placeSlot(_.a, srcA), placeSlot(_.b, srcB), placeSlot(_.c, srcC), placeSlot(_.d, srcD))
@@ -206,4 +199,4 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
         io.src_d := srcD
         io.csr_read.addr := io.decoded.csr_addr
         io.csr_type := readsCsr ? (csrCode, CsrType.None.lit.U(CsrType.width))
-        io.ready := operandsReady() & !destinationBusy
+        io.ready := operandsReady() & !csrDestinationBusy

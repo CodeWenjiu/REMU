@@ -114,7 +114,6 @@ object Middle extends Generator[MiddleParameter, MiddleLayers, MiddleIO, MiddleP
         io.moved :<>= isu.io.moved
 
         isu.io.forward :<= io.forward
-        isu.io.leaving_rd := io.retire.fire ? (io.retire.bits.rd_index, 0.U(Gpr.indexWidth))
 
         // The architectural state both stages face: both read sides are the issue stage's — the register file's two
         // ports and the CSR's one — and both write sides are the retire register's. The reader is the destination side
