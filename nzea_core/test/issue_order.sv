@@ -126,6 +126,8 @@ module tb #(
         if ((calls_test || hints_test) && d_valid) $fatal(1, "unexpected data request");
         if (calls_test && dut.back.int_0.path_issue_first && dut.back.int_0.path_issue_valid) begin
             if (return_cycle >= 0) begin
+                if (cycle - return_cycle - 1 > 4)
+                    $fatal(1, "return recovery took %0d idle cycles on an unstalled bus", cycle - return_cycle - 1);
                 return_gaps <= return_gaps + cycle - return_cycle - 1;
                 return_cycle <= -1;
             end

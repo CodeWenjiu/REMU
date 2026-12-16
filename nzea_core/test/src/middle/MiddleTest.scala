@@ -181,7 +181,8 @@ object MiddleTest extends TestSuite:
             assert(read.contains("forward_commit_armed"))
             assert(read.contains("rs1_commit_hit") && read.contains("rs2_commit_hit"))
             assert(read.contains("csr_read_commit_hit") && read.contains("csr_read_code"))
-            assert(sv.contains("~forward_arf_offers_0_armed"))
+            val slotPriority = raw"slotHit(?:_\d+)?\s*\?\s*forward_arf_offers_0_armed".r
+            assert(slotPriority.findAllIn(sv).size == 2)
 
         // The stage registers are the middle's own — the units between them are combinational — and the IS/EX register
         // is not: it is the execute stage's input, registered by the back.

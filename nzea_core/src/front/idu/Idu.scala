@@ -54,11 +54,6 @@ class IduIO(parameter: IduParameter) extends HWBundle(parameter):
 
 class IduProbe(parameter: IduParameter) extends DVBundle[IduParameter, IduLayers](parameter)
 
-/** Decode: one minimized PLA over the instruction word (`DecodeTables`) and the immediate shapes.
-  *
-  * Combinational stage: decode produces `IduOut` in the same cycle the instruction arrives, and the pipeline registers
-  * around it are owned by the front-end.
-  */
 @generator
 object Idu extends Generator[IduParameter, IduLayers, IduIO, IduProbe]:
     override def moduleName(parameter: IduParameter): String = "Idu"

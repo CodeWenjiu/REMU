@@ -2,9 +2,11 @@
 
 **截至 2026 年 12 月 17 日，A0–A7 都有实现或测量结果，仍有设计和验收项未完成。** 原七轴机械臂的通信实验已经暴露出设备通信瓶颈。50 MHz 下，机械臂接收 8 个路点、读取扫描数据并提交目标就用了 813,364 周期，超过 16 ms 预算 13,364 周期，尚未计入逆运动学。另一项独立实验中，RV32IMF 的 FOC 计算段只需 1,631–1,633 周期。两项实验的负载和计时边界不同。
 
-**nzea-RT** 是工作名称，现有模块名保持不变。本文保留原设计目标和验收条件，并在各项旁标明当前状态。A0 对照版本为 `ba5b4b69`，本轮整数核改动基于 `b092c157`。详细配置、命令、ELF 哈希和测量记录见[核心基线](../goal/core-baseline.md)。
+**nzea-RT** 是工作名称，现有模块名保持不变。本文保留原设计目标和验收条件，并在各项旁标明当前状态。A0 对照版本为 `ba5b4b69`。详细配置、命令、ELF 哈希和测量记录见[核心基线](../goal/core-baseline.md)。
 
-**Core 提频与发射结果**　默认 RV32I、RV32IM 在 icsprout55 H7CL 典型工艺角下都通过了 1 GHz 综合后静态时序检查，建立时间裕量分别为 26 和 19 ps。与 `b092c157` 相比，`issue_order` 到 MMIO 结束标记退休分别从 52、93 拍降至 49、90 拍，IPC 提高 6.12%、3.33%，单元面积变化为 −1.99%、+0.75%。A0 用时分别为 50、99 拍。RV32IMF 的 520 MHz 和控制负载数据沿用上一轮记录，本轮未复测。见[测量口径与波形对比](../goal/core-baseline.md#gpr-forwarding-and-issue-throughput)。这些结果仅适用于布局布线前的 Core，平台时钟和设备预算保持原值。
+**[Small BTB replacement](../goal/core-baseline.md#small-btb-replacement)**　Shortening fetch and changing the four-entry BTB reduced RV32IM control cycles from 73,484 to 68,104 and then 65,772. Both integer Cores passed 1 GHz before layout under default constraints. RV32IM missed setup by 8 ps with an assumed 350 ps instruction response delay.
+
+**Core 提频与发射结果 (`4cccc5ba`)**　默认 RV32I、RV32IM 在 icsprout55 H7CL 典型工艺角下都通过了 1 GHz 综合后静态时序检查，建立时间裕量分别为 26 和 19 ps。与 `b092c157` 相比，`issue_order` 到 MMIO 结束标记退休分别从 52、93 拍降至 49、90 拍，IPC 提高 6.12%、3.33%，单元面积变化为 −1.99%、+0.75%。A0 用时分别为 50、99 拍。RV32IMF 的 520 MHz 和控制负载数据沿用上一轮记录，本轮未复测。见[测量口径与波形对比](../goal/core-baseline.md#gpr-forwarding-and-issue-throughput)。这些结果仅适用于布局布线前的 Core，平台时钟和设备预算保持原值。
 
 ## 阶段总览
 
@@ -96,7 +98,7 @@ IK 共运行 246,172,220 周期，退休 119,281,598 条指令，冲刷流水线
 | --- | --- |
 | 到达不可撤销点才允许发出存储或有副作用的读。在退休边界串行处理 MMIO、CSR 更改和屏障。接受不可逆请求前确定中断边界，陷阱返回后不得重放。保留旧指令并抑制年轻指令的所有体系结构副作用。 | **定向测试通过**。存储与 MMIO 等待较老 CQ 项离开，待处理的 MRET 阻止新请求。同一 CSR 有在途写入者时后续访问等待，修改在退休时生效。已接受的设备事务会推迟中断，见 [A7](#a7)。 |
 | 写请求被接收后可退休，全局可见性仍取决于后续完成。每笔 [LiteBusRW](../nzea_rtl/src/bus/LiteBus.scala) 请求必须有一次回显 `user` 和 `id` 的响应。[直写 DCache](../nzea_cache/src/DCache.scala) 传递真实下游写应答。FENCE 等此前所有数据读写应答到齐才释放执行槽，不等待设备动作结束。 | **已实现并验证**。已测裸总线和插入 DCache 的情况，冲刷不会提前清空写计数。裸 Core 的外部接入方也须满足写应答约定。 |
-| 分支单元解析并只重定向一次。按年龄取消年轻指令及取指元数据，保留旧结果。更老的退休陷阱、中断和 MRET 优先。冲刷时恢复预测状态，退休时避免重复跳转。 | **重定向已验证，预测状态恢复有限**。[BRU](../nzea_core/src/back/int/Bru.scala) 在首个执行周期解析，清除取指缓冲、IF/ID 和 ID/IS，保留当前分支及较老 CQ 项。退休重定向还会清除 IS/EX、CQ、长运算和 RAS。双模表在解析后训练，被后续中断取消的训练不会回滚。 |
+| 分支单元解析并只重定向一次。按年龄取消年轻指令及取指元数据，保留旧结果。更老的退休陷阱、中断和 MRET 优先。冲刷时恢复预测状态，退休时避免重复跳转。 | **重定向已验证，预测状态恢复有限**。[BRU](../nzea_core/src/back/int/Bru.scala) 在首个执行周期解析，清除取指缓冲 和 ID/IS，保留当前分支及较老 CQ 项。退休重定向还会清除 IS/EX、CQ、长运算和 RAS。双模表在解析后训练，被后续中断取消的训练不会回滚。 |
 | 保留顺序取指和双模预测。区分条件分支、JAL、JALR、调用和返回，遵守 `x1`、`x5` 的 RAS 提示。可选栈在解析时更新，退休重定向时清空，取指不做推测性更新。试验 128 项 PHT、16 项 BTB、8 项 RAS 和两项取指队列。 | **已实现并做对照**。[RAS](../nzea_core/src/front/ifu/bp/Ras.scala) 支持协程先弹后压、空栈回退和满栈替换最老项。已比较表容量和 RAS，取指缓冲固定为两项，未单独测其容量收益。 |
 
 ### 单精度浮点

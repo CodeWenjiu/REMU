@@ -90,13 +90,31 @@ object Btb extends Generator[BtbParameter, BtbLayers, BtbIO, BtbProbe]:
         val write = indexOf(io.update_pc)
         val updateTag: Node[UInt] = tagOf(io.update_pc)
         val updateTarget: Node[UInt] = Node(io.update_target.asBits).bits(width - 1, 2).asUInt
-        table.io.wEn := io.update_valid
+        def admit(): Node[Bool] =
+            // A short tag alias can only admit a replacement. Fetch still checks the full tag in RAM.
+            val offset = Node(io.update_pc.asBits).bits(11, 2).asUInt
+            val signature = Node(offset.asBits).bits(9, indexBits).asUInt
+            val previous = Reg(UInt(10))
+            val resident = Reg(Vec(entries, UInt(10 - indexBits)))
+            val budget = Reg(Vec(entries, UInt(4)))
+            val remaining = budget.ref(write)
+            val refresh = resident.ref(write) === signature
+            val occupied = valids.ref(write)
+            val repeated = previous === offset
+            val accept = !occupied | refresh | repeated | (remaining === 0.U(4))
+            val reload = occupied ? (15.U(4), 0.U(4))
+            when(io.update_valid) {
+                previous := offset
+                when(accept) { resident.ref(write) := signature }
+                budget.ref(write) := accept ? (reload, subWrap(remaining, 1.U(4), 4))
+            }
+            Node(io.update_valid & accept)
+
+        table.io.wEn := (if entries <= 4 then admit() else io.update_valid)
         table.io.wAddr := write
         val payload = updateTag.asBits ## updateTarget.asBits
         table.io.wData := io.update_pop.map(pop => (pop.asBits ## payload).asUInt).getOrElse(payload.asUInt)
-        when(io.update_valid) {
-            for index <- 0 until entries do when(write === index.U(indexBits)) { valids(index) := true.B }
-        }
+        when(io.update_valid & io.resetN.asBool) { valids.ref(write) := true.B }
 
         // The valid bit is sampled *with* its lookup — carried beside the storage's answer, not read a cycle newer than
         // it. The storage's read is a cycle behind its address, and a read-first pair hands that read the *old* value of

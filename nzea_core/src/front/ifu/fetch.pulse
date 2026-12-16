@@ -16,5 +16,4 @@ i_resp = ibus_resp_valid
 -- (`i_stall` counting the same cycles as `i_resp` was the refusing slot's signature, before the elastic one).
 i_stall = ibus_req_valid && !ibus_req_ready
 
--- A fetched word the register between fetch and decode took, which is what carries the stream forward.
 out_fire = out_valid && out_ready

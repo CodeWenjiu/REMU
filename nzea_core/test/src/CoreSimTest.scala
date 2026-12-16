@@ -85,6 +85,22 @@ object CoreSimTest extends TestSuite:
         val config = s"${p.isa} depth=${p.lsqDepth} bypass=${p.bypass} bpu=${p.bpu.map(_.name).getOrElse("off")}"
         println(s"$config: ${run.out.text().trim}")
         assert(run.out.text().contains("ISSUE_ORDER PASS"))
+        val smallBtb = p.lsqDepth == 4 && p.bpu.exists(_.strategy == BpuStrategy.Bimodal(64, 4))
+        if smallBtb then
+            os.proc(
+                "iverilog",
+                "-g2012",
+                "-s",
+                "btb_order",
+                "-o",
+                "btb.vvp",
+                "-f",
+                "filelist.f",
+                s"-Pbtb_order.XLEN=$width",
+                testDir / "btb_order.sv"
+            ).call(cwd = dir)
+            val btb = os.proc("vvp", "btb.vvp").call(cwd = dir, timeout = 10000)
+            assert(btb.out.text().contains("BTB_ORDER PASS"))
         if rasDepth > 0 then
             os.proc(
                 "iverilog",
@@ -103,7 +119,7 @@ object CoreSimTest extends TestSuite:
             assert(stack.out.text().contains("RAS_ORDER PASS"))
             val hints = os.proc("vvp", "tb.vvp", "+hints").call(cwd = dir, timeout = 10000)
             assert(hints.out.text().contains("RAS_HINTS PASS"))
-        if p.bpu.exists(_.strategy == BpuStrategy.Bimodal(64, 16)) then
+        if smallBtb || p.bpu.exists(_.strategy == BpuStrategy.Bimodal(64, 16)) then
             val calls = os.proc("vvp", "tb.vvp", "+calls").call(cwd = dir, timeout = 10000).out.text()
             println(s"$config: ${calls.trim}")
             assert(calls.contains("RAS_CALLS PASS"))

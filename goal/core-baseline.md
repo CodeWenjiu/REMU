@@ -2,6 +2,43 @@
 
 The design direction and acceptance gates are in [the control-core roadmap](../doc/roadmap.md). This file tracks the working implementation. The September measurements below describe an earlier design, not the current RTL.
 
+## Small BTB replacement
+
+On 2026-12-17 the default RV32IM control run took 65,772 cycles, down 3.42% from the [shortened front end](#fetch-and-decode-latency) and 10.49% from `4cccc5ba`. The three runs used CQ4, Execute bypass, bimodal 64:4 and no RAS. The two front-end changes share the same working tree.
+
+For tables of up to four entries, [Btb](../nzea_core/src/front/ifu/bp/Btb.scala) leaves the first fill of an empty slot eligible for immediate eviction. An accepted update to an occupied slot protects it against the next 15 conflicting taken updates. A matching word offset within a 4 KiB page or two consecutive taken updates with the same offset can write immediately. A partial match across pages can replace an entry early. Prediction still compares the full stored tag. Larger tables retain the original replacement policy.
+
+| RV32IM metric | After shortening fetch | With BTB change |
+| --- | ---: | ---: |
+| Redirects / idle cycles | 5,379 / 21,516 | 4,796 / 19,184 |
+| Conditional / plain JALR / plain JAL misses | 3,034 / 629 / 193 | 2,657 / 433 / 183 |
+| Call / return misses | 762 / 761 | 762 / 761 |
+| IPC over 42,925 commits | 0.6303 | 0.6526 |
+| Longest measured FOC / contact step | 9,828 / 7,957 | 9,453 / 7,605 |
+| Nested call test cycles / return misses | 247 / 13 | 227 / 10 |
+
+The 583 fewer redirects account for all 2,332 saved cycles. In `just test-control` both IM and IMF matched the 56 host output words and their respective baseline retirement traces byte for byte. IMF took 12,697 cycles, down from 12,711. The separate nested call test uses `+calls` in [issue_order.sv](../nzea_core/test/issue_order.sv). Protecting the very first fill in an earlier trial increased that test to 251 cycles. [btb_order.sv](../nzea_core/test/btb_order.sv) checks cold fills, repeated targets, collision limits, read-first behavior, reset and cross-page aliases.
+
+| Default Core at 1 GHz | Main path MHz | Setup / hold (ps) | Gating setup / hold (ps) | Cell area vs shortened front end | Setup at 350 / 500 ps input delay (ps) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RV32I | 1033.059 | +32 / +67 | +40 / +95 | 44,814.56 (+1.90%) | +32 / −106 |
+| RV32IM | 1021.178 | +21 / +67 | +65 / +73 | 65,299.64 (−0.58%) | −8 / −158 |
+
+Both integer netlists passed the [default pre-layout checks](#reproduction-and-checks) with zero TNS and zero Yosys check problems. Each gained 58 flops. Area includes changes to combinational mapping across the Core. The last column repeats the separate instruction response delay sweep below. RV32IM setup at 350 ps fell from +25 to −8 ps on the path into ID/IS. At 330 ps it passed with +12 ps. Actual Tile input timing and RV32IMF STA remain open.
+
+## Fetch and decode latency
+
+On 2026-12-17 the default CQ4 Core removed the IF/ID register after the instruction response buffer. The comparison starts at `4cccc5ba` with Execute bypass, bimodal 64:4 and no RAS. With an unstalled fetch bus the gap from a mispredicted return to the next instruction entering execution fell from five idle cycles to four. The `+calls` case in [issue_order.sv](../nzea_core/test/issue_order.sv) checks the upper bound on each miss.
+
+| ISA | Issue cycles through MMIO | Control cycles | Main path MHz | Setup / hold (ps) | Gating setup / hold (ps) | Cell area |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RV32I | 49 → 47 | — | 1047.476 | +45 / +67 | +71 / +95 | 43,978.20 (−0.56%) |
+| RV32IM | 90 → 88 | 73,484 → 68,104 | 1025.849 | +25 / +67 | +65 / +73 | 65,679.04 (−1.23%) |
+
+In `just test-control` the RV32IM binary retired the same 42,925 instructions in 7.32% fewer cycles. IPC rose from 0.5841 to 0.6303. The same 5,379 redirects cost 21,516 cycles, down from 26,895. The first instruction reached execution one cycle earlier. Across three [measured steps](#a0-a4-and-a5-matched-control-kernels) after warmup, the longest FOC step fell from 10,625 to 9,828 cycles and the longest contact step from 8,513 to 7,957. RV32IMF fell from 12,753 to 12,711 cycles. Both profiles matched all 56 host output words and their respective baseline commit traces byte for byte.
+
+Both integer Cores passed the [1 GHz pre-layout checks](#reproduction-and-checks) with zero TNS and zero Yosys check problems. The default SDC leaves input arrival times unspecified. With an empty response buffer, instruction inputs can now reach ID/IS through decode in one cycle. Separate STA runs on the same netlists applied `set_input_delay -clock core_clock -max` to every `ibus_resp_*` input. At 350 ps, worst setup slack was +16 ps for RV32I and +25 ps for RV32IM. At 500 ps it was −134 ps and −112 ps. These are sensitivity checks. Tile integration must establish the actual arrival times. RV32IMF timing was outside this run.
+
 ## GPR forwarding and issue throughput
 
 On 2026-12-17 the default CQ4 Core passed 1 GHz with multiple outstanding writes to the same GPR. The previous RTL is `b092c157` and A0 is `ba5b4b69`. Each `issue_order` measurement ends at the MMIO finisher's retirement, inclusive. The [timing flow](#reproduction-and-checks) and constraints are unchanged.
@@ -105,14 +142,14 @@ The local `build/ghz/` directory contains A0 dumps (`a0-riscv32i`, `a0-riscv32im
 ## Current pipeline
 
 - [Core](../nzea_core/src/Core.scala) exposes instruction and data buses, interrupts, commit and trap traces. [NzeaCore](../nzea_top/src/NzeaCore.scala) owns the simulation bridges. The integer matrix is RV32I, RV32IM, RV64I and RV64IM, with sequential fetch or bimodal prediction and None, Commit or Execute bypass. RV32IMF adds a serialized FP32 path and a retirement trace. These tests do not establish ISA conformance.
-- Front owns IF/ID. The IFU sends PC, prediction, fall-through, PHT count and epoch with each request. It increments the current PC in parallel with branch resolution. A redirect changes epoch and drops younger fetch metadata. IDU validates instruction patterns and operation windows against [CorePlan](../nzea_core/src/back/uop/CorePlan.scala) before lowering.
+- Front decodes the IFU response combinationally into Middle’s ID/IS register. The instruction bus response buffer absorbs backpressure. The IFU sends PC, prediction, fall-through, PHT count and epoch with each request. It increments the current PC in parallel with branch resolution. A redirect changes epoch and drops younger fetch metadata. IDU validates instruction patterns and operation windows against [CorePlan](../nzea_core/src/back/uop/CorePlan.scala) before lowering.
 - Middle owns ID/IS, EX/WB and the architectural GPR and CSR files. ISU reads four operands before issue. The execute slot takes priority over the completion queue (CQ). For each nonzero GPR only its youngest queued writer can forward or block a read. A new write hides older offers while preserving every retirement record. A late result can complete a hidden entry without making it visible again. A read waits when the selected producer cannot forward under the configured bypass policy. CSR accesses still wait for older writes to the same CSR.
 - Back owns IS/EX and accepts one instruction at a time in program order. With `lsqDepth=0` it holds the slot until completion. A power of two of at least two builds the CQ for **all** instructions. A full CQ can replace a retiring head in the same cycle. Only the oldest completed entry can retire.
 - In queued M configurations, MUL and DIV reserve a CQ slot at launch. MUL can start every cycle and returns three edges after acceptance. DIV retains its operands. A coincident MUL wins the shared result port; DIV holds its result and refuses a new start until served. A retirement flush kills both units and pending results. I-only designs omit both units; blocking designs omit the tagged result port.
 
 ## Recovery and memory ordering
 
-[BRU](../nzea_core/src/back/int/Bru.scala) resolves once at the first execute cycle. JALR clears bit zero after addition. A misprediction cancels the fetch buffer, IF/ID and ID/IS only. The branch and all older CQ entries remain live, even when the queue is full. WB never redirects the same branch again. Timer interrupts and MRET redirect at retirement, outrank a simultaneous branch and also cancel IS/EX, CQ and long arithmetic. The architectural next PC is retained for interrupt EPC and tracing. Bimodal training is registered at resolution, not retirement; a later interrupt can still squash a trained instruction.
+[BRU](../nzea_core/src/back/int/Bru.scala) resolves once at the first execute cycle. JALR clears bit zero after addition. A misprediction clears the fetch buffer and ID/IS. The IFU suppresses a response on the redirect cycle and rejects stale epochs thereafter. The branch and all older CQ entries remain live, even when the queue is full. WB never redirects the same branch again. Timer interrupts and MRET redirect at retirement, outrank a simultaneous branch and also cancel IS/EX, CQ and long arithmetic. The architectural next PC is retained for interrupt EPC and tracing. Bimodal training is registered at resolution, not retirement; a later interrupt can still squash a trained instruction.
 
 [MemPath](../nzea_core/src/back/mem/MemPath.scala) separates six-bit bus identity from CQ identity. Load tags 0–31 remain owned until the actual response, including after a squash. The next occupied tag stalls allocation rather than aliasing it. Store tag 32 cannot complete a load. Stores and MMIO wait for older CQ entries to leave; a pending MRET blocks all new requests. A store may retire at request acceptance. Every LiteBusRW transaction must receive exactly one response echoing its `user` and `id`, including stores on a bare Core. [DCache](../nzea_cache/src/DCache.scala) forwards actual downstream write acknowledgements and preserves a stalled load response. At 32 outstanding stores the Core stops issuing writes. Neither store credits nor load ownership are released on a flush. FENCE blocks younger issue until all earlier data responses arrive; it does not wait for physical device activity.
 

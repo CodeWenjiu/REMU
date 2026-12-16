@@ -103,12 +103,8 @@ object Middle extends Generator[MiddleParameter, MiddleLayers, MiddleIO, MiddleP
         rf.io.clock := io.clock
         rf.io.resetN := io.resetN
 
-        // The middle's stage registers, declared here as the front-end declares its own. ID/IS is the elastic one and
-        // takes a handover in a flush cycle (`Consume`, like the front's own IF/ID): the front presents nothing then —
-        // its own valid is flush-gated — so refusing the handover would only shape the ready, and a ready that reads
-        // the flush carries the commit's whole cone into the fetch. EX/WB is the one register that does not obey the
-        // flush — the entry it holds is what raises it, and it must commit in the very cycle it does. The IS/EX
-        // register is not the middle's: it is the execute stage's own input, registered by the back.
+        // Refusing a decoded response on redirect would put the flush path on fetch ready.
+        // EX/WB must still commit the instruction that raises the flush.
         pipelineConnect(io.decoded, isu.io.decoded, io.redirect, "idis", FlushHandover.Consume)
         pipelineConnect(io.retire, wbu.io.retire, wbu.io.flush, "exwb", FlushHandover.Ignore)
         io.moved :<>= isu.io.moved
