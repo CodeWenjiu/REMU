@@ -159,8 +159,6 @@ just run-app mnist target=riscv32im_zve32x_zvl128b difftest=spike
 just run-app hello_world target=riscv32im difftest=remu timer target=riscv32im difftest=remu --batch
 ```
 
-另有 `look`、`step-sizes` 等用于汇编 / 体量分析，执行 **`just --list`** 查看。
-
 ### 直接使用 Cargo（在已载入的环境中）
 
 ```bash

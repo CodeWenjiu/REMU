@@ -159,8 +159,6 @@ Example: two nodes with difftest enabled:
 just run-app hello_world target=riscv32im difftest=remu timer target=riscv32im difftest=remu --batch
 ```
 
-Other recipes (`look`, `step-sizes`, …) are for profiling / asm inspection—run **`just --list`**.
-
 ### Plain Cargo (inside the shell)
 
 ```bash

@@ -5,7 +5,6 @@
 let
   devPackages = [ rust pkgs.stdenv.cc ] ++ gui ++ (with pkgs; [
     cargo-machete
-    cargo-show-asm
     cargo-binutils
     cargo-edit
 

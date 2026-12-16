@@ -57,14 +57,6 @@ opt-level = 0
 panic         = "abort"
 incremental   = true
 
-# Bench-only profile for more informative flamegraphs:
-# - keep symbols (`debug = 1`, `strip = "none"`)
-# - disable LTO so call stacks don't get flattened as aggressively
-[profile.bench]
-inherits = "release"
-debug = 1
-strip = "none"
-
 [workspace.dependencies]
 thiserror = "2.0.21"
 miette = "7.6.0"
