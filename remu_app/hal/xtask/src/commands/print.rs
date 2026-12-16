@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use super::run_app_cache::RunAppCache;
 use crate::cli::{
     AppEnvArgs, AppSpec, BuildAppArgs, CheckAppArgs, PrintCmd, RunAppArgs, RunAppInvocation,
     RunRemuArgs, DEFAULT_TARGET,
@@ -356,34 +357,23 @@ fn print_run_remu_apps(inv: &RunAppInvocation, cli_args: &[String]) -> Result<()
         specs.push((spec, target));
     }
 
+    let mut cache = RunAppCache::new();
     let mut node_specs = Vec::with_capacity(specs.len());
     let mut runtime_env: Vec<(String, String)> = Vec::new();
 
     for (node, (spec, target)) in specs.iter().enumerate() {
         let app = spec.name.as_str();
         let (command, elf) = build_app_command(&ws, &hal, app, target, inv.platform, Some(spec))?;
-        println!("{command}");
-        print_objdump(&elf);
-
-        let elf_s = elf
-            .to_str()
-            .ok_or_else(|| "ELF path is not UTF-8".to_string())?;
-        let file_name = elf
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| format!("ELF path is not UTF-8: {}", elf.display()))?;
-        let node_elf = elf.with_file_name(format!("{file_name}.node{node}"));
-        let node_elf_s = node_elf
-            .to_str()
-            .ok_or_else(|| "ELF path is not UTF-8".to_string())?;
-        println!("cp -f {elf_s} {}", shell_escape(node_elf_s));
+        let elf = elf.to_str().ok_or("ELF path is not UTF-8")?;
+        let app_env = crate::app_caps::app_env(&ws, app)?;
+        let node_elf = cache.node_elf(node, elf, &command, target, &app_env)?;
 
         let resolved = resolve_for_workspace_root(&ws, target)?;
         let isa = match resolved.remu_isa {
             Some(isa) => isa,
-            None => infer_isa_from_elf_path(elf_s),
+            None => infer_isa_from_elf_path(elf),
         };
-        let mut node_spec = format!("elf={node_elf_s},isa={isa}");
+        let mut node_spec = format!("elf={node_elf},isa={isa}");
         if let Some(backend) = spec.backend.as_deref() {
             node_spec.push_str(&format!(",platform={backend}"));
         }
@@ -401,7 +391,7 @@ fn print_run_remu_apps(inv: &RunAppInvocation, cli_args: &[String]) -> Result<()
         }
         node_specs.push(node_spec);
 
-        for (name, value) in crate::app_caps::app_env(&ws, app)? {
+        for (name, value) in app_env {
             if !runtime_env.iter().any(|(n, _)| *n == name) {
                 runtime_env.push((name, value));
             }
@@ -427,13 +417,21 @@ fn print_run_remu_apps(inv: &RunAppInvocation, cli_args: &[String]) -> Result<()
         .collect::<Vec<_>>()
         .join(" ");
 
-    let manifest = ws.join("Cargo.toml");
-    let manifest_s = shell_escape(manifest.to_str().expect("utf-8"));
-    let rel = remu_tui_cargo_release_suffix(inv.dev);
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .or_else(|| std::env::var_os("CARGO_BUILD_TARGET_DIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| ws.join("target"));
+    let profile = if inv.dev { "debug" } else { "release" };
+    let tui = target_dir.join(profile).join("remu_tui");
+    let tui = tui.to_str().ok_or("non-UTF-8 host binary path")?;
     let env_prefix = env_export_prefix(&runtime_env);
-    println!(
-        "{env_prefix}cargo run -p remu_tui{rel} --manifest-path {manifest_s} -- {nodes}{extra_s}"
+    let manifest_s = shell_escape(ws.join("Cargo.toml").to_str().expect("utf-8"));
+    let target_s = shell_escape(target_dir.to_str().expect("utf-8"));
+    let rel = remu_tui_cargo_release_suffix(inv.dev);
+    let host = format!(
+        "{env_prefix}cargo build -p remu_tui{rel} --manifest-path {manifest_s} --target-dir {target_s}"
     );
+    print!("{}", cache.build_script(tui, &host));
     println!("{env_prefix}^{} {nodes}{extra_s}", shell_escape(tui));
     Ok(())
 }

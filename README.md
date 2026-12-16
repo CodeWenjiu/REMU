@@ -135,9 +135,11 @@ just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # cr
 
 | Flag | Effect |
 |------|--------|
-| `--dev` | Run the host `remu_tui` in debug mode (`cargo run` without `--release`); the embedded `remu_app_*` stays `--release` |
+| `--dev` | Run the host `remu_tui` in debug mode; the embedded `remu_app_*` stays `--release` |
 | `--batch` | Non-interactive: adds `--batch --startup continue all` |
 | `-- REMU_ARGS…` | Forward extra flags to `remu_tui` (e.g. `--startup`, another `--node`) |
+
+On `remu`, repeating a run automatically reuses the host binary and per-node ELFs when build inputs match. Missing or stale artifacts go back through Cargo.
 
 Each `APP` is one self-contained CPU; following `KEY=VALUE` tokens configure it: `target`, `backend`, `difftest`, `app-args`, `sim-opt`. There are no shared runtime defaults.
 

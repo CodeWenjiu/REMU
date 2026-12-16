@@ -38,7 +38,4 @@ clean-app:
 # APP [key=value]...; keys: target backend difftest app-args sim-opt; flags: --platform --dev --batch
 [script]
 run-app *args:
-    def --wrapped main [...args] {
-        let script = (^cargo run -p xtask -- print run-app ...$args)
-        exec nu --no-config-file --commands $script
-    }
+    source "{{justfile_directory()}}/remu_app/hal/xtask/src/commands/run_app_cache/bootstrap.nu"

@@ -135,11 +135,13 @@ just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # �
 
 | 参数 | 作用 |
 |------|------|
-| `--dev` | 宿主 `remu_tui` 用 **debug** 版（`cargo run` 不加 `--release`）；嵌入式 `remu_app_*` 仍为 `--release` |
+| `--dev` | 宿主 `remu_tui` 用 **debug** 版；嵌入式 `remu_app_*` 仍为 `--release` |
 | `--batch` | 非交互：加上 `--batch --startup continue all` |
 | `-- REMU_ARGS…` | 额外参数透传给 `remu_tui`（如 `--startup`、另一个 `--node`） |
 
 每个 `APP` 就是一个自包含的 CPU；后面的 `KEY=VALUE` 参数都属于它：`target`、`backend`、`difftest`、`app-args`、`sim-opt`，没有共享的运行期默认值。
+
+在 `remu` 平台重复运行时，构建输入未变就自动复用宿主程序和各节点 ELF；产物缺失或输入变化时自动交给 Cargo 检查。只切换 `--batch`、`difftest` 或 `sim-opt` 不需要重新构建。
 
 示例：在 **remu** 上以 `ref` 规模非交互跑 **microbench**：
 
