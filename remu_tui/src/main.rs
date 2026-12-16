@@ -4,12 +4,10 @@ use anyhow::Result;
 use clap::Parser;
 use remu_debugger::{start_all, stop_all};
 
-use crate::flow::option::DebuggerOption;
+use crate::flow::option::CliOption;
 use crate::interrupt::Interrupt;
 
-use crate::boot::boot;
-
-remu_macro::mod_prv!(batch, boot, flow, interrupt, output, tracer, tui);
+remu_macro::mod_prv!(batch, flow, interrupt, output, tracer, tui);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct NodeId(usize);
@@ -27,7 +25,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let _log_guard: Box<dyn std::any::Any> = if cli.debugger.batch {
+    let _log_guard: Box<dyn std::any::Any> = if cli.batch {
         Box::new(remu_logger::set_logger("target/logs", "remu.log")?)
     } else {
         Box::new(remu_logger::set_file_logger("target/logs", "remu.log")?)
@@ -42,17 +40,14 @@ fn main() -> Result<()> {
     })
     .expect("setting Ctrl+C handler");
 
-    boot(option, interrupt)
-}
-
-#[derive(clap::Parser)]
-#[command(name = "remu_tui", author, version, about)]
-struct CliOption {
-    #[arg(long)]
-    pub skill: bool,
-
-    #[command(flatten)]
-    pub debugger: DebuggerOption,
+    let Some(cpus) = option.prepare().map_err(anyhow::Error::msg)? else {
+        return Ok(());
+    };
+    if cli.batch {
+        batch::run(cpus, &option.startup, &interrupt, &option.run)
+    } else {
+        tui::run(cpus, &option.startup, &interrupt)
+    }
 }
 
 fn print_skill() {

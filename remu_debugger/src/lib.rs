@@ -8,12 +8,12 @@ use remu_types::TracerDyn;
 
 remu_macro::mod_pub!(prelude);
 remu_macro::mod_pub!(crate, flow);
-remu_macro::mod_prv!(error, compound_command, run);
+remu_macro::mod_prv!(boot, error, compound_command, run);
 
 pub use compound_command::{CommandExpr, Op, ParseError, parse_expression, startup_to_expr};
 pub use error::DebuggerError;
 pub use flow::command::{BreakpointCmd, Command};
-pub use flow::option::RunOptions;
+pub use flow::option::{DebuggerOption, RunOptions};
 pub use remu_harness::{
     BackendArgKv, Console, CpuOption, ErrorStyle, HaltReason, PlatformConfig, RemuIsaKind,
     RunOutcome, RunSnapshot, RunState, SimulatorCore, SimulatorDut, SimulatorNzea, SimulatorRef,

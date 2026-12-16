@@ -18,10 +18,9 @@ use crossterm::terminal::{
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use remu_debugger::CpuOption;
+use remu_debugger::{CpuOption, Debugger};
 
 use crate::NodeId;
-use crate::boot;
 use crate::interrupt::Interrupt;
 
 use crate::tracer::CLITracer;
@@ -81,11 +80,11 @@ fn build_app(cpus: Vec<CpuOption>, startup: &[String], interrupt: &Interrupt) ->
         });
         let console = Arc::new(app::TuiConsole::new(id, msg_tx.clone()));
         panes.push(pane::PaneState::new(id, cpu.platform));
-        debuggers.push(boot::spawn(
+        debuggers.push(Debugger::spawn(
             cpu,
             move || Rc::new(RefCell::new(CLITracer::with_sink(isa, sink))),
             console,
-            interrupt,
+            interrupt.arm(),
         )?);
     }
     Ok(TuiApp::new(debuggers, msg_rx, panes, startup))

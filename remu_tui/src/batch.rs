@@ -5,7 +5,6 @@ use std::sync::Arc;
 use anyhow::Result;
 use remu_debugger::{CpuOption, Debugger, HaltReason, RunOptions, RunOutcome, wait_all};
 
-use crate::boot;
 use crate::flow::command::{Command, ContinueTarget, ParsedItem, parse_startup};
 use crate::interrupt::Interrupt;
 use crate::output::{HubConsole, OutputHub};
@@ -22,11 +21,11 @@ fn spawn_all(
         .map(|(index, cpu)| {
             let isa = cpu.isa;
             let console = Arc::new(HubConsole::new(Arc::clone(output), NodeId(index)));
-            Ok(boot::spawn(
+            Ok(Debugger::spawn(
                 cpu,
                 move || Rc::new(RefCell::new(CLITracer::new(isa))),
                 console,
-                interrupt,
+                interrupt.arm(),
             )?)
         })
         .collect()
@@ -122,13 +121,12 @@ fn execute(
 #[cfg(test)]
 mod tests {
     use clap::Parser;
-    use remu_debugger::{DebuggerError, RunState};
+    use remu_debugger::{DebuggerError, DebuggerOption, RunState};
     use remu_state::StateCmd;
     use remu_state::bus::{BusCmd, WriteCommand};
     use remu_types::ExitCode;
 
     use super::*;
-    use crate::flow::option::DebuggerOption;
 
     fn two_cpus() -> (Vec<Debugger>, Arc<OutputHub>) {
         let option = DebuggerOption::try_parse_from([

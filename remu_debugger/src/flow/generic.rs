@@ -6,7 +6,7 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use remu_debugger::{
+use remu_harness::{
     CpuOption, PlatformConfig, SimulatorCore, SimulatorDut, SimulatorNzea, SimulatorRef,
     SimulatorRemu, SimulatorSpike,
 };
@@ -15,7 +15,7 @@ use remu_types::TracerDyn;
 
 // ── 通用 Config ──
 
-pub(super) struct Config<Dut, Ref>
+pub(crate) struct Config<Dut, Ref>
 where
     Dut: SimulatorDut,
     Ref: SimulatorRef<Dut::Policy>,
@@ -48,19 +48,19 @@ where
 // ── 具体组合：一行 type alias ──
 
 /// Remu DUT, fast observer, no difftest ref.
-pub(super) type RemuFast<ISA> = Config<SimulatorRemu<StateFastProfile<ISA>, true>, ()>;
+pub(crate) type RemuFast<ISA> = Config<SimulatorRemu<StateFastProfile<ISA>, true>, ()>;
 
 /// Remu DUT, MMIO observer, difftest via another remu instance.
-pub(super) type RemuMmioRemu<ISA> =
+pub(crate) type RemuMmioRemu<ISA> =
     Config<SimulatorRemu<StateMmioProfile<ISA>, true>, SimulatorRemu<StateMmioProfile<ISA>, false>>;
 
 /// Remu DUT, MMIO observer, difftest via Spike.
-pub(super) type RemuMmioSpike<ISA> =
+pub(crate) type RemuMmioSpike<ISA> =
     Config<SimulatorRemu<StateMmioProfile<ISA>, true>, SimulatorSpike<StateMmioProfile<ISA>>>;
 
 /// Nzea DUT, fast observer, no difftest ref.
-pub(super) type NzeaFast<ISA> = Config<SimulatorNzea<StateFastProfile<ISA>, true>, ()>;
+pub(crate) type NzeaFast<ISA> = Config<SimulatorNzea<StateFastProfile<ISA>, true>, ()>;
 
 /// Nzea DUT, MMIO observer, difftest via remu.
-pub(super) type NzeaMmioRemu<ISA> =
+pub(crate) type NzeaMmioRemu<ISA> =
     Config<SimulatorNzea<StateMmioProfile<ISA>, true>, SimulatorRemu<StateMmioProfile<ISA>, false>>;

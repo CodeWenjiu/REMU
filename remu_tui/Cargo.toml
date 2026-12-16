@@ -11,8 +11,6 @@ remu_types = { path = "../remu_types" }
 remu_fmt = { path = "../remu_fmt" }
 
 remu_debugger = { path = "../remu_debugger" }
-remu_state = { path = "../remu_state" }
-remu_simulator_nzea = { path = "../remu_simulator/simulators/nzea" }
 
 anyhow.workspace = true
 petgraph.workspace = true
@@ -27,6 +25,9 @@ colored = "3.1.1"
 
 clap = { workspace = true, features = [ "derive", "color" ] }
 winnow.workspace = true
+
+[dev-dependencies]
+remu_state = { path = "../remu_state" }
 
 [lints]
 workspace = true
