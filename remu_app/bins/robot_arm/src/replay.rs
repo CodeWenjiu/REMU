@@ -12,8 +12,8 @@ use super::{Controller, IK_ITERS, Motion, PATH_SPEED, TICK_MS, gripper, interact
 
 const DEMO: &str = include_str!("../waypoints.csv");
 const HEADER: &str = "id,x_m,y_m,z_m";
-const SETTLE: u32 = 125;
-const MOTION: u32 = 350;
+pub(super) const SETTLE: u32 = 125;
+pub(super) const MOTION: u32 = 350;
 
 pub(super) fn run(arg: &str) -> io::Result<()> {
     if let Some(path) = arg.strip_prefix("record:") {
@@ -26,9 +26,11 @@ pub(super) fn run(arg: &str) -> io::Result<()> {
         replay(path, &fs::read_to_string(path)?, None)
     } else if let Some(path) = arg.strip_prefix("track:") {
         replay("waypoints.csv", DEMO, Some(path))
+    } else if let Some(args) = arg.strip_prefix("play:") {
+        super::playback::run(args)
     } else {
         Err(io::Error::other(
-            "expected record:<file>, replay[:<file>], or track:<output.csv>",
+            "expected record:<file>, replay[:<file>], track:<output.csv> or play:<0|1>:<input.csv>:<output.csv>",
         ))
     }
 }
@@ -86,8 +88,7 @@ fn parse(input: &str) -> io::Result<Motion> {
     Ok(motion)
 }
 
-fn replay(name: &str, input: &str, trace_path: Option<&str>) -> io::Result<()> {
-    let path = parse(input)?;
+pub(super) fn init_headless() -> io::Result<()> {
     let scene = std::env::var("REMU_ARM_MODEL").unwrap_or_default();
     if scene != kin::SOURCE
         || kin::NAMES.as_slice()
@@ -101,8 +102,17 @@ fn replay(name: &str, input: &str, trace_path: Option<&str>) -> io::Result<()> {
         ));
     }
     init_headless_arm();
+    Ok(())
+}
+
+fn replay(name: &str, input: &str, trace_path: Option<&str>) -> io::Result<()> {
+    let path = parse(input)?;
+    init_headless()?;
     let mut arm = controller()?;
-    println!("backend=host+MuJoCo scene={scene} input={name} obstacles=none");
+    println!(
+        "backend=host+MuJoCo scene={} input={name} obstacles=none",
+        kin::SOURCE
+    );
     println!("joint_names={:?} qpos_indices={:?}", kin::NAMES, kin::QPOS);
     println!(
         "timestep_s={} steps_per_tick={} tick_ms={TICK_MS} ik_iters={IK_ITERS} speed_m_s={PATH_SPEED} settle_ticks={SETTLE} motion_ticks={MOTION}",

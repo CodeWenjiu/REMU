@@ -36,6 +36,12 @@ impl Session {
         self.set_state(ffi::STATE_QVEL, qvel);
         Ok(())
     }
+    pub(crate) fn read_ctrl(&self, out: &mut [f64]) -> Result<(), MujocoError> {
+        self.check_len(ffi::STATE_CTRL, out.len())?;
+        self.get_state(ffi::STATE_CTRL, out);
+        Ok(())
+    }
+
     /// Write actuator targets. A pure input: no effect until the next [`step`](Self::step).
     pub(crate) fn set_ctrl(&mut self, ctrl: &[f64]) -> Result<(), MujocoError> {
         self.check_len(ffi::STATE_CTRL, ctrl.len())?;

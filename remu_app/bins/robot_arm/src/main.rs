@@ -19,7 +19,7 @@
 
 extern crate alloc;
 
-remu_macro::mod_prv!(kin, perceive, replay, trace);
+remu_macro::mod_prv!(kin, perceive, playback, replay, trace);
 
 use kinematics::prelude::{Avoiding, Chain, IkError, Residual, Task, Vec3};
 use libm::{roundf, sinf, sqrtf};

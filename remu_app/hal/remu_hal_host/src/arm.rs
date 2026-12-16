@@ -94,6 +94,11 @@ pub fn set_target(channel: usize, value: f32) {
     });
 }
 
+/// Read the engine's control inputs into a buffer of length `read_nu()`.
+pub fn read_arm_ctrl(out: &mut [f64]) {
+    world::with_core(|c| c.read_ctrl(out).expect("arm: ctrl size"));
+}
+
 /// Apply the targets and advance the simulation, publishing a new frame to
 /// the monitor window.
 pub fn commit() {

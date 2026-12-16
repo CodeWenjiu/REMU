@@ -93,6 +93,11 @@ impl ArmCore {
         self.targets[channel]
     }
 
+    /// Read MuJoCo's control inputs, not the pending targets for the next commit.
+    pub fn read_ctrl(&self, out: &mut [f64]) -> Result<(), MujocoError> {
+        self.session.read_ctrl(out)
+    }
+
     pub fn set_target(&mut self, channel: usize, value: f32) {
         self.targets[channel] = value;
     }
@@ -287,6 +292,19 @@ mod tests {
         core.commit();
         core.cast_fan([0.0, 0.0, 0.25], 0.0, 0.0, 5.0, &mut out);
         assert!(out[0].is_infinite(), "{out:?}");
+    }
+
+    #[test]
+    fn pending_targets_are_not_applied_until_commit() {
+        let mut core = ArmCore::load(&ModelSource::Xml(crate::ARM_XML.to_string())).unwrap();
+        let mut ctrl = [0.0; 3];
+        core.set_target(1, 0.25);
+        core.read_ctrl(&mut ctrl).unwrap();
+        assert_eq!(ctrl, [0.0; 3]);
+        core.commit();
+        core.set_target(1, 0.5);
+        core.read_ctrl(&mut ctrl).unwrap();
+        assert_eq!(ctrl, [0.0, 0.25, 0.0]);
     }
 
     #[test]

@@ -20,8 +20,8 @@ remu_macro::mod_prv!(
 );
 
 pub use arm::{
-    ARM_QPOS_MAX, ARM_TARGETS_MAX, armview_alive, commit, read_commits, read_nq, read_nu,
-    read_qpos, read_time, read_timestep, set_steps, set_target,
+    ARM_QPOS_MAX, ARM_TARGETS_MAX, armview_alive, commit, read_arm_ctrl, read_commits, read_nq,
+    read_nu, read_qpos, read_time, read_timestep, set_steps, set_target,
 };
 pub use bench::{bench_start, bench_stop};
 pub use display::{
