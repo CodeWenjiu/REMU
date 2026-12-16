@@ -33,7 +33,7 @@ build-app APP target="riscv32i":
     }
 
 clean-app:
-    @rm -rf target/app target/app_zve32x
+    @rm -rf target/app target/app_zve32x target/app_rv32imf
 
 # APP [key=value]...; keys: target backend difftest app-args sim-opt; flags: --platform --dev --batch
 [script]

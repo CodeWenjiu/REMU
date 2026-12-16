@@ -1,7 +1,4 @@
-//! Parse `riscv32*` app target shorthands: base arch + optional **named** extensions
-//! (`_zve32x_zvl128b`, …). Single-letter RISC-V names in a triple are handled by
-//! Rust's built-in targets (`riscv32im-unknown-none-elf`); here we only handle **multi-token**
-//! extension suffixes joined with `_`.
+//! Parse RISC-V app targets into a base ISA and optional named extensions.
 
 use winnow::combinator::{alt, preceded};
 use winnow::prelude::*;
@@ -36,6 +33,7 @@ fn rv_base(input: &mut &str) -> ModalResult<&'static str> {
         literal("riscv64imac").value("riscv64imac"),
         literal("riscv32imac").value("riscv32imac"),
         literal("riscv64im").value("riscv64im"),
+        literal("riscv32imf").value("riscv32imf"),
         literal("riscv32im").value("riscv32im"),
         literal("riscv64i").value("riscv64i"),
         literal("riscv32i").value("riscv32i"),

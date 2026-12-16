@@ -10,9 +10,8 @@ use crate::disasm::infer_isa_from_elf_path;
 use crate::paths::Paths;
 use crate::platform::{Platform, PlatformConfig};
 use crate::target::{
-    artifact_dir_name, cargo_target_dir_subdir, dev_mode_from_env, merge_cargo_target_rustflags,
-    remu_tui_cargo_release_suffix, resolve_for_hal_dir, resolve_for_workspace_root, REMU_ISA_ENV,
-    ZVE32_TARGET_RUSTFLAGS,
+    REMU_ISA_ENV, artifact_dir_name, dev_mode_from_env, merge_cargo_target_rustflags,
+    remu_tui_cargo_release_suffix, resolve_for_hal_dir,
 };
 use crate::util::shell_escape;
 
@@ -368,7 +367,7 @@ fn print_run_remu_apps(inv: &RunAppInvocation, cli_args: &[String]) -> Result<()
         let app_env = crate::app_caps::app_env(&ws, app)?;
         let node_elf = cache.node_elf(node, elf, &command, target, &app_env)?;
 
-        let resolved = resolve_for_workspace_root(&ws, target)?;
+        let resolved = resolve_for_hal_dir(target)?;
         let isa = match resolved.remu_isa {
             Some(isa) => isa,
             None => infer_isa_from_elf_path(elf),
@@ -487,8 +486,7 @@ fn build_app_command(
 ) -> Result<(String, PathBuf), String> {
     let resolved = resolve_for_hal_dir(target)?;
     crate::app_caps::validate_app_target(ws, app, target)?;
-    let sub = cargo_target_dir_subdir(resolved.zve);
-    let target_dir = ws.join("target").join(sub);
+    let target_dir = ws.join("target").join(resolved.target_dir);
     let artifact_dir = artifact_dir_name(&resolved.triple_or_json);
     let pkg = format!("remu_app_{app}");
     let manifest = ws.join("Cargo.toml");
@@ -504,38 +502,24 @@ fn build_app_command(
         env_parts.push(format!("REMU_BACKEND: {}", shell_escape(backend)));
     }
 
-    let rustflags_parts: Vec<String> = platform.rustflags();
-    let platform_env_key = if rustflags_parts.is_empty() {
-        None
-    } else {
-        Some(format!(
+    let mut rustflags = platform.rustflags();
+    if let Some(features) = resolved.target_features {
+        rustflags.push(format!("-C target-feature={features}"));
+    }
+    if !rustflags.is_empty() {
+        let env_key = format!(
             "CARGO_TARGET_{}_RUSTFLAGS",
             resolved.triple_or_json.to_uppercase().replace('-', "_")
-        ))
-    };
-
-    // When the platform and Zve flags share one env key, emit a single merged
-    // value: two assignments would let the second clobber the first.
-    if let Some(env_k) = resolved.zve_cargo_rustflags_env {
-        let flags = if platform_env_key.as_deref() == Some(env_k) {
-            format!("{} {}", rustflags_parts.join(" "), ZVE32_TARGET_RUSTFLAGS)
-        } else {
-            ZVE32_TARGET_RUSTFLAGS.to_string()
-        };
+        );
+        let mut flags = rustflags.join(" ");
+        if resolved.target_features.is_some() {
+            flags = merge_cargo_target_rustflags(&env_key, &flags);
+        }
         env_parts.push(format!(
             "{}: {}",
-            shell_escape(env_k),
-            shell_escape(&merge_cargo_target_rustflags(env_k, &flags))
+            shell_escape(&env_key),
+            shell_escape(&flags)
         ));
-    }
-    if let Some(env_key) = platform_env_key {
-        if resolved.zve_cargo_rustflags_env != Some(env_key.as_str()) {
-            env_parts.push(format!(
-                "{}: {}",
-                shell_escape(&env_key),
-                shell_escape(&rustflags_parts.join(" "))
-            ));
-        }
     }
 
     let json = if resolved.needs_json_target_spec {
