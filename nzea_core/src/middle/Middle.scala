@@ -15,6 +15,7 @@ import nzea_core.isa.{CsrType, Gpr, Isa}
 import nzea_core.middle.isu.{Isu, IsuParameter}
 import nzea_core.middle.rf.{Rf, RfParameter}
 import nzea_core.middle.wbu.{Wbu, WbuParameter}
+import nzea_core.stats.Regions
 import nzea_rtl.RtlFlow
 import nzea_rtl.stat.StatScope
 import nzea_rtl.stdlib.{pipelineConnect, FlushBus, FlushHandover}
@@ -52,10 +53,11 @@ class MiddleIO(parameter: MiddleParameter) extends HWBundle(parameter):
     val forward = Flipped(new ForwardBus(width, parameter.offerCount))
     val irq = Flipped(UInt(32))
 
+    val fp_trace = Option.when(parameter.isa.hasF)(Aligned(ValidIO(new nzea_sideband.FpTrace)))
     val commit = Aligned(ValidIO(new CommitTrace(width, Gpr.indexWidth, CsrType.addrWidth)))
 
-    /** The flush event, out to the level tops: one bus they broadcast to every stage that obeys it. */
     val flush = Aligned(new FlushBus(width))
+    val redirect = Flipped(new FlushBus(width))
 
     val trap_report = Aligned(ValidIO(new TrapReport(width)))
 
@@ -92,9 +94,7 @@ object Middle extends Generator[MiddleParameter, MiddleLayers, MiddleIO, MiddleP
         val isu =
             Isu.instantiate(IsuParameter(c.isa, c.defaultPc, parameter.flow, parameter.lsqDepth, middleStats))
         val wbu = Wbu.instantiate(WbuParameter(c.isa, c.defaultPc, parameter.flow, middleStats))
-        val rf = Rf.instantiate(RfParameter(c.width))
-
-        val flush = wbu.io.flush
+        val rf = Rf.instantiate(RfParameter(c.width, c.isa.hasF))
 
         isu.io.clock := io.clock
         isu.io.resetN := io.resetN
@@ -109,11 +109,12 @@ object Middle extends Generator[MiddleParameter, MiddleLayers, MiddleIO, MiddleP
         // the flush carries the commit's whole cone into the fetch. EX/WB is the one register that does not obey the
         // flush — the entry it holds is what raises it, and it must commit in the very cycle it does. The IS/EX
         // register is not the middle's: it is the execute stage's own input, registered by the back.
-        pipelineConnect(io.decoded, isu.io.decoded, wbu.io.flush, "idis", FlushHandover.Consume)
+        pipelineConnect(io.decoded, isu.io.decoded, io.redirect, "idis", FlushHandover.Consume)
         pipelineConnect(io.retire, wbu.io.retire, wbu.io.flush, "exwb", FlushHandover.Ignore)
         io.moved :<>= isu.io.moved
 
         isu.io.forward :<= io.forward
+        isu.io.leaving_rd := io.retire.fire ? (io.retire.bits.rd_index, 0.U(Gpr.indexWidth))
 
         // The architectural state both stages face: both read sides are the issue stage's — the register file's two
         // ports and the CSR's one — and both write sides are the retire register's. The reader is the destination side
@@ -127,9 +128,29 @@ object Middle extends Generator[MiddleParameter, MiddleLayers, MiddleIO, MiddleP
         wbu.io.irq_take := rf.io.irq_take
         wbu.io.trap_target := rf.io.trap_target
         wbu.io.mepc := rf.io.mepc
-        rf.io.trap :<= wbu.io.trap
+        if c.isa.hasF then
+            // ID/IS valid is itself masked by the redirect. Register the fault before raising the redirect.
+            val fault = RegInit(false.B)
+            fault := isu.io.illegal.get
+            isu.io.commit.get := wbu.io.commit.valid
+            isu.io.wb.get := wbu.io.commit.bits.rd_value
+            isu.io.flush.get := wbu.io.flush.valid | fault
+            isu.io.fp_enabled.get := rf.io.fp_enabled.get
+            rf.io.fp_dirty.get := isu.io.fp_trace.get.bits.dirty
+            rf.io.illegal.get := fault
+            rf.io.trap.valid := fault | wbu.io.trap.valid
+            rf.io.trap.bits.epc := fault ? (isu.io.decoded.bits.pc, wbu.io.trap.bits.epc)
+            io.flush.valid := fault | wbu.io.flush.valid
+            io.flush.next_pc := fault ? (rf.io.trap_target, wbu.io.flush.next_pc)
+            io.fp_trace.get :<= isu.io.fp_trace.get
+        else
+            rf.io.trap :<= wbu.io.trap
+            io.flush :<= wbu.io.flush
         rf.io.mret := wbu.io.mret
 
-        io.flush :<= flush
+        if parameter.flow.counters then
+            val flush = middleStats.stat("flush", Regions.Throughput, "cycles a redirect cancels younger instructions")
+            flush.inc(io.redirect.valid)
+
         io.commit :<= wbu.io.commit
         io.trap_report :<= rf.io.trap_report

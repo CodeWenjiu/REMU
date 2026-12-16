@@ -106,6 +106,7 @@ object Top extends Generator[TopParameter, TopLayers, TopIO, TopProbe]:
         lsqDepth = 4,
         icache = None,
         dcache = None,
+        tcm = false,
         stats = StatScope.root,
         externals = externals
     )

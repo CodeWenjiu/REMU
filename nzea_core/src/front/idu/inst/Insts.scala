@@ -108,11 +108,7 @@ private[idu] def shift64(funct6: String, funct3: String) = "b" + funct6 + n(6) +
 /** What decode minimises: the configured instruction table for the register width the ISA carries. */
 object RiscvInsts:
 
-    /** All instructions for decode, in table order: the base ISA's rows then the M extension's — each selected by the
-      * register width — minus the rows this configuration cannot issue. The width decides which rows exist (the row
-      * files' `rows(xlen)` answers it, and only there); the configuration decides which are issuable, so a row whose
-      * unit the configuration does not have never reaches the tables.
-      */
+    // Filtering on FU availability would silently drop a required instruction if its implementation were missing.
     def all(isa: Isa): Seq[RVInst] =
-        val rows = InstI.rows(isa.xlen) ++ InstM.rows(isa.xlen)
-        rows.filter(inst => inst.dispatch.encodable(isa))
+        InstI.rows(isa.xlen) ++ (if isa.hasM then InstM.rows(isa.xlen) else Seq.empty) ++
+            (if isa.hasF then InstF.rows else Seq.empty)

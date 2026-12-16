@@ -45,6 +45,7 @@ class NzeaCoreIO(parameter: NzeaCoreParameter) extends HWBundle(parameter):
     val dbus: Option[BundleField[LiteBusRW]] =
         Option.when(!parameter.flow.bridges)(Aligned(MemPath.dbusType(parameter.config.core)))
 
+    val fp_trace = Option.when(parameter.config.core.isa.hasF)(Aligned(ValidIO(new nzea_sideband.FpTrace)))
     val commit_msg: Option[BundleField[ValidIO[CommitTrace]]] =
         Option.when(!parameter.flow.bridges)(
             Aligned(ValidIO(new CommitTrace(width, Gpr.indexWidth, CsrType.addrWidth)))
@@ -86,6 +87,7 @@ object NzeaCore extends Generator[NzeaCoreParameter, NzeaCoreLayers, NzeaCoreIO,
                     parameter.stats.child(Core.Source)
                 )
             )
+        io.fp_trace.zip(core.io.fp_trace).foreach((out, trace) => out :<= trace)
         core.io.clock := io.clock
         core.io.resetN := resetN
 
@@ -123,7 +125,8 @@ object NzeaCore extends Generator[NzeaCoreParameter, NzeaCoreLayers, NzeaCoreIO,
                     MemPath.busIdWidth,
                     PlatformDevices.BenchTimerBase.toLong,
                     PlatformDevices.BenchTimerSize.toLong,
-                    parameter.stats.child("bench_timer")
+                    parameter.stats.child("bench_timer"),
+                    parameter.flow
                 )
             )
             timer.io.clock := io.clock

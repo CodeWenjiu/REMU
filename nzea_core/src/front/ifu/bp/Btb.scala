@@ -11,7 +11,7 @@ import nzea_core.isa.Isa
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-case class BtbParameter(isa: Isa, defaultPc: Long, entries: Int) extends Parameter:
+case class BtbParameter(isa: Isa, defaultPc: Long, entries: Int, withRas: Boolean) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
     require(entries > 0 && (entries & (entries - 1)) == 0, s"btb entries must be a power of two, got $entries")
 
@@ -29,10 +29,12 @@ class BtbIO(parameter: BtbParameter) extends HWBundle(parameter):
     val lookup_pc = Flipped(UInt(width))
     val pred_hit = Aligned(Bool())
     val pred_target = Aligned(UInt(width))
+    val pred_pop = Option.when(parameter.withRas)(Aligned(Bool()))
 
     val update_valid = Flipped(Bool())
     val update_pc = Flipped(UInt(width))
     val update_target = Flipped(UInt(width))
+    val update_pop = Option.when(parameter.withRas)(Flipped(Bool()))
 
 class BtbProbe(parameter: BtbParameter) extends DVBundle[BtbParameter, BtbLayers](parameter)
 
@@ -75,8 +77,9 @@ object Btb extends Generator[BtbParameter, BtbLayers, BtbIO, BtbProbe]:
             for index <- 0 until entries do valids(index) := false.B
         }
 
+        val entryBits = tagBits + targetBits + (if parameter.withRas then 1 else 0)
         val table = SyncRam.instantiate(
-            SyncRamParameter(tagBits + targetBits, entries, SyncRamPorts.OneR1W, SyncRamReadUnderWrite.ReadFirst)
+            SyncRamParameter(entryBits, entries, SyncRamPorts.OneR1W, SyncRamReadUnderWrite.ReadFirst)
         )
         table.io.clock := io.clock
         table.io.rEn := true.B
@@ -89,7 +92,8 @@ object Btb extends Generator[BtbParameter, BtbLayers, BtbIO, BtbProbe]:
         val updateTarget: Node[UInt] = Node(io.update_target.asBits).bits(width - 1, 2).asUInt
         table.io.wEn := io.update_valid
         table.io.wAddr := write
-        table.io.wData := (updateTag.asBits ## updateTarget.asBits).asUInt
+        val payload = updateTag.asBits ## updateTarget.asBits
+        table.io.wData := io.update_pop.map(pop => (pop.asBits ## payload).asUInt).getOrElse(payload.asUInt)
         when(io.update_valid) {
             for index <- 0 until entries do when(write === index.U(indexBits)) { valids(index) := true.B }
         }
@@ -134,3 +138,4 @@ object Btb extends Generator[BtbParameter, BtbLayers, BtbIO, BtbProbe]:
 
         io.pred_hit := readValid & tagMatch(storedTag, tagOf(readPc))
         io.pred_target := storedTarget
+        io.pred_pop.foreach(_ := entry.bit(entryBits - 1))

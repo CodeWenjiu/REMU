@@ -60,8 +60,7 @@ class WbuProbe(parameter: WbuParameter) extends DVBundle[WbuParameter, WbuLayers
   * EX/WB is the one boundary whose register does not obey the flush ([[nzea_rtl.stdlib.FlushHandover.Ignore]]): the
   * record this stage presents is the one that raises it, and it must commit in the very cycle it does. The record is
   * the back's [[RetireEvent]] — the completion's, or a queue entry's — so this stage does not know which instruction
-  * source it is retiring from, and the prediction check rides the record too (`mispredicted`), made where the record
-  * was written. The flush is sourced here, so every stage reads one net instead of asking the stage below.
+  * source it is retiring from.
   */
 @generator
 object Wbu extends Generator[WbuParameter, WbuLayers, WbuIO, WbuProbe]:
@@ -84,13 +83,9 @@ object Wbu extends Generator[WbuParameter, WbuLayers, WbuIO, WbuProbe]:
         val returning = retire & wb.is_mret
         val redirect = takeIrq | returning
         val nextPc: Referable[UInt] = takeIrq ? (io.trap_target, io.mepc)
-        val flushing = retire & (wb.mispredicted | takeIrq | returning)
 
-        io.flush.valid := flushing
-        // The restart is wherever the branch actually resolved to: `next_pc`, not the target — under a predictor a
-        // mispredict on a not-taken resolution points back at the fall-through. A trap enters its vector, and `mret`
-        // resumes at `mepc`; both outrank a redirect the same record may carry.
-        io.flush.next_pc := redirect ? (nextPc, wb.next_pc)
+        io.flush.valid := redirect
+        io.flush.next_pc := nextPc
         io.trap.valid := takeIrq
         io.trap.bits.epc := wb.next_pc
         io.mret := returning
@@ -118,10 +113,10 @@ object Wbu extends Generator[WbuParameter, WbuLayers, WbuIO, WbuProbe]:
         def counters(): Unit =
             val cycle = parameter.stats.stat("cycle", Regions.Throughput, "core clock cycles")
             val commit = parameter.stats.stat("inst_commit", Regions.Throughput, "retired instructions")
-            val flush = parameter.stats.stat("flush", Regions.Throughput, "cycles a flush drains the younger stages")
+
             cycle.inc(true.B)
             commit.inc(retire)
-            flush.inc(flushing)
+
             parameter.stats.rule(
                 "ipc",
                 s"${commit.name} / ${cycle.name}",

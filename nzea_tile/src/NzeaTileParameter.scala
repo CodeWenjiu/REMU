@@ -27,6 +27,7 @@ case class NzeaTileParameter(
     lsqDepth: Int,
     icache: Option[CacheConfig],
     dcache: Option[CacheConfig],
+    tcm: Boolean,
     stats: StatScope,
     externals: Seq[ExternalSpec]
 ) extends Parameter:
@@ -76,6 +77,7 @@ object NzeaTileParameter:
         lsqDepth = 4,
         icache = Some(CacheConfig.baseline(CacheStorageKind.Registers)),
         dcache = Some(CacheConfig.baseline(CacheStorageKind.Registers)),
+        tcm = false,
         stats = StatScope.root,
         externals = Seq.empty
     )

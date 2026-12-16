@@ -30,7 +30,8 @@ object SubjectRtl:
         idWidth,
         PlatformDevices.BenchTimerBase.toLong,
         PlatformDevices.BenchTimerSize.toLong,
-        StatScope(Seq("bench_timer"))
+        StatScope(Seq("bench_timer")),
+        RtlFlow.Verilator
     )
 
     def emit(outDir: os.Path, clockHz: Int): Unit =
@@ -97,7 +98,9 @@ object SubjectRtl:
                                 "--size",
                                 PlatformDevices.BenchTimerSize.toString,
                                 "--stats",
-                                "bench_timer"
+                                "bench_timer",
+                                "--flow",
+                                timer.flow.segment
                             )
                     )
                     Clint.main(

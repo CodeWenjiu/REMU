@@ -5,7 +5,8 @@ import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.back.int.IntOp
+import nzea_core.back.{CompletionPlan, CorePlan, FuTiming}
+import nzea_core.back.int.{IntOp, SysuOp}
 import nzea_core.back.mem.MemOp
 import nzea_core.isa.{Backend, Isa}
 import nzea_rtl.TestFlow
@@ -17,19 +18,7 @@ case class CoreParamsUsageTestParameter(isa: Isa, defaultPc: Long) extends Param
 
 given upickle.default.ReadWriter[CoreParamsUsageTestParameter] = upickle.default.macroRW
 
-/** Where the backends are known, their declarations are stated once: nothing here is a width, only what each side says
-  * it needs.
-  */
-object CoreParamsUsageTestDeclared:
-
-    def declared(isa: Isa): Seq[OpProducer] = Seq(
-        OpProducer("int", Backend.INT.lit, IntOp.set(isa).width),
-        OpProducer("mem", Backend.MEM.lit, MemOp.set(isa).width)
-    )
-
-/** The parameters the module and its IO agree on: the ISA decides both the contract and the windows inside it. */
-private def testParams(parameter: CoreParamsUsageTestParameter): CoreParams =
-    CoreParams(parameter.config, Backend.width, CoreParamsUsageTestDeclared.declared(parameter.config.isa))
+private def testParams(parameter: CoreParamsUsageTestParameter): CoreParams = CorePlan(parameter.config).params
 
 class CoreParamsUsageTestLayers(parameter: CoreParamsUsageTestParameter) extends LayerInterface(parameter):
     def layers = Seq.empty
@@ -121,6 +110,28 @@ object ConfigTest extends TestSuite:
             assert(BypassLevel.None.report == "none")
             assert(BypassLevel.Commit.report == "commit -> register read")
             assert(BypassLevel.Execute.report == "execute -> register read")
+
+        test("the core plan resolves only implemented units and keeps their tag order"):
+            for name <- Seq("riscv32i", "riscv32im", "riscv64i", "riscv64im") do
+                val c = CoreConfig(Isa(name), 0x80000000L)
+                val plan = CorePlan(c)
+                assert(plan.params == CorePlan(c).params)
+                assert(plan.params.declared.map(_.dispatch) == Backend.values.toSeq.map(_.lit))
+                assert(plan.singleCycle == Seq(IntOp.alu, IntOp.bru, IntOp.sysu))
+                assert(plan.intOps.contains(IntOp.mul) == c.isa.hasM)
+                assert(plan.intOps.contains(IntOp.div) == c.isa.hasM)
+                assert(plan.params.opWidth == math.max(plan.intOps.width, plan.memOps.width))
+            assert(FuTiming.integer(IntOp.mul) == FuTiming.Fixed(4, 1))
+            assert(FuTiming.integer(IntOp.div) == FuTiming.Variable)
+            assert(FuTiming.integer(IntOp.Sysu(SysuOp.FENCE)) == FuTiming.Variable)
+
+        test("completion tags cover exactly the allocated entries"):
+            for depth <- Seq(0, 2, 4, 8, 16, 32, 64) do
+                val plan = CompletionPlan(depth)
+                assert(plan.entryCount == math.max(1, depth))
+                assert((1 << plan.tagWidth) == plan.entryCount)
+                assert(plan.offerCount == plan.entryCount + 1)
+            for depth <- Seq(-2, 1, 3, 5, 12) do intercept[IllegalArgumentException](CompletionPlan(depth))
 
         test("the longest window sizes the shared field"):
             val params = CoreParams(config, dispatchWidth = 1, declared)

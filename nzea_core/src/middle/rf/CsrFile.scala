@@ -23,7 +23,7 @@ class CsrReadPort(width: Int) extends Bundle:
 class TrapEntry(width: Int) extends Bundle:
     val epc = Aligned(UInt(width))
 
-case class CsrFileParameter(width: Int) extends Parameter
+case class CsrFileParameter(width: Int, fp: Boolean) extends Parameter
 
 given upickle.default.ReadWriter[CsrFileParameter] = upickle.default.macroRW
 
@@ -46,6 +46,9 @@ class CsrFileIO(parameter: CsrFileParameter) extends HWBundle(parameter):
     val trap_report = Aligned(ValidIO(new TrapReport(parameter.width)))
 
     /** The pending line the retire boundary may take, the address it enters, and the address `mret` returns to. */
+    val fp_enabled = Option.when(parameter.fp)(Aligned(Bool()))
+    val fp_dirty = Option.when(parameter.fp)(Flipped(Bool()))
+    val illegal = Option.when(parameter.fp)(Flipped(Bool()))
     val irq_take = Aligned(Bool())
     val trap_target = Aligned(UInt(parameter.width))
     val mepc = Aligned(UInt(parameter.width))
@@ -110,7 +113,14 @@ object CsrFile extends Generator[CsrFileParameter, CsrFileLayers, CsrFileIO, Csr
         val statusKeep: BigInt = full ^ (mieMask | mpieMask | mppMask)
         val pcMask: BigInt = full ^ 3
 
-        val statusBits: Node[Bits] = Node(mstatus.asBits)
+        val statusBits: Node[Bits] = if parameter.fp then
+            val current = Node(mstatus.asBits)
+            io.fp_enabled.get := current.bits(14, 13).asUInt =/= 0.U(2)
+            val dirty = Node(current | BigInt("80006000", 16).B(width))
+            when(io.fp_dirty.get) { mstatus := dirty.asUInt }
+            Node(io.fp_dirty.get ? (dirty, current))
+        else Node(mstatus.asBits)
+        val illegal: Referable[Bool] = if parameter.fp then io.illegal.get else false.B
         val mieBits: Node[Bits] = Node(mie.asBits)
         val mtvecBits: Node[Bits] = Node(mtvec.asBits)
         val irqBits: Node[Bits] = Node(io.irq.asBits)
@@ -122,9 +132,8 @@ object CsrFile extends Generator[CsrFileParameter, CsrFileLayers, CsrFileIO, Csr
 
         val vectored: Referable[Bool] = mtvecBits.bits(1, 0).asUInt === 1.U(2)
         val base: Node[Bits] = Node(mtvecBits & pcMask.B(width))
-        val vectoredTarget: Node[UInt] =
-            Node((base.asUInt + (4 * Irq.Mtip).U(width)).asBits.bits(width - 1, 0).asUInt)
-        io.trap_target := vectored ? (vectoredTarget, base.asUInt)
+        val vectoredTarget = prefixAdder(base.asUInt, (4 * Irq.Mtip).U(width), false.B, width)
+        io.trap_target := (vectored & !illegal) ? (vectoredTarget, base.asUInt)
         io.mepc := mepc
 
         def statusAfter(mieNext: Referable[Bool], mpieNext: Referable[Bool], mpp: Int): Node[Bits] =
@@ -137,7 +146,7 @@ object CsrFile extends Generator[CsrFileParameter, CsrFileLayers, CsrFileIO, Csr
         val mretStatus: Node[Bits] = statusAfter(statusMpie, true.B, 3)
 
         val alignedTrapEpc: Node[UInt] = Node((Node(io.trap.bits.epc.asBits) & pcMask.B(width)).asUInt)
-        val trapCause: Referable[UInt] = Irq.mtipCause(width).U(width)
+        val trapCause: Referable[UInt] = illegal ? (2.U(width), Irq.mtipCause(width).U(width))
         io.trap_report.valid := io.trap.valid | io.mret
         io.trap_report.bits.mepc := io.trap.valid ? (alignedTrapEpc, mepc)
         io.trap_report.bits.mcause := io.trap.valid ? (trapCause, mcause)
@@ -147,7 +156,7 @@ object CsrFile extends Generator[CsrFileParameter, CsrFileLayers, CsrFileIO, Csr
 
         when(io.trap.valid) {
             mepc := (Node(io.trap.bits.epc.asBits) & pcMask.B(width)).asUInt
-            mcause := Irq.mtipCause(width).U(width)
+            mcause := trapCause
             mstatus := trapStatus.asUInt
         }
         when(io.mret) { mstatus := mretStatus.asUInt }

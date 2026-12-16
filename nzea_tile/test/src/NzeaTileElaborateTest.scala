@@ -23,30 +23,9 @@ object NzeaTileElaborateTest extends TestSuite:
         )
     )
 
-    /** The `config` half of the two-step protocol, one flag per field — the same list [[NzeaTileElaborate]] spells. */
-    private def configFlags(p: NzeaTileParameter): Seq[String] =
-        Seq(
-            "--isa",
-            p.config.isa.name,
-            "--defaultPc",
-            p.config.defaultPc.toString,
-            "--flow",
-            p.flow.segment,
-            "--clockHz",
-            p.clockHz.toString,
-            "--bypass",
-            p.bypass.name,
-            "--stats",
-            p.stats.name
-        ) ++ p.bpu.toSeq.flatMap(bpu => Seq("--bpu", bpu.name))
-            ++ Seq("--lsqDepth", p.lsqDepth.toString)
-            ++ p.icache.toSeq.flatMap(icache => Seq("--icache", icache.name))
-            ++ p.dcache.toSeq.flatMap(dcache => Seq("--dcache", dcache.name))
-            ++ p.externals.flatMap(external => Seq("--externals", upickle.default.write(external)))
-
     private def lower(p: NzeaTileParameter): String = TestFlow.lower(
         NzeaTile.moduleName(p),
-        cfg => NzeaTile.main(Array("config", cfg.toString) ++ configFlags(p)),
+        cfg => NzeaTile.main(Array("config", cfg.toString) ++ NzeaTileElaborate.configFlags(p)),
         cfg => NzeaTile.main(Array("design", cfg.toString))
     )
 
@@ -55,6 +34,28 @@ object NzeaTileElaborateTest extends TestSuite:
     private lazy val externalSv = lower(externalParameter)
 
     val tests = Tests:
+        test("local memories are opt-in and preserve device attributes and the tile boundary"):
+            val local = parameter.copy(tcm = true)
+            val map = NzeaTile.fabricMap(local)
+            assert(!sv.contains("module LocalRam_"))
+            assert(map.slave("itcm").range == AddrRange(0x20000000, 32768))
+            assert(map.slave("dtcm").range == AddrRange(0x20008000, 16384))
+            assert(map.slaves.filter(_.kind == SlaveKind.Local).map(_.name) == Seq("itcm", "dtcm"))
+            assert(map.mmioRanges == NzeaTile.fabricMap(parameter).mmioRanges)
+            assert(map.slave("arm").kind == SlaveKind.ReadSideEffect)
+            assert(map.slave("uart16550").kind == SlaveKind.ReadSideEffect)
+            assert(map.slave("clint").kind == SlaveKind.Mmio)
+            val rtl = lower(local)
+            assert(rtl.contains("module LocalRam_32_32768("), rtl.contains("module LocalRam_32_16384("))
+            assert(TestFlow.ports(rtl, "NzeaTile") == TestFlow.ports(sv, "NzeaTile"))
+
+        test("local memories reject ambiguous decoding and invalid bank sizes"):
+            val alias = ExternalSpec("alias", AddrRange(0x20007ffc, 8), SlaveKind.Memory, 1)
+            intercept[IllegalArgumentException] {
+                NzeaTile.fabricMap(parameter.copy(tcm = true, externals = Seq(alias)))
+            }
+            intercept[IllegalArgumentException] { LocalRamParameter(32, 1, 1, 12288) }
+
         test("the top's only ports are clock and reset — the bridges are the tile's interface here"):
             assert(TestFlow.ports(sv, "NzeaTile") == Map("clock" -> 1, "reset" -> 1))
 

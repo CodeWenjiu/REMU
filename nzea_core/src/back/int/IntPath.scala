@@ -9,17 +9,24 @@ import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.config.{BpuConfig, CoreConfig}
-import nzea_core.back.{viewOf, BpUpdate, FuView, IntFace}
-import nzea_core.isa.{CsrType, Isa}
+import nzea_core.back.{viewOf, BpUpdate, CompletionPlan, CorePlan, FuTiming, FuView, IntFace, LongPort}
+import nzea_core.isa.{CsrType, Gpr, Isa}
 import nzea_core.stats.Regions
 import nzea_rtl.RtlFlow
 import nzea_rtl.stat.StatScope
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-case class IntPathParameter(isa: Isa, defaultPc: Long, flow: RtlFlow, stats: StatScope, bpu: Option[BpuConfig])
-    extends Parameter:
+case class IntPathParameter(
+    isa: Isa,
+    defaultPc: Long,
+    flow: RtlFlow,
+    stats: StatScope,
+    bpu: Option[BpuConfig],
+    lsqDepth: Int
+) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
+    val completion = CompletionPlan(lsqDepth)
 
 given upickle.default.ReadWriter[IntPathParameter] = upickle.default.macroRW
 
@@ -32,23 +39,28 @@ class IntPathIO(parameter: IntPathParameter) extends HWBundle(parameter):
     val resetN = Flipped(Reset())
 
     val path = Flipped(new IntFace(parameter.config))
+    val memDrained = Flipped(Bool())
+    val redirect = Aligned(new FlushBus(width))
+
+    val long = Option.when(parameter.isa.hasM && parameter.lsqDepth > 0)(
+        Aligned(new LongPort(width, parameter.completion.tagWidth))
+    )
 
     /** The resolved branches, for the front's predictor: the branch unit's own wires, registered at the resolve cycle
       * so the tables' write decode hangs off registers rather than off the units' cones; with no predictor there is no
       * one to train, so neither the port nor the registers behind it exist.
       */
     val bp_update: Option[BundleField[ValidIO[BpUpdate]]] =
-        Option.when(parameter.bpu.isDefined)(Aligned(ValidIO(new BpUpdate(width))))
+        Option.when(parameter.bpu.isDefined)(Aligned(ValidIO(new BpUpdate(width, parameter.bpu))))
 
 class IntPathProbe(parameter: IntPathParameter) extends DVBundle[IntPathParameter, IntPathLayers](parameter)
 
 /** Integer execution path: every int unit driven from the held uop, with the resolved branch riding the result (the
-  * middle raises the flush event the front restarts from).
+  * redirect itself is a pulse even if the queue holds the branch for several cycles).
   *
-  * Each unit owns its own op encoding, its own operand use and its own view of the uop (its `XInput.view`), so all
-  * this path does is wire the views, merge the results by tag, and gate the completion: ALU, BRU and SYSU are
-  * combinational and report completion for as long as the uop is held, MUL and DIV are multi-cycle units that report
-  * it from their FSM.
+  * Each unit owns its own op encoding, its own operand use and its own view of the uop (its `XInput.view`), so all this
+  * path does is wire the views, merge the results by tag, and gate the completion: ALU, BRU and SYSU are combinational.
+  * Queued MUL and DIV reserve a slot on acceptance and share a late result channel.
   */
 @generator
 object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, IntPathProbe]:
@@ -67,11 +79,12 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
         val uopFirst = io.path.issue.first
         val u = io.path.issue.bits
 
-        val ops = IntOp.set(parameter.config.isa)
+        val plan = CorePlan(parameter.config)
+        val ops = plan.intOps
         val op: Referable[UInt] = u.op
 
         def selects(caseOf: IntOp): Node[Bool] = ops.isCase(caseOf, op)
-        val isAlu = selects(IntOp.alu)
+        val singleCycle = plan.singleCycle.map(selects).reduce(_ | _)
         val isBru = selects(IntOp.bru)
         val isSysu = selects(IntOp.sysu)
 
@@ -86,11 +99,16 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
           * beside this one) all address this event by name.
           */
         val branchResolved = Wire(Bool())
-        branchResolved := uopFirst & isBru
+        branchResolved := uopFirst & uopValid & isBru
 
         val aluIn = u.viewOf[AluInput](parameter.config)
         val bruIn = u.viewOf[BruInput](parameter.config)
         val sysuIn = u.viewOf[SysuInput](parameter.config)
+        val jal = bruIn.op === BruOp.JAL.lit.U(BruOp.width)
+        val jalr = bruIn.op === BruOp.JALR.lit.U(BruOp.width)
+        val linkDest = Gpr.linkRegisters.map(i => u.rd_index === i.U(Gpr.indexWidth)).reduce(_ | _)
+        val push = (jal | jalr) & linkDest
+        val pop = jalr & u.jalr_pop
 
         val alu = Alu.instantiate(AluParameter(parameter.config.isa, parameter.config.defaultPc))
         alu.io.in :<= aluIn
@@ -98,41 +116,74 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
         val bru = Bru.instantiate(BruParameter(width, parameter.bpu))
         bru.io.in :<= bruIn
 
-        val sysu = Sysu.instantiate(SysuParameter(width))
+        val sysu = Sysu.instantiate(SysuParameter(width, parameter.isa.hasF))
         sysu.io.in :<= sysuIn
 
-        // The resolve cycle is a named wire on purpose, like `branchResolved` above: its counters and the waveform's
-        // event file (`branch.pulse` beside this one) address it by name, and a plain alias would fold into the unit's
-        // port.
-        val branchMispred = Wire(Bool())
-        branchMispred := uopValid & isBru & bru.io.mispredict
+        io.redirect.valid := branchResolved & bru.io.mispredict
+        io.redirect.next_pc := bru.io.nextPc
 
-        def mulDivUnits() =
-            val mul = Option.when(ops.contains(IntOp.mul))(
-                Mul.instantiate(MulParameter(parameter.config.isa, parameter.config.defaultPc))
-            )
-            val div = Option.when(ops.contains(IntOp.div))(
-                Div.instantiate(DivParameter(parameter.config.isa, parameter.config.defaultPc))
-            )
-            for m <- mul do
+        def mulDivUnits(): (Referable[Bool], Referable[UInt], Referable[UInt]) =
+            val idle = (false.B, 0.U(width), 0.U(width))
+            if !parameter.isa.hasM then idle
+            else
+                val m = Mul.instantiate(MulParameter(parameter.isa, parameter.defaultPc))
+                val d = Div.instantiate(DivParameter(parameter.isa, parameter.defaultPc))
                 m.io.clock := io.clock
                 m.io.resetN := io.resetN
-                m.io.issue.valid := uopValid & selects(IntOp.mul)
-                m.io.issue.first := uopFirst
-                m.io.issue.bits :<= u.viewOf[MulInput](parameter.config)
-            for d <- div do
+                m.io.in :<= u.viewOf[MulInput](parameter.config)
                 d.io.clock := io.clock
                 d.io.resetN := io.resetN
-                d.io.issue.valid := uopValid & selects(IntOp.div)
-                d.io.issue.first := uopFirst
-                d.io.issue.bits :<= u.viewOf[DivInput](parameter.config)
-            (mul, div)
+                d.io.in :<= u.viewOf[DivInput](parameter.config)
+                val mul = uopValid & selects(IntOp.mul)
+                val div = uopValid & selects(IntOp.div)
+                io.long match
+                    case None =>
+                        m.io.start := mul & uopFirst
+                        d.io.start := div & uopFirst
+                        m.io.kill := !mul
+                        d.io.kill := !div
+                        (m.io.done | d.io.done, m.io.data, d.io.data)
+                    case Some(port) =>
+                        val tagWidth = parameter.completion.tagWidth
+                        val divBusy = RegInit(false.B)
+                        val divPending = RegInit(false.B)
+                        val divTag = Reg(UInt(tagWidth))
+                        val launch = port.ready & !port.kill & io.resetN.asBool
+                        val startMul = mul & launch
+                        val startDiv = div & launch & !divBusy
+                        m.io.start := startMul
+                        d.io.start := startDiv
+                        m.io.kill := port.kill
+                        d.io.kill := port.kill
+                        port.accepted := startMul | startDiv
 
-        val (mul, div) = mulDivUnits()
-        val mulDone = mul.map(m => selects(IntOp.mul) & m.io.done).getOrElse(false.B)
-        val divDone = div.map(d => selects(IntOp.div) & d.io.done).getOrElse(false.B)
-        val mulData: Referable[UInt] = mul.map(m => m.io.data).getOrElse(0.U(width))
-        val divData: Referable[UInt] = div.map(d => d.io.data).getOrElse(0.U(width))
+                        val mulTag = (0 until FuTiming.mulStages).foldLeft(port.tag: Referable[UInt]) { (prev, _) =>
+                            val tag = Reg(UInt(tagWidth))
+                            tag := prev
+                            tag
+                        }
+                        // The divider holds its result registers until the next start. A collision delays that start,
+                        // not the non-stallable multiply pipeline; a full queue eventually stops new multiplies.
+                        val divReady = d.io.done | divPending
+                        when(startDiv) {
+                            divBusy := true.B
+                            divTag := port.tag
+                        }
+                        when((divReady & !m.io.done) | port.kill) { divBusy := false.B }
+                        divPending := divReady & m.io.done & !port.kill
+                        if parameter.flow.counters then
+                            val conflict = parameter.stats.stat(
+                                "result_conflict",
+                                Regions.Throughput,
+                                "cycles a multiply delays a divide result"
+                            )
+                            conflict.inc(divReady & m.io.done & !port.kill)
+                        port.result.valid := (m.io.done | divReady) & !port.kill
+                        port.result.bits.tag := m.io.done ? (mulTag, divTag)
+                        port.result.bits.data := m.io.done ? (m.io.data, d.io.data)
+                        idle
+
+        val (serialDone, mulData, divData) = mulDivUnits()
 
         /** The result: every unit's value built and the tag picking between them, then the completion and the one-shot
           * result of the uop. The completion is the handshake's valid, held until the slot's pace takes it: a
@@ -162,8 +213,10 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
             // be reported done in the cycle it arrives.
             val serialHeld = RegInit(false.B)
             when(uopFirst | !uopValid) { serialHeld := false.B }
-            when(mulDone | divDone) { serialHeld := true.B }
-            io.path.done := uopValid & (isAlu | isBru | isSysu | mulDone | divDone | (serialHeld & !uopFirst))
+            when(serialDone) { serialHeld := true.B }
+            val fence = isSysu & (sysuIn.op === SysuOp.FENCE.lit.U(SysuOp.width))
+            val fastDone = singleCycle & (!fence | io.memDrained)
+            io.path.done := uopValid & (fastDone | serialDone | (serialHeld & !uopFirst))
             io.path.result.data := data
             // One mux, not two: `isBru & taken` picks the target in the same level the test lands, so the result's next
             // pc does not pay two mux stages for one choice.
@@ -172,7 +225,6 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
             io.path.result.csr_data := isSysu ? (sysu.io.write ? (sysu.io.data, 0.U(width)), 0.U(width))
             io.path.result.is_mmio := false.B
             io.path.result.is_mret := isSysu & sysu.io.mret
-            io.path.result.mispredict := branchMispred
 
         result()
 
@@ -215,6 +267,19 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
                 update.bits.taken := updateTaken
                 update.bits.target := updateTarget
                 update.bits.pht_count := updateCount
+                update.bits.ras.foreach { ras =>
+                    val updatePush = Reg(Bool())
+                    val updatePop = Reg(Bool())
+                    val updateLink = Reg(UInt(width))
+                    when(branchResolved) {
+                        updatePush := push
+                        updatePop := pop
+                    }
+                    when(branchResolved & push) { updateLink := fallThrough }
+                    ras.push := updatePush
+                    ras.pop := updatePop
+                    ras.link := updateLink
+                }
 
         bpTraining()
 
@@ -225,7 +290,21 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
                 val mispred = parameter.stats.stat("bp_mispred", Regions.Bp, "branches whose prediction was wrong")
                 branch.inc(branchResolved)
                 taken.inc(branchResolved & bru.io.taken)
-                mispred.inc(branchResolved & branchMispred)
+                mispred.inc(io.redirect.valid)
+                val classes = Seq(
+                    "conditional" -> (!jal & !jalr),
+                    "jal" -> (jal & !push),
+                    "jalr" -> (jalr & !push & !pop),
+                    "call" -> (push & !pop),
+                    "return" -> (pop & !push),
+                    "coroutine" -> (pop & push)
+                )
+                for (name, matches) <- classes do
+                    val resolved = parameter.stats.stat(s"bp_$name", Regions.Bp, s"resolved $name transfers")
+                    val missed =
+                        parameter.stats.stat(s"bp_${name}_mispred", Regions.Bp, s"mispredicted $name transfers")
+                    resolved.inc(branchResolved & matches)
+                    missed.inc(io.redirect.valid & matches)
                 parameter.stats.rule(
                     "taken_rate",
                     s"${taken.name} / ${branch.name} * 100",

@@ -10,8 +10,8 @@ import nzea_rtl.stdlib.*
 import utest.*
 
 /** Structural checks: the middle's boundary is the decoded stream it consumes, the back's face it holds with the
-  * execution subsystem, and the two things it hands the top (the flush event, the commit trace). The RF's own file is
-  * pinned beside it: the write port and the two reads, and nothing between them.
+  * execution subsystem, the IRQ input, and the flush, commit and trap outputs. The RF's own file is pinned beside it:
+  * the write port and the two reads, and nothing between them.
   */
 object MiddleTest extends TestSuite:
 
@@ -64,6 +64,7 @@ object MiddleTest extends TestSuite:
         "moved_bits_backend" -> Backend.width,
         "moved_bits_op" -> OpWindow.width(config),
         "moved_bits_rd_index" -> Gpr.indexWidth,
+        "moved_bits_jalr_pop" -> 1,
         "moved_bits_csr_type" -> CsrType.width
     )
 
@@ -77,7 +78,7 @@ object MiddleTest extends TestSuite:
         s"${prefix}_bits_csr_type" -> CsrType.width,
         s"${prefix}_bits_csr_data" -> width,
         s"${prefix}_bits_is_mmio" -> 1,
-        s"${prefix}_bits_mispredicted" -> 1
+        s"${prefix}_bits_is_mret" -> 1
     )
 
     /** One offer of the register file's column: the slot's writer, then one entry — a dummy without a queue. */
@@ -110,7 +111,7 @@ object MiddleTest extends TestSuite:
     private lazy val arfPorts = TestFlow.ports(arfSv, Arf.moduleName(arfParameter))
 
     val tests = Tests:
-        test("the middle's boundary is the decoded stream, the back's face, the commit and the flush"):
+        test("the middle's boundary is the decoded stream, the back's face, IRQ, commit, flush and trap report"):
             assert(sv.contains(s"module $module("))
             assert(
                 ports == Map(
@@ -131,6 +132,7 @@ object MiddleTest extends TestSuite:
                     "decoded_bits_op" -> OpWindow.width(config),
                     "decoded_bits_csr_addr" -> 12,
                     "forward_commit_armed" -> 1,
+                    "irq" -> 32,
                     "commit_valid" -> 1,
                     "commit_bits_next_pc" -> width,
                     "commit_bits_rd_index" -> Gpr.indexWidth,
@@ -140,7 +142,14 @@ object MiddleTest extends TestSuite:
                     "commit_bits_csr_addr" -> CsrType.addrWidth,
                     "commit_bits_csr_data" -> width,
                     "flush_valid" -> 1,
-                    "flush_next_pc" -> width
+                    "flush_next_pc" -> width,
+                    "redirect_valid" -> 1,
+                    "redirect_next_pc" -> width,
+                    "trap_report_valid" -> 1,
+                    "trap_report_bits_mepc" -> width,
+                    "trap_report_bits_mcause" -> width,
+                    "trap_report_bits_mstatus" -> width,
+                    "trap_report_bits_is_mret" -> 1
                 ) ++ movedPorts ++ retirePorts("retire") ++ offerPorts(0) ++ offerPorts(1)
                     ++ csrOfferPorts(0) ++ csrOfferPorts(1)
             )

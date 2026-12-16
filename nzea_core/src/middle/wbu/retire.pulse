@@ -9,7 +9,5 @@
 -- One instruction retired: register write-back, CSR write and the commit trace all ride this pulse.
 commit_fire = commit_valid
 
--- A mispredicted branch: the record the write-back register presents carries the check already made (`mispredicted`,
--- computed where the record was written), so the stage sources a flush that cancels the younger stages and the front
--- restarts from the record's `next_pc`.
-redirect = flushing
+-- Only interrupts and MRET redirect at retirement. Branch redirects belong to Back.int_0.
+redirect = flush_valid

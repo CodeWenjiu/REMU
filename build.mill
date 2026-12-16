@@ -178,7 +178,8 @@ object nzea_core extends ZaoziModule {
         override def moduleDeps = super.moduleDeps ++ Seq(nzea_rtl.test)
 
         override def forkArgs = Task {
-            super.forkArgs() ++ zaoziJvmFlags
+            val classpath = runClasspath().map(_.path).mkString(java.io.File.pathSeparator)
+            super.forkArgs() ++ zaoziJvmFlags :+ s"-Dnzea.core.testClasspath=$classpath"
         }
 
     }

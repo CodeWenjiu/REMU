@@ -2,7 +2,7 @@ package nzea_device
 
 import mainargs.TokensReader
 import nzea_rtl.RtlFlow
-import nzea_rtl.bus.{AddrRange, Delay, SlaveKind}
+import nzea_rtl.bus.{AddrRange, Delay}
 import nzea_rtl.bus.given
 import nzea_rtl.stdlib.SyncRamPorts
 
@@ -158,7 +158,7 @@ object PlatformDevices:
       * classifies as `is_mmio`.
       */
     def mmioWindows(flow: RtlFlow): Seq[String] =
-        devices(flow).collect { case d if d.kind.slaveKind == SlaveKind.Mmio => d.range }.map(windowText)
+        devices(flow).collect { case d if d.kind.slaveKind.isDevice => d.range }.map(windowText)
 
     private def windowText(window: AddrRange): String =
         s"0x${window.base.toString(16)}:0x${window.size.toString(16)}"

@@ -59,6 +59,8 @@ object CountersTest extends TestSuite:
                         "2147483648",
                         "--flow",
                         "verilator",
+                        "--lsqDepth",
+                        "0",
                         "--stats",
                         "int"
                     )
@@ -108,7 +110,7 @@ object CountersTest extends TestSuite:
 
     private lazy val intPath =
         IntPath.moduleName(
-            IntPathParameter(Isa("riscv32i"), 0x80000000L, RtlFlow.Verilator, StatScope(Seq("int")), None)
+            IntPathParameter(Isa("riscv32i"), 0x80000000L, RtlFlow.Verilator, StatScope(Seq("int")), None, 0)
         )
 
     private lazy val core =
@@ -124,6 +126,9 @@ object CountersTest extends TestSuite:
                 StatScope(Seq("core"))
             )
         )
+
+    private val branchCounters = Seq("branch", "taken", "mispred") ++
+        Seq("conditional", "jal", "jalr", "call", "return", "coroutine").flatMap(name => Seq(name, s"${name}_mispred"))
 
     val tests = Tests:
         test("the middle's stages declare its throughput counters and the rule over them"):
@@ -146,7 +151,7 @@ object CountersTest extends TestSuite:
         test("the int path declares its branch counters and the rule over them"):
             assert(
                 intRun.schema.counters
-                    .map(_.name) == Seq("stat_int_bp_branch", "stat_int_bp_taken", "stat_int_bp_mispred")
+                    .map(_.name) == branchCounters.map("stat_int_bp_" + _)
             )
             assert(intRun.schema.counters.map(_.source).distinct == Seq("int"))
             assert(intRun.schema.derived.map(_.name) == Seq("taken_rate", "accuracy"))
@@ -174,7 +179,7 @@ object CountersTest extends TestSuite:
             val intPath = coreRun.schema.counters.filter(_.source == "int")
             assert(
                 intPath.map(_.name) ==
-                    Seq("stat_core_back_int_bp_branch", "stat_core_back_int_bp_taken", "stat_core_back_int_bp_mispred")
+                    branchCounters.map("stat_core_back_int_bp_" + _)
             )
             // The execute slot's occupancy is the register's, and the register is the back's.
             val back = coreRun.schema.counters.filter(_.source == "back")

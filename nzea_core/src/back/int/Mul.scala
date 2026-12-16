@@ -9,7 +9,7 @@ import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.config.CoreConfig
-import nzea_core.back.{ExecSlot, FuView, IssueSlot}
+import nzea_core.back.{ExecSlot, FuView}
 import nzea_core.isa.Isa
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
@@ -50,24 +50,24 @@ class MulLayers(parameter: MulParameter) extends LayerInterface(parameter):
 class MulIO(parameter: MulParameter) extends HWBundle(parameter):
     val clock = Flipped(Clock())
     val resetN = Flipped(Reset())
-    val issue = Flipped(new IssueSlot(new MulInput(parameter.config)))
+    val start = Flipped(Bool())
+    val kill = Flipped(Bool())
+    val in = Flipped(new MulInput(parameter.config))
     val done = Aligned(Bool())
     val data = Aligned(UInt(parameter.config.width))
 
 class MulProbe(parameter: MulParameter) extends DVBundle[MulParameter, MulLayers](parameter)
 
-/** Pipelined multiplier: radix-4 Booth partial products, a Wallace-tree compression, and one final carry-propagate
-  * add — the legacy `MUL` FU's three arithmetic stages (tag `legacy-baseline`), rebuilt on
-  * today's issue/done contract, with the result select as the last stage's combinational tail.
+/** Pipelined multiplier: radix-4 Booth partial products, a Wallace-tree compression, and one final carry-propagate add
+  * — the legacy `MUL` FU's three arithmetic stages (tag `legacy-baseline`), rebuilt on today's issue/done contract,
+  * with the result select as the last stage's combinational tail.
   *
   * The point of the shape is that no cycle carries a full-width carry propagation through a loop. The Booth stage is
   * select, invert and wiring only — a negative digit's partial product is the bitwise inverse of its magnitude plus a
   * `1` at the row's own offset, summed as one extra Wallace row (the correction row), so no negation adder sits on the
   * select cone — and the only carry chain in the unit is the single CPA of the last arithmetic stage.
   *
-  * The unit owns its own pipeline: `first` starts a uop, the stage valids shift it down the line, and `done` reports
-  * it on the fourth cycle. The middle holds the uop for the whole residence, so a uop that disappears is a flush — the
-  * valids clear in that same cycle and no completion is ever reported for it.
+  * An input bubble must not cancel an earlier product. Only `kill` clears all three stages.
   */
 @generator
 object Mul extends Generator[MulParameter, MulLayers, MulIO, MulProbe]:
@@ -89,7 +89,7 @@ object Mul extends Generator[MulParameter, MulLayers, MulIO, MulProbe]:
         // computed signed like MUL, the low bits not caring either way.
         val digits = width / 2 + 1
 
-        val u = io.issue.bits
+        val u = io.in
         val aBits: Node[Bits] = Node(u.opA.asBits)
         val bBits: Node[Bits] = Node(u.opB.asBits)
 
@@ -166,6 +166,8 @@ object Mul extends Generator[MulParameter, MulLayers, MulIO, MulProbe]:
         val (boothRowsOut, correction) = boothRows()
 
         val rowRegs = Reg(Vec(digits + 1, UInt(productWidth)))
+        val ppOp = Reg(UInt(ops.width))
+        val scOp = Reg(UInt(ops.width))
         val opReg = Reg(UInt(ops.width))
         val sumReg = Reg(UInt(productWidth))
         val carryReg = Reg(UInt(productWidth))
@@ -175,32 +177,34 @@ object Mul extends Generator[MulParameter, MulLayers, MulIO, MulProbe]:
         val scValid = RegInit(false.B)
         val prodValid = RegInit(false.B)
 
-        when(!io.issue.valid) {
+        when(io.kill) {
             ppValid := false.B
             scValid := false.B
             prodValid := false.B
         }.otherwise {
-            ppValid := io.issue.first
+            ppValid := io.start
             scValid := ppValid
             prodValid := scValid
         }
 
-        when(io.issue.first) {
+        when(io.start) {
             for i <- 0 until digits do rowRegs(i) := boothRowsOut(i)
             rowRegs(digits) := correction.asUInt
-            opReg := u.op
+            ppOp := u.op
         }
 
         // The Wallace stage: compress the digit rows plus the correction row into one sum/carry pair.
         val rowRefs: Seq[Node[Bits]] = (0 until digits + 1).map(i => Node(rowRegs.ref(i).asBits))
         val (wallaceSum, wallaceCarry) = wallaceReduce(rowRefs)
         when(ppValid) {
+            scOp := ppOp
             sumReg := wallaceSum.asUInt
             carryReg := wallaceCarry.asUInt
         }
 
         val product: Node[UInt] = prefixAdder(sumReg, carryReg, false.B, productWidth)
         when(scValid) {
+            opReg := scOp
             productReg := product
         }
 
@@ -216,5 +220,5 @@ object Mul extends Generator[MulParameter, MulLayers, MulIO, MulProbe]:
             case MulOp.Mulh | MulOp.Mulhsu | MulOp.Mulhu => high
             case MulOp.Mulw                              => lowWord
 
-        io.done := prodValid
+        io.done := prodValid & !io.kill
         io.data := mux1H(opReg, ops.variants.map(data), width).asUInt

@@ -97,7 +97,27 @@ def dpiUnclockedCall[T <: Data](
     sourcecode.Name.Machine,
     InstanceContext
 ): Wire[T] =
-    val value = dpiCall(functionName, inputNames, outputName, None, Some(enable), inputs, Some(result)).get
+    dpiResult(functionName, result, inputNames, outputName, None, enable, inputs)
+
+def dpiResult[T <: Data](
+    functionName: String,
+    result: T,
+    inputNames: Option[Seq[String]],
+    outputName: Option[String],
+    clock: Option[Referable[Clock]],
+    enable: Referable[Bool],
+    inputs: Seq[Referable[?]]
+)(using
+    Arena,
+    Context,
+    Block,
+    TypeImpl,
+    sourcecode.File,
+    sourcecode.Line,
+    sourcecode.Name.Machine,
+    InstanceContext
+): Wire[T] =
+    val value = dpiCall(functionName, inputNames, outputName, clock, Some(enable), inputs, Some(result)).get
     val wire = Wire(result)
     val connect = summon[ConnectApi].op(
         value,

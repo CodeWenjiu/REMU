@@ -32,8 +32,10 @@ trait LiteBusLike:
 
 /** Unified read-write bus with a request ID for outstanding support.
   *
-  * The channels are plain `Decoupled`: cancellation is a master-side contract (tag/epoch matching) — the transport
-  * carries no flush/rollback semantics. Declared from the *master's* point of view, so a slave wraps it in `Flipped`.
+  * Each accepted request, including a write, requires exactly one response echoing `user` and `id`. A write ACK marks
+  * completion at the responding endpoint; it does not imply completion of external device activity. The channels are
+  * plain `Decoupled`: cancellation is a master-side contract (tag/epoch matching) — the transport carries no
+  * flush/rollback semantics. Declared from the *master's* point of view, so a slave wraps it in `Flipped`.
   */
 class LiteBusRW(val addrWidth: Int, val dataWidth: Int, val userWidth: Int, val idWidth: Int)(using
     TypeImpl,

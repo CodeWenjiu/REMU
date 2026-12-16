@@ -129,13 +129,19 @@ object I2cMaster extends Generator[I2cMasterParameter, I2cMasterLayers, I2cMaste
         val addrWrite = (parameter.slaveAddr << 1).U(8)
         val addrRead = ((parameter.slaveAddr << 1) | 1).U(8)
 
-        val readEnable = busy & (field === AddrReadField.U(3)) & lastBitOfField
+        // A clocked DPI result arrives one edge later. An unclocked read can repeat the register side effect every cycle.
+        val readEnable = busy & (field === AddrReadField.U(3)) & lastBitOfField & (counter === 1.U(periodBits))
         val farRead: Option[Wire[UInt]] =
             if parameter.flow.bridges then
                 Some(
-                    dpiUnclockedCall("bus_read", UInt(parameter.dataWidth), Some(Seq("addr")), Some("rdata"))(
+                    dpiResult(
+                        "bus_read",
+                        UInt(parameter.dataWidth),
+                        Some(Seq("addr")),
+                        Some("rdata"),
+                        Some(io.clock),
                         readEnable,
-                        addrReg
+                        Seq(addrReg)
                     )
                 )
             else None

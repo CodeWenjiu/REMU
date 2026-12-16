@@ -1,101 +1,255 @@
-# 核心基线：最简 in-order 核
+# Core implementation and next steps
 
-Status: **基线已落地（已重写到 Scala 3 + zaozi）** — 三段式 in-order 基线（`NzeaCore` = Front + Middle + Back），
-500 MHz 约束下 `just sta` 通过，remu difftest（core 级）通过。后续微架构按"挂载顺序"逐步加回。
+The design direction and acceptance gates are in [the control-core roadmap](../doc/roadmap.md). This file tracks the working implementation. The September measurements below describe an earlier design, not the current RTL.
 
-## 目标形态（三段）
+## Core timing at 1 GHz
 
+On 2026-12-16, the default RV32I and RV32IM Cores passed **1.000 ns** and RV32IMF passed **1.923 ns** (520 MHz). All three had zero setup and hold TNS and zero Yosys check problems. The 2 ns Core results later in this file describe earlier iterations. These runs use Yosys 0.68 and iEDA iSTA on the mapped NzeaCore with the icsprout55 H7CL typical library at 1.2 V, 25 °C. The configuration retains CQ4, Execute bypass, bimodal 64:4 and no RAS. Only the synthesis and STA clock target changes. No new timing exceptions or platform clock changes were used.
+
+### Timing and area
+
+A0 is the pre-refactor tree at `ba5b4b69`. Start is the uncommitted post-refactor RTL saved before this timing work. Each ISA uses the same target across rows. MHz is the main register path estimate from `NzeaCore.rpt`. The two slack columns give setup / hold in ns. Cell area comes from `synth_stat.txt`.
+
+| ISA | Revision | MHz | Cell area | Core slack | Gating slack | Worst register path |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| RV32I | A0 | 913.122 | 42,060.20 | −0.095 / +0.067 | −0.018 / +0.107 | CSR read address[10] → integer src1[5] |
+| RV32I | Start | 753.212 | 41,884.64 | −0.328 / +0.067 | −0.215 / +0.106 | integer src2[10] → PHT readTrained |
+| RV32I | Final | 1023.522 | 45,123.68 | +0.023 / +0.067 | +0.085 / +0.095 | integer src2[1] → BTB predicted target[3] |
+| RV32IM | A0 | 972.064 | 60,642.68 | −0.029 / +0.067 | +0.038 / +0.073 | BTB readPc[19] → instruction bus user[67] |
+| RV32IM | Start | 748.057 | 60,404.12 | −0.337 / +0.067 | −0.286 / +0.073 | instruction bus address[3] → BTB readPc[31] |
+| RV32IM | Final | 1028.323 | 66,001.88 | +0.028 / +0.067 | +0.046 / +0.073 | integer src1[4] → completion queue count[2] |
+| RV32IMF | Start | 412.022 | 93,497.60 | −0.504 / +0.067 | −0.415 / +0.073 | FP operand A[12] → decode input[27] |
+| RV32IMF | Final | 522.880 | 96,500.88 | +0.011 / +0.067 | +0.045 / +0.073 | FP toInt.magGeOne → FP result[19] |
+
+Area grew **7.73%, 9.27% and 3.21%** from Start for I, IM and IMF. The integer mapping uses a fanout target of 12 and selective upsizing. The FP Core uses the existing ABC remapping pass. Repeating the measurements with the **final mapping on all revisions** isolates the RTL contribution.
+
+| ISA | A0 MHz / area | Start MHz / area | Final MHz / area |
+| --- | ---: | ---: | ---: |
+| RV32I | 909.036 / 45,863.16 | 713.146 / 44,231.32 | 1023.522 / 45,123.68 |
+| RV32IM | 930.679 / 65,515.24 | 726.034 / 64,183.56 | 1028.323 / 66,001.88 |
+| RV32IMF | unavailable | 452.677 / 97,344.80 | 522.880 / 96,500.88 |
+
+The RTL compares the predicted address and aligned MMIO blocks against the sum in parallel with address generation. It preserves the prefix network for PC increments, shortens buffered bus control and removes a redundant CSR bypass from queued issue. Small PHTs register the lookup index and delay the write to preserve read-first behavior. FP conversion and partial products now share work across existing stages. The tests below observed no additional cycles.
+
+### IPC and elapsed time
+
+The issue-order measurement counts rising edges after reset through the MMIO finisher's retirement, inclusive. It excludes the drain and following spin instruction. The control run counts through finisher acceptance as defined by `control.sv`. Times equal cycles divided by MHz. For A0 and Start the calculation uses their estimated maximum frequencies, giving those implementations the benefit of the estimate. For Final it uses the verified targets of 1000 or 520 MHz. The estimates assume identical bus latency in cycles at each frequency.
+
+| Workload | Commits | A0 cycles / IPC / µs | Start cycles / IPC / µs | Final cycles / IPC / µs | Throughput vs A0 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| RV32I issue_order | 15 | 50 / 0.3000 / 0.05476 | 52 / 0.2885 / 0.06904 | 52 / 0.2885 / 0.05200 | +5.30% |
+| RV32IM issue_order | 22 | 99 / 0.2222 / 0.10185 | 93 / 0.2366 / 0.12432 | 93 / 0.2366 / 0.09300 | +9.51% |
+| RV32IM control | 42,925 | 85,044 / 0.5047 / 87.488 | 77,480 / 0.5540 / 103.575 | 77,480 / 0.5540 / 77.480 | +12.92% |
+| RV32IMF control | 1,461 | unavailable | 12,787 / 0.1143 / 31.035 | 12,787 / 0.1143 / 24.590 | unavailable |
+
+RV32I retains a two-cycle penalty versus A0 on this short sequence. The higher clock covers that cost. The two control binaries produced the same 56 words as the host reference. Within each ISA the recorded commit traces matched byte for byte across revisions. IMF control throughput increased 26.21% from Start. The slowest of three measured FOC steps after warmup took 11,188 cycles (11.188 µs) on IM and 1,633 cycles (3.140 µs) on IMF. The corresponding contact steps took at most 9,035 and 1,418 cycles. See the [control kernels](#a0-a4-and-a5-matched-control-kernels) for inputs, compiler settings and measurement boundaries.
+
+These are short, local Core simulations and pre-layout timing estimates. Small positive margins leave routing and corner risk. The results do not establish post-route frequency, power, Tile or FPGA timing, full ISA compliance, external FP difftest or closed-loop deadlines.
+
+### Reproduction and checks
+
+Run commands in the project development shell. The equivalent split flow runs `just dump --flow yosys`, `nu synth/flow/synth.nu` and `nu synth/flow/sta.nu` with the same ISA, target and clock. The final reports are `build/core/yosys/<isa>/synth/{synth_stat.txt,synth_check.txt,NzeaCore.rpt}`. A subsequent STA run replaces these files.
+
+```bash
+CLK_FREQ_MHZ=1000 just sta --target core --isa riscv32i
+CLK_FREQ_MHZ=1000 just sta --target core --isa riscv32im
+CLK_FREQ_MHZ=520 just sta --target core --isa riscv32imf
+just test-match nzea_core BackStructuralTest
+just test-match nzea_core CoreSimTest
+just test-fp32
+just test-fp-retire
+just test-control
 ```
-前端 = 取指 + 译码（+BP 插件，基线没有）
-中端 = 分发/重排 + 提交（顺序端）    ← 多态点：in-order 中端 vs 未来 OoO 中端
-后端 = 执行 + 写回
+
+The 15 structural tests passed. The four integer suites covered 26 configurations. The aggregate invocation reached its time limit in RV64IM, which passed separately with `mill --no-server nzea_core.test.testOnly "*CoreSimTest" -- nzea_core.CoreSimTest.rv64im`. The FP probe passed 62,336 SoftFloat vectors. The retirement test passed 43 events, four traps and one IRQ in 1,614 cycles. Yosys reports out-of-range selects in the standalone imported HardFloat source. The numerical checks cover RTL simulation only.
+
+The following tests use the default generated RV32I modules. The SAT check proves misprediction agrees with the resolved PC comparison and MMIO agrees with the four default device windows. The PHT test checks 4,096 cycles against a read-first reference, including aliases, collisions and one-edge resets. In the old implementation a pending write could keep one entry trained across a one-edge reset. The new 64-entry table clears all counters. A separate comparison with two-edge resets matched the old table over 4,096 cycles.
+
+```bash
+root=$PWD
+(
+  cd build/core/yosys/riscv32i || exit 1
+  yosys -p "read_verilog -sv PrefixAdder*.sv LessThan_width32.sv Bru.sv MemPath.sv $root/nzea_core/test/address_match.sv; prep -top address_match -flatten; opt_clean -purge; sat -verify -prove mismatch 0 -show-inputs"
+  iverilog -g2012 -s pht_lookup -o /tmp/nzea-pht.vvp Pht.sv "$root/nzea_core/test/pht_lookup.sv"
+  vvp /tmp/nzea-pht.vvp
+)
 ```
 
-- in-order 是同一合同的退化实现：ARF 当 PRF，无 RAT/ROB，提交=顺序完成。
+The local `build/ghz/` directory contains A0 dumps (`a0-riscv32i`, `a0-riscv32im`), the Start dumps (`start/{i,im,imf}`), original reports (`a0-{i,im}`, `base-riscv32{i,im}`, `base-imf`) and mapping controls (`a0-new-{i,im}`, `maponly-{i,im}`, `newmap-start-f`). Start has no independent Git revision. Preserve those ignored snapshots to repeat that comparison. Generate A0 dumps from the archived revision with `mill --no-server nzea_cli.runMain nzea_cli.Main --target core --isa riscv32i --flow yosys` and its IM equivalent. To measure a saved dump, set the appropriate `CLK_FREQ_MHZ` and run `nu synth/flow/synth.nu "$dump" "$out"` then `nu synth/flow/sta.nu "$out"`. For the original mapping, export `ABC_SCRIPT="+strash;dch;map -B 0.9;topo;stime -c;buffer -c -N 24;upsize -c;dnsize -c;stime,-p;print_stats -m"` before synthesis. Unset it for the mapping controls and final results.
 
-## 当前结构
+`build/ghz/count.sv` and `count.log` record the six issue runs. The bench uses `issue_order.sv` with `IU=102`, `DU=6`, `HAS_M=0` or `1` and `WORDS` from `build/control/issue-riscv32{i,im}/code.hex`. Count each `resetN && commit` and sample `cycle + 1` on the MMIO commit. For A0 compatibility the bench checks store-tag stability only while ACKs are outstanding and omits redirect probes in unused call/IRQ tests. The normal matrix retains all checks. With drain included the original harness reports 55 / 57 / 57 cycles for I and 104 / 98 / 98 for IM. Raw control outputs and traces are under `build/control/{a0,im,ghz-im,f,ghz-f}/`. Run `A0_RTL=build/ghz/a0-riscv32im just test-control` to include A0.
 
-```
-nzea_core/src/
-  NzeaCore.scala        顶层：sim 时三个总线接 DPI 桥；--sim false 时把 ibus/dbus/commit 暴露为端口（综合顶层）
-  front/                Front（取指 + 译码，两段之间的流水寄存器由它 own，受 flush 控制）
-    ifu/                Ifu（pc/epoch，一次一个请求，预测随取指）/ IbusUser（user = {pc, next_pc, epoch}）
-    idu/                Idu（PLA 译码 + 立即数成形 + 源寄存器号）/ inst/（Insts 类型与模式形状 ｜ InstI、InstM 指令行，各自 rows(xlen) 选行）/ DecodeTables（真值表 → PLA）
-  middle/               Middle（三级：Isu / Exu / Wbu + 两个边界寄存器 + 共享寄存器文件 rf）/ ExecSlot（IS/EX 载荷）
-    rf/                 Arf（GPR 文件：两读口 + 一写口，纯存储）/ CsrFile（机器态 CSR：组合读（含写穿透），写随提交）
-    isu/                Isu（读 + 组装，纯组合；写 IS/EX 写侧）+ OperandRead（寄存器读与等待）+ Assemble（uop 组装）；issue.pulse
-    exu/                Exu（读 IS/EX 读侧，把 slot 呈现为后端 uop 视图）+ Dispatch（分发 + 完成合并）+ Completion（完成路径 + LSQ）+ Forward（前递网络）+ Lsq；uop.pulse
-    wbu/                Wbu（写回寄存器：提交、flush、redirect 的源头，驱动文件的写面）；retire.pulse
-  back/                 执行单元与契约：IntFace / MemFace / QueueFace / IssueSlot / IssueUop / PathResult / OpWindow / RetireEvent / BpUpdate
-    int/                IntPath（ALU/BRU/MUL/DIV/SYSU + 分支计数）/ Fu（FuType 与 IntOp 窗口）/ FuOps（各 op 编码）/ Mul / Div
-    mem/                MemPath（LSU：请求保持 + 响应 tag 匹配）/ LsuOp（LsuOp 与 MemOp 窗口）/ DbusUser
-  isa/                  跨段 ISA 级类型：Backend / CsrType / Gpr / Operands（操作数形态 Srcs）
-  stats/                仿真计数器声明与 schema（CoreStats / Counters）
-```
+## Current pipeline
 
-- 编码机制在 `nzea_rtl/src/stdlib/Encoding.scala`：`Encoding` 是"字段编码"，`Encoding.OneHot` / `Encoding.Sequential`
-  把 `lit` 从声明序导出来（不再手写 `1 << n`），`Encoding.Column` 是窗口列；`OneHotSet`（挂在 enum 伴随上）提供
-  整套 `mux1H`。
+- [Core](../nzea_core/src/Core.scala) exposes instruction and data buses, interrupts, commit and trap traces. [NzeaCore](../nzea_top/src/NzeaCore.scala) owns the simulation bridges. The integer matrix is RV32I, RV32IM, RV64I and RV64IM, with sequential fetch or bimodal prediction and None, Commit or Execute bypass. RV32IMF adds a serialized FP32 path and a retirement trace. These tests do not establish ISA conformance.
+- Front owns IF/ID. The IFU sends PC, prediction, fall-through, PHT count and epoch with each request. It increments the current PC in parallel with branch resolution. A redirect changes epoch and drops younger fetch metadata. IDU validates instruction patterns and operation windows against [CorePlan](../nzea_core/src/back/uop/CorePlan.scala) before lowering.
+- Middle owns ID/IS, EX/WB and the architectural GPR and CSR files. ISU places four ready operands before issue. The execute slot and physical completion queue (CQ) entries publish writers. A reader waits for a matching unarmed offer. In queued mode a second writer to the same nonzero GPR waits until the old producer transfers from CQ to WB. Its value is still a RAW source on that edge, subject to bypass policy. Accesses to a CSR with an older writer also wait. The retiring write uses the register file commit path. No renaming or out-of-order issue is required.
+- Back owns IS/EX and accepts one instruction at a time in program order. With `lsqDepth=0` it holds the slot until completion. A power of two of at least two builds the CQ for **all** instructions. A full CQ can replace a retiring head in the same cycle. Only the oldest completed entry can retire.
+- In queued M configurations, MUL and DIV reserve a CQ slot at launch. MUL can start every cycle and returns three edges after acceptance. DIV retains its operands. A coincident MUL wins the shared result port; DIV holds its result and refuses a new start until served. A retirement flush kills both units and pending results. I-only designs omit both units; blocking designs omit the tagged result port.
 
-## 合同（跨模块）
+## Recovery and memory ordering
 
-- 前端→中端 `IduOut`（**架构级**）：`pc / next_pc / fall_through / imm / rd_index / rs1_index / rs2_index / srcs（操作数形态）/ backend / op 窗口 / csr_addr`。
-  译码只出"指令是什么"；ARF 读与操作数槽位解析在中端发射拍完成（`Srcs.resolve`），读到的就是文件当时的内容。
-- 中端→后端 `IssueUop`（**就绪操作数**）：三个槽位 + `pc`/`next_pc`/`fall_through`/`imm`（结构用途）+ `backend`
-  + `op` 窗口 + `csr_type`/`csr_rdata`。`next_pc` 是取指预测的下一 pc（基线 = 顺延），`fall_through` 是该指令自己的
-  `pc + 4`（`constAdder(pc, 4)`，取指端算好后经 user 字段随响应回送）——两者都随取指携带，后端任何阶段都不重建 `pc+4`。
-  后端不做源选择，只按自己的 op 读槽位：
-  ALU 读 a/b；BRU 比较 a/b、JALR 用 a 当目标基址；SYSU 的写数据与"零源不写"判定读 a；MUL/DIV 读 a/b；
-  LSU 地址 = a+b、store 数据 = c。
-- 后端→中端 `PathResult`（完成通道，Valid）：`data / next_pc / csr_type / csr_data / is_mmio / is_branch /
-  pred_next_pc`。后端**没有流水状态**：uop 由中端的 IS/EX 寄存器按住，完成载荷由中端的写回寄存器采样；误预测
-  比较（`is_branch & next_pc =/= pred_next_pc`）也在那个寄存器上做，不在后端的组合锥里。
-- 中端→前端：`redirect`（Valid，显式事件，同时是唯一让 `Ifu` 自增 epoch 的原因）+ `flush`（广播，给流水寄存器）。
-- 后端窗口：`IntOp` = `fuOp | fuType`，`MemOp` = `LsuOp`；二者低锚定、互相别名，共享 `op` 字段的宽度 = `OpWindow.Width`。
-- 中端→顶层 `commit`（`CommitMsg`）：架构状态变化的轨迹（`next_pc`/`rd_index`/`rd_value`/`is_mmio`/`csr_valid`/
-  `csr_addr`/`csr_data`）。CSR 报的是**架构事实**（地址 + valid），不是内部的 `CsrType` 编码，所以消费者（debugger、
-  仿真器桥）不需要知道 core 的 ISA 类型；core 本身无 DPI。
+[BRU](../nzea_core/src/back/int/Bru.scala) resolves once at the first execute cycle. JALR clears bit zero after addition. A misprediction cancels the fetch buffer, IF/ID and ID/IS only. The branch and all older CQ entries remain live, even when the queue is full. WB never redirects the same branch again. Timer interrupts and MRET redirect at retirement, outrank a simultaneous branch and also cancel IS/EX, CQ and long arithmetic. The architectural next PC is retained for interrupt EPC and tracing. Bimodal training is registered at resolution, not retirement; a later interrupt can still squash a trained instruction.
 
-## 基线行为
+[MemPath](../nzea_core/src/back/mem/MemPath.scala) separates six-bit bus identity from CQ identity. Load tags 0–31 remain owned until the actual response, including after a squash. The next occupied tag stalls allocation rather than aliasing it. Store tag 32 cannot complete a load. Stores and MMIO wait for older CQ entries to leave; a pending MRET blocks all new requests. A store may retire at request acceptance. Every LiteBusRW transaction must receive exactly one response echoing its `user` and `id`, including stores on a bare Core. [DCache](../nzea_cache/src/DCache.scala) forwards actual downstream write acknowledgements and preserves a stalled load response. At 32 outstanding stores the Core stops issuing writes. Neither store credits nor load ownership are released on a flush. FENCE blocks younger issue until all earlier data responses arrive; it does not wait for physical device activity.
 
-- **流水线：IF / ID / IS / EX / WB，五级四个寄存器**（`pipelineConnect` 拥有 IF/ID、ID/IS、IS/EX 三个，均为
-  `name` 显式的弹性寄存器；WB 是朴素 `Reg`，因为它的条目是“取消别人的那一条”，不被取消也无反压）：
+## Return prediction
 
-  | 级 | 寄存器 | 在哪 | 级内组合 |
-  |---|---|---|---|
-  | IF | `ifu.pc` + 总线往返 | Ifu | 请求/响应、epoch 甄别、预测（`pc+4`）随请求携带 |
-  | ID | `ifid`（指令字） | Front | `Idu` 的 PLA + 立即数 |
-  | ID/IS | `idis`（译码载荷） | Middle | 寄存器读与组装（`OperandRead` + `Assemble`，即 `Isu`） |
-  | IS/EX | `isex`（`ExecSlot`） | Middle | uop 视图（`Exu` 读侧）+ 执行（IntPath/MemPath 组合） |
-  | EX/WB | `wb`（结果） | Middle | 写回：`arf`/`csr` 写 + commit + flush/redirect 广播 |
+`just dump --target core --isa riscv32im --flow yosys --bpu bimodal:64:16+ras:8` selects the [RAS](../nzea_core/src/front/ifu/bp/Ras.scala). Tile accepts the same override. Defaults remain `bimodal:64:4` without a stack. With a stack, a BTB pop bit shares its tag's read-first timing. Only a tagged pop with a nonempty stack overrides the ordinary prediction. An empty stack falls back to bimodal prediction. A full push replaces the oldest entry.
 
-  后端的“级数”完全由单元自己声明（ALU/BRU/SYSU 组合、MUL 3 拍、DIV 多拍、LSU 变长）。
-- `pipelineConnect` 的 flush 策略显式化（`FlushHandover`）：前端 IF/ID 取 `Consume`——它的生产者是总线响应，
-  响应被拒会挂在总线上堵住下一拍；中端两个寄存器取 `Refuse`——它们的生产者是同级流水，拒收让取指不在被杀的路上
-  白取一个词。（实测：若把中端也改成 `Consume`，每次 flush 多花≈1 拍；若把前端改成 `Refuse`，每次 flush 也多花≈1 拍。）
-- 顺序单发射；取指预测 = 顺延（always-not-taken）。预测与顺延值随取指走完全程（`FetchedInst`→`IduOut`→`ExecSlot`→
-  `IssueUop`），BRU 用预测与解析结果对照（基线下该对照折叠成 `offset =/= 4`，目标加法器不进 redirect 的 valid
-  锥）；分支在 BRU 解析后 flush + redirect；无 BPU。BP 落地时替换 `Ifu` 里那一个预测值，管道其余不动。
-- 中端两槽：`idis`（译码载荷，还没有操作数）与 `isex`（`ExecSlot`：就绪 uop + `rd_index`/`csr_addr`；后端只看到
-  它反推出的 `IssueUop`）。两个寄存器与 `pipelineConnect` 都在 `Middle`：`idis` 夹在 `Isu`（读 + 组装：`OperandRead`
-  的操作数读取与 `Assemble` 的 uop 组装，与前端 `Idu` 同规矩）与前端之间，`isex` 的写侧是 `Isu` 的、读侧是 `Exu` 的
-  （`Exu` 把 slot 呈现成后端 uop 视图：角色位、`csr_type`、`csr_rdata`），即每个寄存器都夹在两个流水级之间，而不是
-  某个单元内部。载荷在后端 uop 完成的那拍搬入 `isex`
-  并在同一拍读寄存器：此时写口上正是那条在途指令的写，读一次就是对的。载荷读的正是这条指令写的寄存器时，
-  搬运晚一拍（写口下一拍才到），即 "读永远正确" 的代价。共享的 `Arf`/`CsrFile` 挂在 `Middle` 下：读面面向 `Isu`
-  （Arf）与 `Exu`（CSR，地址随 slot），写面由 `Wbu` 驱动。
-- 前递网络是一个按档位裁剪的源清单：`BypassLevel` 取转发阶梯的年轻前缀——`Commit` 档 = {提交中的写}，
-  `Execute` 档 = {完成中的结果, 提交中的写}（冲突取年轻者），`None` = 空。源各自进 `back.Bypass`（完成结果在
-  back 本地，提交写经 `BypassBus` 从中端带来），逐读口给 `ValidIO`；`OperandRead` 以 `valid ? bypass : arf` 选择。
-  `Arf` 是纯存储（无写穿透 mux）。
-- 等待与源清单对偶：网络上没有的层就是读要等的层——不到 `Execute` 档读在飞执行槽则等，不到 `Commit` 档读提交中的写
-  则等；被覆盖的等待项连同比较器在构建期折叠。
-- CSR：地址随 IS/EX 槽锁存（`isex` 的 `csr_addr` 字段），读是组合读，写只发生在提交拍；flush 不污染架构状态。
-- 总线纯 Decoupled：取消/甄别全在 master 侧（取指用 epoch、LSU 用请求 tag）；reset 期间的流量拒绝是 fabric 的职责。
-- 异常/中断：**不做**。`--flow verilator` 时每个计数器一个 `public_flat_rd` 黑盒（模块名即计数器名），名字由声明处的
-  scope 拼成：`stat_core_middle_cycle` / `stat_core_middle_inst_commit`（`Wbu`）与 `stat_core_back_int_bp_branch` /
-  `stat_core_back_int_bp_mispred`（IntPath），派生 `ipc` / `accuracy`，schema 随 dump 一起产出（见
-  `stat-schema.md`）。
+JAL/JALR writing `x1` or `x5` push the fall-through. JALR with a link base different from `rd` pops first, including coroutine transfers between link registers. The stack changes on the registered resolution event, not fetch. A normal redirect retains it; a retirement redirect clears it, including a simultaneous update. This avoids speculative checkpoints but cannot always predict a very short callee or consecutive returns in time. Simulation counters split resolutions and misses by conditional, plain JAL, plain JALR, call, return and coroutine.
+
+## Local verification (2026-12-16)
+
+`NZEA_FULL_MATRIX=1 just test nzea_core` passed 48 configurations (four ISAs × depths 0/4 × three bypass levels × two prediction modes), plus RV32IM at depths 2 and 8 and twelve predictor cases (62 total). The latter compare 64:16 with and without RAS(8) and exercise blocking RAS(1/3) on both XLENs. `ras_order.sv` checks wrap, overflow, underflow, replacement and clear priority against a reference stack. `ras_hints.S` checks JALR hints and `branch_irq.S` interrupts a live stack. [CoreSimTest](../nzea_core/test/src/CoreSimTest.scala) assembles ISA-specific ELF programs and uses Icarus on generated RTL. Selected configurations add focused checks for full CQ replacement, stale loads across tag wrap, coincident MUL/DIV results, cancellation, one-cycle reset and a vectored interrupt racing a jump.
+
+`fence_order.S` holds off acknowledgements until 32 stores are outstanding, then checks a 33rd write and two loads separated by fences. RV32IM passed in 152 cycles with the test bus and 167 with the generated Tile DCache inserted. In `mem_order.S` an IRQ at cycle 160 and MRET at 169 leave a store outstanding; the last ACK arrives at 189 and FENCE retires at 192. `just test nzea_cache` checks hit/ACK arbitration, stalls, misses and uncached reads.
+
+`issue_order.S` cycles at depth 4, Execute bypass, Bimodal(64, 4):
+
+| ISA | Original | Tagged M units | Early redirect | Same-edge GPR reuse |
+| --- | ---: | ---: | ---: | ---: |
+| RV32I | 55 | 62 | 60 | 57 |
+| RV32IM | 104 | 103 | 101 | 98 |
+| RV64I | 58 | 64 | 62 | 60 |
+| RV64IM | 138 | 137 | 135 | 132 |
+
+On RV32I the second `x5` writer now issues at CQ departure (pulse cycle 35); `addi x18` takes the departing `lui` result at 49. The final MMIO request moves from 59 to 56. Both I-only cases remain two cycles slower than the original. Do not relax irrevocability to recover these cycles.
+
+`ras_calls.S`, RV32IM, depth 4, Execute bypass, unstalled instruction bus, 16 calls and 16 returns. Cells show **misses / lost execute cycles** from resolution to the next correct-path instruction (excluding the two endpoints). The original trace excludes younger wrong-path instructions. Only the last two rows isolate the RAS.
+
+| Predictor | Call | Return | Conditional | Cycles |
+| --- | ---: | ---: | ---: | ---: |
+| Original 64:4, WB redirect | 10 / 70 | 13 / 91 | 3 / 21 | 326 |
+| Early redirect 64:4 | 10 / 50 | 13 / 65 | 3 / 15 | 274 |
+| Early redirect 64:16 | 6 / 30 | 10 / 50 | 3 / 15 | 239 |
+| Early redirect 64:16 + RAS(8) | 6 / 30 | 2 / 10 | 3 / 15 | 199 |
+
+`just sta --target core --isa riscv32im`, 2 ns constraint, icsprout55 H7CL typical corner:
+
+| Design | Cell area | Setup slack (ns) | Hold slack (ns) |
+| --- | ---: | ---: | ---: |
+| Original | 60642.68 | 0.971 | 0.067 |
+| Tagged M units | 60411.68 | 0.871 | 0.067 |
+| Early redirect, parallel PC increment | 60409.44 | 0.662 | 0.067 |
+| Store credits and FENCE | 60439.40 | 0.675 | 0.067 |
+| Same-edge GPR reuse, default 64:4 | 60404.12 | 0.663 | 0.067 |
+| 64:16 before same-edge GPR reuse | 66305.68 | 0.636 | 0.067 |
+| 64:16 + RAS(8) before same-edge GPR reuse | 68631.64 | 0.614 | 0.067 |
+
+For the matched predictor experiment, dump with `--bpu bimodal:64:16+ras:8 --outDir build/ras/on`, then run `nu synth/flow/synth.nu build/ras/on` and `nu synth/flow/sta.nu build/ras/on/synth`. Use `bimodal:64:16` and `build/ras/off` for the control.
+
+Early redirect trades setup margin for fewer recovery cycles. See the matched control kernels below for the workload comparison. No power measurements are available.
+
+`just sta --target tile` (RV32I) before → after write acknowledgements: whole-Tile area 1323047.56 → 1324051.36, core setup slack +0.175 → +0.324 ns, core hold +0.067 ns and RAM setup/hold +1.250/−0.205 ns. After same-edge reuse, area is 1323778.64 and core setup/hold is +0.232/+0.067 ns. The SRAM data-input hold violation persists (TNS −96.893 → −96.806 ns); the Tile is **not** timing-clean. Inspect `build/core/yosys/riscv32im/synth/NzeaCore.rpt`, `build/tile/yosys/riscv32i/synth/NzeaTile.rpt` and `synth_stat.txt` in each report directory.
+
+## Roadmap measurements
+
+### A0–A4 integer execution
+
+The working tree is based on `ba5b4b699b5afa2b09e774b19e8d347ea3ad67db`. The original A0 dump predates the uncommitted pipeline changes. Preserve `build/a0/rv32im` for comparisons. `build/a0/core-matrix.log` and `build/a0/a1-matrix.log` record the initial matrix and the plan migration. The 62-case matrix above predates the optional F path. The final CQ4 runs checked the actual `.text` words of all four `issue_order` ELFs, including four M instructions only on IM, ADDW only on RV64 and no compressed words. They reproduced 57, 98, 60 and 132 cycles respectively. Per-ISA ELF hashes and logs are in `build/control/issue-riscv*/`.
+
+`just test-match nzea_core ConfigTest` passed 11 tests and `just test-match nzea_core DecodeTest` passed 15. CorePlan resolves the ISA-specific op windows and unit timings. CompletionPlan rejects illegal depths and sizes the ring tags and forwarding columns. The decode checks reject overlap and missing implementations. Generated I/IM designs omit the F unit and trace, I omits MUL/DIV, and depth zero omits the CQ. The original and current RV32IM `Idu.sv` files are byte-identical (SHA-256 `2256af0d917d11aa0e0c8a7b85244a584c5bd00be9bc4ba5d7985346bf3ea3ba`).
+
+The A2 tests above require one response per accepted write as well as per read. The external subject shims and remu DPI bridge use `BusDpiDevice` for this contract. Bare Core integrations must also echo user and id. The remu RV32IM `microbench [test]` run passed all ten cases with `backend=nzea difftest=remu`. A full `robot_ik` run was stopped at tick 400 of 1100 and contributes no result.
+
+`long_result.sv` launches three consecutive multiplies (II 1), checks a held DIV losing arbitration and exercises kills. The A3 limiting path runs from a registered partial product row to the product register (`build/a3/NzeaCore.rpt`). With early recovery and same-edge reuse the critical path moved to the fetch address and BTB read PC (`build/ghz/base-riscv32im/NzeaCore.rpt` at 1 ns). See the area and slack table above.
+
+### A0, A4 and A5 matched control kernels
+
+`just test-control` builds both ISAs and compares the emitted output words against a host build. `A0_RTL=build/a0/rv32im CONTROL_RAS=1 just test-control` includes the saved WB-redirect Core and three predictor variants. Omit `A0_RTL` when the archived dump is unavailable. Logs, disassembly, hashes, execute and commit traces, raw windows and floor(log2(cycles)) histograms are under `build/control/` and `summary.json`. Verilator drives the Yosys Core with separate one-cycle instruction and data responses, no caches, the existing two-entry fetch skid buffer, CQ4 and Execute bypass. Timing uses accepted writes to the BenchTimer start and stop addresses. Each simulation has a five-second wall limit.
+
+[step.cpp](../nzea_core/test/control/step.cpp) uses four inputs from the historical FOC loop and four fixed tool positions for the robot contact, sensor lag and displacement calculation. The first step of each kernel warms up the machine. The FOC window omits input generation and checksum. Both builds retain the FOC square root iteration and use 14 Newton iterations for the contact radius in place of the robot library square root. This sample excludes IK, world simulation and physical I/O. Its cycle counts have different boundaries from the historical whole programs.
+
+Clang 21.1.8 uses `-O2 -ffp-contract=off -ffreestanding -fno-exceptions -fno-rtti -mno-relax`, with rust-lld and the project shell's RV32IM compiler builtins. The host uses g++ with contraction off. All 56 output words matched bit for bit in all six runs. The RV32IM runs have identical 42,925-row traces including 1,428 M instructions. Trace fields are next PC, GPR destination and effective data, MMIO and qualified CSR writes, from reset to finisher acceptance. RV32IMF retired 1,461 instructions including 1,080 F instructions. These are local comparisons with no remu difftest.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| RV32IM / ilp32 ELF | `786c4a4120b7494ea4ecde690e8838d5b26f7caa0bcfa85c87bbe78611c27a3e` |
+| RV32IMF / ilp32f ELF | `5d163844eb161d426427c603a5161fddd0d2fd5e23fad42f046151372b20a7c3` |
+| All five IM traces | `768cb680e829f471f9ae2d385778765767d96b84ed4fa6b9242336907e9ab22e` |
+
+| Core and predictor | FOC cycles after warmup | Contact cycles after warmup | Whole run cycles |
+| --- | --- | --- | ---: |
+| A0 IM 64/4 | 12168, 12359, 12356 | 8836, 9293, 9732 | 85044 |
+| IM 64/4 | 10979, 11188, 11183 | 8186, 8628, 9035 | 77480 |
+| IM 64/16 | 10409, 10568, 10603 | 7811, 8223, 8595 | 73425 |
+| IM 64/16 + RAS8 | 10264, 10448, 10483 | 7751, 8173, 8520 | 72561 |
+| IM 128/16 + RAS8 | 10269, 10453, 10493 | 7766, 8168, 8510 | 72591 |
+| IMF 64/4 | 1631, 1633, 1631 | 1365, 1365, 1418 | 12787 |
+
+Whole-run branch losses pair each retired instruction with its first execute cycle and count intervening cycles before its correct successor executes. The cells give misses / intervening cycles. No coroutine occurred in this sample. The larger PHT added 30 cycles in total. Keep the original defaults.
+
+| IM predictor | Conditional | Plain JAL | Plain JALR | Call | Return |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A0 64/4 | 3031 / 21278 | 193 / 1351 | 629 / 4403 | 762 / 5381 | 761 / 5347 |
+| 64/4 | 3034 / 15170 | 193 / 965 | 629 / 3145 | 762 / 3810 | 761 / 3805 |
+| 64/16 | 2440 / 12200 | 167 / 835 | 438 / 2190 | 762 / 3810 | 761 / 3805 |
+| 64/16 + RAS8 | 2440 / 12200 | 167 / 835 | 438 / 2190 | 762 / 3810 | 588 / 2940 |
+| 128/16 + RAS8 | 2448 / 12240 | 164 / 820 | 439 / 2195 | 762 / 3810 | 588 / 2940 |
+
+### A5 floating point
+
+`nzea_core/test/fp32/check.py` has a standalone HardFloat probe with SoftFloat comparison. The recorded run passed 62,336 vectors and synthesized through the repository Yosys flow. The current standalone probe in `build/fp32/synth/` uses the classic mapping. Its area is 19,709.76 and setup/hold slack is −0.070/+0.072 ns at 2 ns (482.989 MHz equivalent). The earlier staged probe had area 19,950 and slack −0.324/+0.078 ns at 2 ns. Keep two other runs separate. The earlier registered implementation (`registered.rpt` and `registered-stat.txt`) has area 18,095 and setup slack −3.911 ns. The alternate mapping (`remap/`) has area 22,554.28 and slack −0.193/+0.081 ns at 2 ns. A standalone CVFPU probe used official `openhwfoundation/cvfpu` develop commit `e02e0ad8d9871d0ac3ba032151d9049141a2ea27` with `common_cells` 1.40.0. It provides the `RV32F` feature set, selectable `TH32` divider and valid/ready interface. The project Yosys 0.68 flow rejects `fpnew_pkg.sv` at line 50 (`unexpected '['`), before elaboration. This candidate therefore fails the current synthesis-flow gate. The probe and dependency were kept in `/tmp`.
+
+`just test-fp32` uses SHA-256 pinned Berkeley HardFloat Release 1 and SoftFloat 3e. The generator caches the archives under `build/fp32/` and extracts them in a temporary directory. The probe tests five rounding modes, exceptional values, subnormals, conversions, comparisons, fused operations, stalled returns and cancellation. Only the imported vendor source has Verilator width diagnostics disabled.
+
+The RV32IMF front end adds 26 decode rows. [FpIssue](../nzea_core/src/back/fp/FpIssue.sv) waits for older instructions to retire and holds one reservation through writeback. Arithmetic, FLW/FSW and FP CSR accesses share this serialization point. Only retirement updates the 32 × 32 FPR file, FCSR, accrued flags and FS dirty state. GPR x0 stays hardwired and FPR f0 is writable. The FP trace reports the destination, write enable, data, post-retirement FCSR and dirty event. Disabled FS and reserved rounding modes take a synchronous illegal-instruction trap.
+
+`just test-fp-retire` checks 43 ordered FP events, four illegal-instruction traps, wrong-path suppression and a timer interrupt coincident with FDIV retirement. The handler reads f25 before MRET and the resumed code reads accumulated flags. The ELF (`5ac269087aa55cb3aed56a86bd710ad8c80698e001802d3db8d7f0dfb3e091f1`) took 1,614 cycles on the cacheless TCM Tile with CQ4 and 1,613 with depth zero and 64/16 + RAS8. The Verilator Core with counters also passed lint. External F difftest support was not assumed.
+
+Before the [Core timing work](#core-timing-at-1-ghz), the integrated RV32IMF Core occupied 93,497.60 area units. At 2 ns, setup/hold slack was −0.427/+0.067 ns with the worst path from FP operand A bit 12 to encoded result bit 27. At the assumed 50 MHz the slowest measured IMF FOC calculation takes 32.66 µs. It leaves 867 cycles of the illustrative 20 kHz period before I/O and scheduling costs.
+
+### A6 local memory experiment
+
+Run `just test-tcm` in the development shell. The Yosys-shape RV32I Tile at working tree base `ba5b4b69` uses 50 MHz, CQ4, execute bypass, bimodal 64/4 and synchronous platform RAM with its clock tied to the core. Results are from Icarus with self-checks, without difftest. The script archives disassembly, ELF hashes and per-mode logs under `build/tcm/{check,direct}/`. The assembly builder uses Clang with `-march=rv32i -mabi=ilp32 -mno-relax` and rust-lld. The same step ELF (`ea0696f94b354fd6e9d1d941f7d9302b3e511d91eeb75bd81c3034fe3ba33198`) runs in every placement.
+
+`--tcm true` adds two unified, single-port, byte-writable banks. ITCM covers [0x20000000, 0x20008000) and DTCM covers [0x20008000, 0x2000c000). Both masters can access either bank via round-robin arbitration. Each bank accepts one request per available response slot, with a registered response and echoed tag. Reset invalidates the response and leaves storage untouched. Software copies code from boot RAM, initializes data, drains writes with FENCE and enters a previously unfetched destination. Live code patching and FENCE.I are outside this test. Local windows use the uncached single-beat path and never allocate refill lines. The cache controllers still impose overhead. UART and I2C windows conservatively carry the read-side-effect attribute. Both device classes are MMIO in the trace.
+
+Each step calls a copied loop with three dependent read/increment/write groups and a fence. Data advances from 7 to 61 over nine calls. The table separates the first call from the following eight BenchTimer windows. Bins are floor(log2(cycles)). Conflicts count cycles of simultaneous I/D requests to ITCM across all nine windows.
+
+| Caches | Code / data | First | Min | Max | Sum | Bin counts | Conflicts |
+| --- | --- | ---: | ---: | ---: | ---: | --- | ---: |
+| Default | RAM / RAM | 283 | 55 | 75 | 466 | 5×7, 6×1 | 0 |
+| Default | ITCM / DTCM | 155 | 113 | 123 | 914 | 6×8 | 0 |
+| Default | ITCM / ITCM | 155 | 113 | 123 | 914 | 6×8 | 0 |
+| Off | RAM / RAM | 231 | 220 | 231 | 1771 | 7×8 | 0 |
+| Off | ITCM / DTCM | 62 | 48 | 62 | 398 | 5×8 | 0 |
+| Off | ITCM / ITCM | 64 | 49 | 64 | 407 | 5×7, 6×1 | 72 |
+
+The first call includes cold instruction fetch. The data word was initialized before timing. These measurements use the platform RAM model and do not bound DDR interference. The best warm cache hit path beats the uncached single-beat path with caches enabled. Keep TCM opt-in. The IM and IMF control ELFs have 29,280 and 2,200 bytes of text, 1,028 and 1,116 bytes of read-only data, and 48 bytes of initialized data each. IM also has 744 bytes of unwind tables. The deepest observed stack stores were 132 and 60 bytes below the initial stack pointer. These small programs fit the proposed banks. They do not establish the maximum stack or full application footprint.
+
+For the cacheless Tile, run `nu synth/flow/synth.nu --target tile build/tcm/direct` and `nu synth/flow/sta.nu --target tile build/tcm/direct/synth` after the test. The resulting `synth_stat.txt` and `NzeaTile.rpt` give area 1025037.38 including six 8192 × 32 SRAM macros, four for platform RAM and one for each local bank. Half of the DTCM macro is unused. Core setup/hold slack is −0.917/−0.199 ns at 2 ns. The limiting setup path runs from DTCM Q[16] to a crossbar response register. RAM slack is +1.250/−0.205 ns. Cached TCM synthesis reached the 60-second limit during ABC and yielded no timing result. Neither the area difference from the cached baseline nor the timing difference isolates TCM cost.
+
+### A7 interrupt response
+
+The same recipe runs `tcm_irq.S` (SHA-256 `dfb9e942d611810bdc7754bc19e3b473a5d0df3d692de81c98efa4dce85ba930`). Each run arms eight CLINT interrupts 38 through 45 ticks after reading mtime at 10 MHz. A load loop supplies interference. The monitor checks cause, handler address, increment, MRET destination and completion count. Times run from the rising MTIP edge to retirement of the indicated instruction. Resume counts cycles after MRET to the next normal retirement.
+
+| Caches | Code / data | Trap | First handler | MRET | Resume | Same-bank request cycles |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Default | RAM / RAM | 0–18 | 10–42 | 20–75 | 9–13 | 0 |
+| Default | ITCM / DTCM | 0–14 | 31–45 | 55–69 | 32–41 | 0 |
+| Default | ITCM / ITCM | 0–14 | 31–45 | 55–69 | 32–41 | 0 |
+| Off | RAM / RAM | 0–29 | 23–54 | 56–87 | 22–41 | 0 |
+| Off | ITCM / DTCM | 0–2 | 10–13 | 17–20 | 10–13 | 0 |
+| Off | ITCM / ITCM | 0–3 | 10–14 | 17–21 | 10–13 | 223 |
+
+All 48 events returned. These are observations, with no WCET guarantee.
+
+### A7 control-device traffic
+
+`just test-arm-io` runs two single-frame traces with the generated Verilator Tile, actual 400 kHz I2C masters, CLINT and DTCM. The 50 MHz RV32I configuration has both caches off and fetches from bridge RAM. The fixture supplies deterministic range and waypoint words at the DPI boundary and checks every address, data word, byte mask and count. The program follows the register sequence in remu's `robot_arm/src/main.rs` and embedded HAL. It copies every eighth range to a target to check the data path. It omits perception, IK, telemetry and MuJoCo world simulation. The ELF hash is `ed9112c74710013ba5ddbf914738928fdc5c6c9917a91dbe3be5e89955de7d98`. Logs are in `build/tcm/arm/arm_io-{0,8}.log`.
+
+| Waypoints | SEQ request to COMMIT | First range sample to COMMIT | Last range sample to COMMIT | Margin at 16 ms | Misses |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 608236 | 588034 | 67559 | +191764 | 0/1 |
+| 8 | 813364 | 588034 | 67559 | −13364 | 1/1 |
+
+The application defines `TICK_MS = 16` in `remu_app/bins/robot_arm/src/main.rs`. At 50 MHz that allows 800,000 cycles per frame. The controller reads 64 ranges from the default scan model and publishes seven joint targets plus a gripper target followed by ARM COMMIT. The model refreshes the scan on demand after a commit. No motor PWM latch is exposed by this device contract.
+
+Sample is the scan DPI read at the I2C turnaround. The first range load retired 4,630 cycles after sampling. Its first DTCM reload for output retired at +525,146 cycles after collecting the full scan. Output is the ARM COMMIT write at the far end. The measured interval starts at the first accepted motion SEQ request. A timer event during that read took 7,774 cycles to trap and 7,795 to first handler retirement in both cases. An irrevocable transfer defers the interrupt. The 8-point case already exceeds the period by 267.28 µs. The 0-point headroom excludes control computation. External response stalls, clock-domain delays, interrupts at other phases and application execution still have no proven bound.
+
+The original combinational I2C read invoked the DPI function 125 times during one address ACK. This could relatch a motion command inside a single frame. A registered call one edge before the data phase reduced this to one call per transaction. The replay rejects repeated reads.
 
 ## 基线测量（2026-09-29）
 
@@ -126,21 +280,3 @@ nzea_core/src/
   别名到 `ibus_req_bits_addr` 端口寄存器；上一步的最差键是 IS 拍 `pc+4` 1.156，已随加法器消失），面积 21535.08（+0.57%）；
   64i 最差 1.359 ns（`src_b/c` 1.415 → 1.359），面积 43078.28（+1.54%）；flop 32i 1732 → 1796（+64，均为 ifid/idis
   携带 `next_pc`）。
-
-## 挂载顺序（每步正交、独立验证）
-
-1. 基线（无 BP in-order）→ 验证三段合同 ✅
-2. 挂 BP：前端取指器加回 PHT/BTB/RAS（合同点在 `Ifu` 内部）——M2a（`Bimodal` = PHT + BTB）已落地，见
-   `goal/branch-prediction.md`；RAS 与 TAGE 待续
-3. 挂 OoO 中端：RAT+PRF+ROB+IQ 重写 `Middle`（前/后端不动；操作数槽位合同不变，槽位改由 PRF 读 + wakeup 产生）
-4. 向量后端：后端扩展（`BackOut` / `MemPath` 的契约点）
-
-## 待定问题
-
-- in-order 中端是否需要一个极小退休缓冲来承载将来的精确异常（基线先"完成即提交"）。若做，它与 OoO 的 ROB 是否共享同一合同语义？
-- store 完成语义：基线等 resp 才提交（保证 MMIO store 完成）。未来 OoO 的提交/访存顺序不同，"store 完成"如何在合同上统一表达？
-- 标签位宽：`DbusUser.tagWidth`、`IbusUser.epochBits` 现为常量；重命名/多发射时这些宽度定义在哪（是否随 `CoreParams` 协商）？
-- 操作数槽位是三个（store 刚好用满）；V 扩展 / FMA 这类三源以上的操作是加第 4 槽，还是让该后端自带私有槽位？
-- 预测经请求 user 字段随响应回送（无状态、handover 安全），代价是 ibus user 宽度 36→68（32i）且取指回路的 `pc+4`
-  现在也驱动该端口（1.181 ns 的最差键）。另一种做法是 IFU 持一个"未决预测"侧寄存器（总线不变，+32 flop，但正确性
-  要论证单未决 + 同拍 handover 的边界）；BP 落地时再评估。

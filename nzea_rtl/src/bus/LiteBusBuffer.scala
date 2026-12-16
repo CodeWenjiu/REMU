@@ -105,46 +105,16 @@ def bufferConnect[T <: HardwareDataType](
             out.valid := headValid & !flushing
             out.bits :<= headBits
 
-            // The four cases keep one request per cycle when the fabric drains every cycle: a push with the head empty
-            // lands in the head (whether or not the head is being taken), and a push with the head occupied lands in the
-            // tail; a pop shifts the tail into the head. A flush overrides all of them.
-            val inFire = in.valid & in.ready
-            val outFire = out.valid & out.ready
-            when(flushing) {
-                headValid := false.B
-                tailValid := false.B
-            }.otherwise {
-                when(outFire) {
-                    when(tailValid) {
-                        headValid := true.B
-                        headBits :<= tailBits
-                        when(inFire) {
-                            tailValid := true.B
-                            tailBits :<= in.bits
-                        }.otherwise {
-                            tailValid := false.B
-                        }
-                    }.otherwise {
-                        when(inFire) {
-                            headValid := true.B
-                            headBits :<= in.bits
-                        }.otherwise {
-                            headValid := false.B
-                        }
-                        tailValid := false.B
-                    }
-                }.otherwise {
-                    when(inFire) {
-                        when(headValid) {
-                            tailValid := true.B
-                            tailBits :<= in.bits
-                        }.otherwise {
-                            headValid := true.B
-                            headBits :<= in.bits
-                        }
-                    }
-                }
+            // Payload writes to invalidated slots are harmless. Only the valid bits need the late redirect.
+            val push = in.valid & in.ready
+            val shift = headValid & out.ready
+            val fillHead = !headValid | shift
+            when(shift & tailValid) { headBits :<= tailBits }.otherwise {
+                when(push & fillHead) { headBits :<= in.bits }
             }
+            when(push & !fillHead) { tailBits :<= in.bits }
+            headValid := !flushing & (push | (headValid & !shift) | tailValid)
+            tailValid := !flushing & !shift & (tailValid | (push & headValid))
 
 /** The boundary register on a bus's response channel — the mirror of [[bufferConnect]].
   *
@@ -154,8 +124,7 @@ def bufferConnect[T <: HardwareDataType](
   * two entries absorb a consumer's stall, and an answer that finds the buffer empty bypasses it, which keeps the common
   * case at the same latency. A response is never speculative, so there is no flush.
   *
-  * The entries are addressed by pointers, not shifted down: what the consumer's readiness reaches is then the count and
-  * the pointers — a couple of gates — instead of the selects of the wide data muxes, which the pointers keep registers.
+  * Consumer readiness reaches only the occupancy flags and pointers. The registered read pointer selects the payload.
   */
 def responseConnect[T <: HardwareDataType](
     in: Referable[DecoupledIO[T]],
@@ -172,9 +141,6 @@ def responseConnect[T <: HardwareDataType](
     sourcecode.Line,
     InstanceContext
 ): Unit =
-    val depth = 2
-    val cntW = log2Ceil(depth + 1)
-
     val slot0 =
         given sourcecode.Name.Machine = sourcecode.Name.Machine(s"${name}Slot0")
         Reg(in.bits.getType)
@@ -187,12 +153,14 @@ def responseConnect[T <: HardwareDataType](
     val rdPtr =
         given sourcecode.Name.Machine = sourcecode.Name.Machine(s"${name}RdPtr")
         RegInit(false.B)
-    val count =
-        given sourcecode.Name.Machine = sourcecode.Name.Machine(s"${name}Count")
-        RegInit(0.U(cntW))
+    val occupied =
+        given sourcecode.Name.Machine = sourcecode.Name.Machine(s"${name}Occupied")
+        RegInit(false.B)
+    val full =
+        given sourcecode.Name.Machine = sourcecode.Name.Machine(s"${name}Full")
+        RegInit(false.B)
 
-    val empty = count === 0.U(cntW)
-    val full = count === depth.U(cntW)
+    val empty = !occupied
     in.ready := !full
     // An answer that finds the buffer empty goes straight out; one that does not is deposited and delivered later.
     val bypass = in.valid & empty & out.ready
@@ -206,11 +174,9 @@ def responseConnect[T <: HardwareDataType](
         wrPtr := !wrPtr
     }
     when(pop) { rdPtr := !rdPtr }
-    count := subWrap(
-        addWrap(count, push ? (1.U(cntW), 0.U(cntW)), cntW),
-        pop ? (1.U(cntW), 0.U(cntW)),
-        cntW
-    )
+    val pair = full | (occupied & in.valid)
+    occupied := pair | ((occupied | in.valid) & !out.ready)
+    full := pair & !out.ready
 
 /** The bus buffered at a boundary: the far end, to hand to whatever is on the other side.
   *

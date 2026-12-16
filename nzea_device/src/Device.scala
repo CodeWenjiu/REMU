@@ -67,6 +67,7 @@ enum DeviceKind:
 
     def slaveKind: SlaveKind = this match
         case Ram(_) => SlaveKind.Memory
+        case Uart(_) | I2c(_, _) => SlaveKind.ReadSideEffect
         case _      => SlaveKind.Mmio
 
     /** The pins this kind shows at the boundary for a flow; `None` when it shows none — a device whose hardware is not
@@ -192,7 +193,8 @@ enum DeviceKind:
                     ctx.idWidth,
                     ctx.base,
                     ctx.size,
-                    ctx.stats
+                    ctx.stats,
+                    flow
                 )
             )
 

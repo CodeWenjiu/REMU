@@ -42,15 +42,16 @@ class IfuIO(parameter: IfuParameter) extends HWBundle(parameter):
     val resetN = Flipped(Reset())
     val ibus = Aligned(Ifu.busType(parameter.config))
 
-    /** The flush event, seen from the fetcher's side: `next_pc` is where it restarts, and the event starts a new
-      * epoch.
+    /** The flush event, seen from the fetcher's side: `next_pc` is where it restarts, and the event starts a new epoch.
       */
     val redirect = Flipped(new FlushBus(parameter.config.width))
 
     /** The predictor's training, when a predictor is built: the port follows the config, as it does on the back's end.
       */
     val bp_update: Option[BundleField[ValidIO[BpUpdate]]] =
-        Option.when(parameter.bpu.isDefined)(Flipped(Valid(new BpUpdate(parameter.config.width))))
+        Option.when(parameter.bpu.isDefined)(Flipped(Valid(new BpUpdate(parameter.config.width, parameter.bpu))))
+
+    val ras_clear = Option.when(parameter.bpu.exists(_.ras.nonEmpty))(Flipped(Bool()))
 
     val out = Aligned(Decoupled(new FetchedInst(parameter.config.width)))
 
@@ -88,9 +89,8 @@ object Ifu extends Generator[IfuParameter, IfuLayers, IfuIO, IfuProbe]:
         // The platform's reset pc, masked to the register width: a BigInt shift, because `1L << 64` wraps around in a Long.
         val pcReset = BigInt(parameter.config.defaultPc) & ((BigInt(1) << width) - 1)
         val pc = RegInit(pcReset.U(width))
-        // The pc register's own fall-through, registered beside it: loaded from the same select that loads the pc, so the
-        // two always describe the same fetch.
-        val fallThrough = RegInit(((pcReset + 4) & ((BigInt(1) << width) - 1)).U(width))
+        // Increment the current PC in parallel with branch resolution, not the late redirect mux output.
+        val fallThrough = constAdder(pc, 4, width)
         val epoch = RegInit(0.U(IbusUser.epochBits))
 
         // With no predictor the prediction is the fall-through alone, so the config only decides what the answer is
@@ -113,14 +113,10 @@ object Ifu extends Generator[IfuParameter, IfuLayers, IfuIO, IfuProbe]:
         bpu.io.clock := io.clock
         bpu.io.resetN := io.resetN
         bpu.io.update.zip(io.bp_update).foreach((update, port) => update :<= port)
+        bpu.io.ras_clear.zip(io.ras_clear).foreach((port, clear) => port := clear)
         // The read address is the pc register's next value: next cycle's register, one cycle early.
         bpu.io.lookup_pc := nextPc
-        // The instruction's own fall-through, registered beside the pc: both are loaded from `nextPc`, so the register
-        // always holds `pc + 4` and the two never disagree. It is made *after* the select that computes the pc's next
-        // value, not off the pc register: with the +4 on the loop's own side it measured a 30-level carry chain (abc
-        // decomposes the adder into a ripple) in the loop, in the request's user packing and in the BTB's read address
-        // at once; here the adder feeds only this register and those three cones read a register instead.
-        fallThrough := constAdder(nextPc, 4, width)
+
         bpu.io.fall_through := fallThrough
 
         when(io.redirect.valid) {

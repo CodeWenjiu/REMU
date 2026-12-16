@@ -15,8 +15,8 @@ import nzea_core.isa.{Backend, Gpr, Isa, Srcs}
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-/** What decode hands the middle: the decoded instruction — location, immediate, register indexes, the operand form
-  * that says which source fills each issue slot, and the packed op.
+/** What decode hands the middle: the decoded instruction — location, immediate, register indexes, the operand form that
+  * says which source fills each issue slot, and the packed op.
   *
   * The values are not here. Decode stays a decode and the read happens in the middle, in the cycle the uop is issued:
   * that is the first cycle the register file holds every write the instruction must see, so the read never needs the
@@ -35,6 +35,8 @@ class IduOut(config: CoreConfig) extends Bundle:
     val backend = Aligned(UInt(Backend.width))
     val op = Aligned(UInt(OpWindow.width(config)))
     val csr_addr = Aligned(UInt(12))
+    val fp_op = Option.when(config.isa.hasF)(Aligned(UInt(5)))
+    val fp_inst = Option.when(config.isa.hasF)(Aligned(UInt(32)))
 
 case class IduParameter(isa: Isa, defaultPc: Long) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
@@ -120,4 +122,6 @@ object Idu extends Generator[IduParameter, IduLayers, IduIO, IduProbe]:
         io.out.bits.srcs := srcs
         io.out.bits.backend := backend
         io.out.bits.op := op
+        io.out.bits.fp_op.foreach(_ := decode.field(DecodeTables.FpName, decoded))
+        io.out.bits.fp_inst.foreach(_ := inst.asUInt)
         io.out.bits.csr_addr := inst.bits(31, 20).asUInt

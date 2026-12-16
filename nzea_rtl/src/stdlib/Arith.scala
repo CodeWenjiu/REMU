@@ -10,7 +10,7 @@ import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
 /** The arithmetic primitives. [[PrefixAdder]] and [[LessThan]] are carried as modules whose every scan level is
   * `dontTouch`, because a mapper left to itself reads the scan as one function and folds it back into the ripple chain
-  * the shape exists to avoid; [[constAdder]] is the shape the mapping keeps without being told.
+  * the shape exists to avoid.
   */
 
 case class PrefixArithParameter(width: Int) extends Parameter:
@@ -159,9 +159,6 @@ private def shiftWithFill(x: Node[Bits], distance: Int, width: Int, fill: Boolea
   *
   * A constant addend needs less than a general one: the sum is `x ^ carry` with `carry[j] = x[k] & ... & x[j - 1]` —
   * one AND-prefix scan and one XOR per bit, where [[PrefixAdder]] runs a generate/propagate pair at two gates a level.
-  * It is also the shape the mapping keeps on its own (measured), so its levels carry no `dontTouch`: what holds this
-  * one is the formula, not a declared boundary. The addend's bit rides the same XOR vector as the carries, so nothing
-  * selects between an addend and a carry.
   *
   * The addition is right for any `x`: the bits below the addend's entry are held at one as the scan's identity, so no
   * alignment is assumed — the fetch's `pc + 4` is this with `c = 4`.
@@ -190,13 +187,37 @@ def constAdder(x: Referable[UInt], c: BigInt, width: Int)(using
     var level = 0
     while (1 << level) < width do
         val previous: Node[Bits] = shiftWithFill(scan, 1 << level, width, true)
-        scan = Node(scan & previous)
+        scan = dontTouch(scan & previous)
         level += 1
 
     // The carry into bit j is `scan[j - 1]`; the scan drops the bits below its anchor, and bit k takes the addend.
     val carry: Node[Bits] =
         Node((((scan & ((BigInt(1) << width) - addend).B(width)) ## 0.B(1)).bits(width - 1, 0)) | addend.B(width))
     Node(xBits ^ carry).asUInt
+
+// A candidate sum fixes every incoming carry via a ^ b ^ sum. Checking adjacent carries in parallel avoids
+// putting a wide equality reduction after the adder. Only the carry into the compared slice needs a prefix.
+def sumMatches(a: Referable[UInt], b: Referable[UInt], expected: Referable[UInt], width: Int, low: Int)(using
+    Arena,
+    Context,
+    Block,
+    sourcecode.File,
+    sourcecode.Line,
+    sourcecode.Name.Machine,
+    InstanceContext
+): Node[Bool] =
+    require(low >= 0 && low < width)
+    val x = Node(a.asBits)
+    val y = Node(b.asBits)
+    val xor = Node(x ^ y)
+    val carries = Node(xor ^ expected.asBits)
+    val generated = Node((x & y) | ((x | y) & ~expected.asBits))
+    val incoming: Referable[Bool] =
+        if low == 0 then false.B
+        else if low == 1 then x.bit(0) & y.bit(0)
+        else prefixAdderCarry(x.bits(low - 1, 0).asUInt, y.bits(low - 1, 0).asUInt, false.B, low)._2
+    val actual = if low == width - 1 then Node(incoming.asBits) else Node(generated.bits(width - 2, low) ## incoming.asBits)
+    Node(carries.bits(width - 1, low).asUInt === actual.asUInt)
 
 def constAdderAnchor(c: BigInt): Int =
     require(c > 0 && (c & (c - 1)) == 0, s"constAdder needs a power-of-two constant, got $c")

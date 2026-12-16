@@ -22,7 +22,11 @@ case class AddrRange(base: BigInt, size: BigInt):
   */
 enum SlaveKind:
     case Memory
+    case Local
     case Mmio
+    case ReadSideEffect
+
+    def isDevice: Boolean = this == Mmio || this == ReadSideEffect
 
 case class MasterPort(name: String, userWidth: Int, idWidth: Int)
 
@@ -75,7 +79,7 @@ case class AddressMap(masters: Seq[MasterPort], slaves: Seq[SlavePort]):
     def ranges: Seq[AddrRange] = slaves.map(_.range)
 
     /** The windows with side effects: what the commit trace reports as `is_mmio`. */
-    def mmioRanges: Seq[AddrRange] = slaves.collect { case s if s.kind == SlaveKind.Mmio => s.range }
+    def mmioRanges: Seq[AddrRange] = slaves.collect { case s if s.kind.isDevice => s.range }
 
     def master(name: String): MasterPort =
         masters.find(_.name == name).getOrElse(throw new NoSuchElementException(unknown(name, masters.map(_.name))))

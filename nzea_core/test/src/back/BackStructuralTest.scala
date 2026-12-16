@@ -80,6 +80,7 @@ object BackStructuralTest extends TestSuite:
         "moved_bits_backend" -> Backend.width,
         "moved_bits_op" -> OpWindow.width(config),
         "moved_bits_rd_index" -> Gpr.indexWidth,
+        "moved_bits_jalr_pop" -> 1,
         "moved_bits_csr_type" -> CsrType.width
     )
 
@@ -93,7 +94,7 @@ object BackStructuralTest extends TestSuite:
         s"${prefix}_bits_csr_type" -> CsrType.width,
         s"${prefix}_bits_csr_data" -> width,
         s"${prefix}_bits_is_mmio" -> 1,
-        s"${prefix}_bits_mispredicted" -> 1
+        s"${prefix}_bits_is_mret" -> 1
     )
 
     /** One offer of the register file's column: the slot's writer, then the queue's entries. */
@@ -148,7 +149,8 @@ object BackStructuralTest extends TestSuite:
                 0x80000000L,
                 RtlFlow.Yosys,
                 StatScope(Seq("int")),
-                Some(BpuConfig(BpuStrategy.Bimodal(64, 4), None))
+                Some(BpuConfig(BpuStrategy.Bimodal(64, 4), None)),
+                0
             )
         )
 
@@ -170,6 +172,8 @@ object BackStructuralTest extends TestSuite:
                             "yosys",
                             "--bpu",
                             "bimodal:64:4",
+                            "--lsqDepth",
+                            "0",
                             "--stats",
                             "int"
                         )
@@ -211,7 +215,8 @@ object BackStructuralTest extends TestSuite:
         s"${prefix}_bits_backend" -> Backend.width,
         s"${prefix}_bits_op" -> OpWindow.width(config),
         s"${prefix}_bits_csr_type" -> CsrType.width,
-        s"${prefix}_bits_rd_index" -> Gpr.indexWidth
+        s"${prefix}_bits_rd_index" -> Gpr.indexWidth,
+        s"${prefix}_bits_jalr_pop" -> 1
     )
 
     /** The completion report's fields, under whichever prefix the port carries them. */
@@ -221,7 +226,7 @@ object BackStructuralTest extends TestSuite:
         s"${prefix}_csr_type" -> CsrType.width,
         s"${prefix}_csr_data" -> width,
         s"${prefix}_is_mmio" -> 1,
-        s"${prefix}_mispredict" -> 1
+        s"${prefix}_is_mret" -> 1
     )
 
     /** The sysu offer's fields, under whichever prefix the port carries them. */
@@ -291,6 +296,8 @@ object BackStructuralTest extends TestSuite:
                     "resetN" -> 1,
                     "flush_valid" -> 1,
                     "flush_next_pc" -> width,
+                    "redirect_valid" -> 1,
+                    "redirect_next_pc" -> width,
                     "forward_commit_armed" -> 1
                 ) ++ movedPorts ++ retirePorts("retire") ++ dbusPorts
                     ++ (0 to depth).flatMap(offerPorts).toMap
@@ -327,6 +334,9 @@ object BackStructuralTest extends TestSuite:
                         "clock" -> 1,
                         "resetN" -> 1,
                         "path_done" -> 1,
+                        "memDrained" -> 1,
+                        "redirect_valid" -> 1,
+                        "redirect_next_pc" -> width,
                         "bp_update_valid" -> 1,
                         "bp_update_bits_pc" -> width,
                         "bp_update_bits_taken" -> 1,
@@ -343,6 +353,7 @@ object BackStructuralTest extends TestSuite:
                         "resetN" -> 1,
                         "path_done" -> 1,
                         "path_slotRelease" -> 1,
+                        "drained" -> 1,
                         "queue_reqTag" -> DbusUser.tagWidth,
                         "queue_offset" -> LsuData.offsetWidth(width),
                         "queue_resp_valid" -> 1,
@@ -350,6 +361,7 @@ object BackStructuralTest extends TestSuite:
                         "queue_resp_bits_data" -> width,
                         "queue_canAccept" -> 1,
                         "queue_flushRisk" -> 1,
+                        "queue_irrevocable" -> 1,
                         "dbus_req_valid" -> 1,
                         "dbus_req_ready" -> 1,
                         "dbus_req_bits_addr" -> width,
@@ -376,6 +388,16 @@ object BackStructuralTest extends TestSuite:
             assert(MmioWindow.parse("8000_0000:100") == (BigInt("80000000", 16), BigInt("100", 16)))
             intercept[IllegalArgumentException](MmioWindow.parse("0x1000"))
 
+        test("MMIO blocks cover exactly the requested interval"):
+            for (start, size) <- Seq((0, 0), (0, 7), (5, 37), (0x2000000, 0xc000), (0xfff, 2)) do
+                val blocks = MmioWindow.blocks(start, size)
+                val end = blocks.foldLeft(BigInt(start)) { case (cursor, (base, low)) =>
+                    val span = BigInt(1) << low
+                    assert(cursor == base, base % span == 0)
+                    cursor + span
+                }
+                assert(end == start + size)
+
         test("the completion path is the queue when the configuration builds one"):
             assert(queued.contains("module CompletionQueue("))
             assert(!plain.contains("module CompletionQueue("))
@@ -384,7 +406,7 @@ object BackStructuralTest extends TestSuite:
             for lowered <- Seq(queued, plain) do
                 val completionPorts = TestFlow.ports(lowered, completionModule)
                 assert(completionPorts("retire_valid") == 1)
-                assert(completionPorts("retire_bits_mispredicted") == 1)
+                assert(!completionPorts.contains("retire_bits_mispredicted"))
                 assert(completionPorts("pace") == 1)
                 assert(completionPorts("queue_canAccept") == 1)
                 assert(completionPorts("queue_flushRisk") == 1)

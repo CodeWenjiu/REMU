@@ -9,7 +9,7 @@ import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.config.CoreConfig
-import nzea_core.back.{ExecSlot, FuView, IssueSlot}
+import nzea_core.back.{ExecSlot, FuView}
 import nzea_core.isa.Isa
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
@@ -50,29 +50,28 @@ class DivLayers(parameter: DivParameter) extends LayerInterface(parameter):
 class DivIO(parameter: DivParameter) extends HWBundle(parameter):
     val clock = Flipped(Clock())
     val resetN = Flipped(Reset())
-    val issue = Flipped(new IssueSlot(new DivInput(parameter.config)))
+    val start = Flipped(Bool())
+    val kill = Flipped(Bool())
+    val in = Flipped(new DivInput(parameter.config))
     val done = Aligned(Bool())
     val data = Aligned(UInt(parameter.config.width))
 
 class DivProbe(parameter: DivParameter) extends DVBundle[DivParameter, DivLayers](parameter)
 
 /** Multi-cycle restoring divider: one shift, one borrow scan and one conditional subtract per cycle over the operands'
-  * magnitudes — the legacy `DIV` FU's FSM (tag `legacy-baseline`), rebuilt on today's issue/done
-  * contract, with the arithmetic rearranged so the iteration holds one carry network instead of a comparator chained
-  * into a subtractor.
+  * magnitudes — the legacy `DIV` FU's FSM (tag `legacy-baseline`), rebuilt on today's issue/done contract, with the
+  * arithmetic rearranged so the iteration holds one carry network instead of a comparator chained into a subtractor.
   *
   * The loop's operands are latched at issue — the divisor's magnitude, the two signs and the op the result will be read
   * under — so nothing in the iteration waits on operand decode. The sign fix and the op select are deferred to the
-  * completion cycle and run on the loop's registered raw pair, so the iteration and the result select never share
-  * a path: the loop's worst path is shift, borrow, mux.
+  * completion cycle and run on the loop's registered raw pair, so the iteration and the result select never share a
+  * path: the loop's worst path is shift, borrow, mux.
   *
-  * The unit takes no flush: the middle holds the uop until the completion is reported, so a uop that disappears
-  * means the completion was consumed (or abandoned) and the FSM returns to idle either way. RISC-V's special cases
-  * (a zero divisor, and the signed overflow) are answered from the operands at issue and skip the loop.
+  * RISC-V's special cases (a zero divisor and signed overflow) skip the loop.
   *
-  * The word forms ([[DivOp]]'s block of them, only where the registers are 64 bits wide) divide the low 32 bits
-  * with that width's own sign rules; the XLEN-wide loop over operands extended the same way produces that low word, and
-  * each special case answers with the word's extension.
+  * The word forms ([[DivOp]]'s block of them, only where the registers are 64 bits wide) divide the low 32 bits with
+  * that width's own sign rules; the XLEN-wide loop over operands extended the same way produces that low word, and each
+  * special case answers with the word's extension.
   */
 @generator
 object Div extends Generator[DivParameter, DivLayers, DivIO, DivProbe]:
@@ -96,7 +95,7 @@ object Div extends Generator[DivParameter, DivLayers, DivIO, DivProbe]:
             val xBits: Node[Bits] = Node(x.asBits)
             prefixAdder((~xBits).asUInt, BigInt(0).U(width), true.B, width)
 
-        val u = io.issue.bits
+        val u = io.in
         val aBits: Node[Bits] = Node(u.opA.asBits)
         val bBits: Node[Bits] = Node(u.opB.asBits)
 
@@ -154,16 +153,14 @@ object Div extends Generator[DivParameter, DivLayers, DivIO, DivProbe]:
         val specialReg = Reg(Bool())
         val specialValueReg = Reg(UInt(width))
 
-        val start = io.issue.valid & io.issue.first
         val last = count === (width - 1).U(countWidth)
 
-        /** The FSM: the loop's operands latched at issue, the whole line cleared when the uop disappears. */
         def fsm(): Unit =
-            when(!io.issue.valid) {
+            when(io.kill) {
                 state := sIdle
             }.otherwise {
                 when(state === sIdle) {
-                    when(start) {
+                    when(io.start) {
                         divReg := divisor
                         opReg := u.op
                         quoNeg := signed & (aNeg ^ bNeg)
@@ -226,6 +223,6 @@ object Div extends Generator[DivParameter, DivLayers, DivIO, DivProbe]:
                 else selected
             io.data := out
 
-            io.done := state === sDone
+            io.done := (state === sDone) & !io.kill
 
         fixup()

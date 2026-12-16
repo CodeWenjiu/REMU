@@ -41,6 +41,17 @@ class MemFace(config: CoreConfig) extends Bundle:
     val result = Flipped(new PathResult(config.width))
     val slotRelease = Flipped(Bool())
 
+class TaggedResult(width: Int, tagWidth: Int) extends Bundle:
+    val tag = Aligned(UInt(tagWidth))
+    val data = Aligned(UInt(width))
+
+class LongPort(width: Int, tagWidth: Int) extends Bundle:
+    val ready = Flipped(Bool())
+    val tag = Flipped(UInt(tagWidth))
+    val kill = Flipped(Bool())
+    val accepted = Aligned(Bool())
+    val result = Aligned(ValidIO(new TaggedResult(width, tagWidth)))
+
 /** The queue's face, between the memory path and the completion path. */
 class QueueFace(config: CoreConfig) extends Bundle:
     val reqTag = Flipped(UInt(DbusUser.tagWidth))
@@ -48,6 +59,6 @@ class QueueFace(config: CoreConfig) extends Bundle:
 
     val resp = Flipped(ValidIO(new QueueResponse(config.width)))
 
-    /** The queue's room, and whether an older mispredicted branch makes a bus access unsafe to issue. */
     val canAccept = Aligned(Bool())
     val flushRisk = Aligned(Bool())
+    val irrevocable = Aligned(Bool())

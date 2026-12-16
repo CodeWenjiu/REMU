@@ -1,8 +1,6 @@
 package nzea_core.back
 
 import nzea_core.config.CoreConfig
-import nzea_core.back.int.IntOp
-import nzea_core.back.mem.MemOp
 
 /** Width of the issue uop's op window: the longest of the backend windows that alias in it.
   *
@@ -14,5 +12,4 @@ import nzea_core.back.mem.MemOp
   */
 object OpWindow:
 
-    def width(config: CoreConfig): Int =
-        Seq(IntOp.set(config.isa).width, MemOp.set(config.isa).width).max
+    def width(config: CoreConfig): Int = CorePlan(config).params.opWidth

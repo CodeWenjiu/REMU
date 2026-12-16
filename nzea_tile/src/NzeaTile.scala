@@ -152,6 +152,15 @@ object NzeaTile extends Generator[NzeaTileParameter, NzeaTileLayers, NzeaTileIO,
                 dbus.io.narrow :<>= core.io.dbus
         xbar.io.in(map, "dbus") :<>= dbus.io.wide
 
+        for port <- localPorts(parameter) do
+            given sourcecode.Name.Machine = sourcecode.Name.Machine(port.name)
+            val local = LocalRam.instantiate(
+                LocalRamParameter(c.width, map.userWidth, map.idWidth, port.range.size.toInt)
+            )
+            local.io.clock := clock
+            local.io.resetN := resetN
+            local.io.bus :<>= xbar.io.out(map, port.name)
+
         val debugger =
             Debugger.instantiate(DebuggerParameter(c.width, Gpr.indexWidth, CsrType.addrWidth, parameter.flow))
         debugger.io.clock := clock
@@ -199,6 +208,14 @@ object NzeaTile extends Generator[NzeaTileParameter, NzeaTileLayers, NzeaTileIO,
         // ([[ExternalSpec]]): the bus carries neither, and the same nets are the price of not building it here.
         for e <- parameter.externals do io.field[LiteBusRW](e.name) :<>= xbar.io.out(map, e.name)
 
+    private def localPorts(parameter: NzeaTileParameter): Seq[SlavePort] =
+        if parameter.tcm then
+            Seq(
+                SlavePort("itcm", AddrRange(0x20000000, 32 * 1024), SlaveKind.Local, 1),
+                SlavePort("dtcm", AddrRange(0x20008000, 16 * 1024), SlaveKind.Local, 1)
+            )
+        else Seq.empty
+
     /** The tile's address map: the core's two masters over the windows this tile builds ([[NzeaTileParameter.built]])
       * and the ones the level above answers. Stating both in one map is what makes a duplicate name or an overlapping
       * window a loud elaboration failure ([[AddressMap]]) instead of a decode that quietly picks one.
@@ -210,6 +227,7 @@ object NzeaTile extends Generator[NzeaTileParameter, NzeaTileLayers, NzeaTileIO,
         ),
         slaves = parameter.built.map(d => SlavePort(d.name, d.range, d.kind.slaveKind, d.outstanding))
             ++ parameter.externals.map(e => SlavePort(e.name, e.range, e.slaveKind, e.outstanding))
+            ++ localPorts(parameter)
     )
 
     /** The bus an external window shows at the boundary: the fabric's own shape, as the tile's *master* view of it —

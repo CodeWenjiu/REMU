@@ -61,6 +61,8 @@ object Ext:
 case class Isa(xlen: Xlen, extensions: Set[Ext]):
     def has(ext: Ext): Boolean = extensions.contains(ext)
 
+    def hasF: Boolean = has(Ext.F)
+
     def hasM: Boolean = has(Ext.M)
 
     def name: String = s"riscv${xlen.bits}${Ext.values.filter(has).map(_.letter).mkString}"

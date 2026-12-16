@@ -105,6 +105,7 @@
             pkgs.ieda
 
             (pkgs.rust-bin.nightly.latest.default.override {
+              targets = [ "riscv32im-unknown-none-elf" ];
               extensions = [
                 "rust-src"
                 "clippy"

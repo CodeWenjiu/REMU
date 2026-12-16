@@ -25,7 +25,7 @@ object NzeaTileElaborate:
     /** The tile's `config` flags, one per knob the parameter carries; a knob whose value is absent (no predictor) is
       * spelled by the flag's absence.
       */
-    private def configFlags(parameter: NzeaTileParameter): Seq[String] =
+    private[nzea_tile] def configFlags(parameter: NzeaTileParameter): Seq[String] =
         Seq(
             "--isa",
             parameter.config.isa.name,
@@ -41,6 +41,7 @@ object NzeaTileElaborate:
             parameter.stats.name
         ) ++ parameter.bpu.toSeq.flatMap(bpu => Seq("--bpu", bpu.name))
             ++ Seq("--lsqDepth", parameter.lsqDepth.toString)
+            ++ Seq("--tcm", parameter.tcm.toString)
             ++ parameter.icache.toSeq.flatMap(icache => Seq("--icache", icache.name))
             ++ parameter.dcache.toSeq.flatMap(dcache => Seq("--dcache", dcache.name))
             ++ parameter.externals.flatMap(external => Seq("--externals", upickle.default.write(external)))

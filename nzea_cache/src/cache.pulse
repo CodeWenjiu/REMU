@@ -20,10 +20,10 @@ accept = top_req_valid && top_req_ready
 blocked = top_req_valid && !top_req_ready
 
 -- A response left the port.
-resp = respFire
+resp = top_resp_valid && top_resp_ready
 
 -- The answer is ready and the consumer has not taken it: the level above is the one stalling.
-answer_wait = respValid && !top_resp_ready
+answer_wait = top_resp_valid && !top_resp_ready
 
 -- The port is held, and what it is held behind: the cache's own serialization (a refill, a store) or the consumer.
 blocked_by_consumer = blocked && answer_wait
@@ -32,7 +32,7 @@ blocked_by_consumer = blocked && answer_wait
 
 -- The stage holds a request with no answer yet — the miss waiting for its line's fill (no write channel exists to
 -- confuse it).
-refill_wait = queue_1 && !respValid
+refill_wait = queue_1 && !top_resp_valid
 blocked_by_refill = blocked && refill_wait
 
 -- ── The port, data cache ──
@@ -47,7 +47,7 @@ store_pending = store_held && !t1StoreSent
 store_landing = store_held && t1StoreSent && !storeWriteLanded
 
 -- A load with no answer yet — the miss waiting for its line's fill.
-load_wait = queue_1 && !respValid && !queue_wen_1
+load_wait = queue_1 && !loadValid && !queue_wen_1
 blocked_by_store = blocked && store_held
 blocked_by_load_miss = blocked && load_wait
 

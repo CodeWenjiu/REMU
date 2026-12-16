@@ -1,5 +1,7 @@
 # 分支预测：档位、结构与验收
 
+Current (2026-12-16): [Core recovery and measurements](core-baseline.md) use first-execute redirects, not writeback. A retiring interrupt or MRET has priority and clears the optional [return stack](../nzea_core/src/front/ifu/bp/Ras.scala). `just dump --target core --isa riscv32im --flow yosys --bpu bimodal:64:16+ras:8` enables it. The default remains `bimodal:64:4`. The following notes and measurements describe the earlier implementation.
+
 Status: **M2a 已落地并验证，时序已完成二轮整形（2026-09-30）** — `BpuLevel.Bimodal`（PHT + BTB）实现完成，
 `Off` 行为逐拍不变（不建表、不增 flop）；RAS 与 `Tage` 留待 M2b / M3。取指侧的携带契约（`Ifu` 产出
 `(pc, next_pc, fall_through)`，经 `IbusUser` 请求携带、响应回送，一路带到 BRU）已在前一步落地——BP 就是"替换 `Ifu`
@@ -22,8 +24,7 @@ Status: **M2a 已落地并验证，时序已完成二轮整形（2026-09-30）**
   该拍发出，答案下一拍从表自己的输出寄存器里出来，正好是该 pc（不变：`readAddr ≡ pc 的下一值`，无需 staleness
   处理）——答案既更新 pc、又随请求发给总线。表内部（SyncRam）的读寄存器就是这里的"寄存一拍"，取指回路里因此
   没有额外的预测寄存器，组合深度也不落在 pc→pc 的环上。
-- **训练来自解析拍**（BRU，`uopFirst & isBru`）：in-order 下解析拍的操作数与 pc 都是架构正确的；flush 会清 `isex`，
-  错路径指令不会被呈现给后端，因此解析事件天然干净（比 legacy 的"无投机污染"论断更强）。
+- **Resolution-time training:** a held branch trains once. A concurrent retirement flush suppresses resolution. An older instruction can still take an interrupt later, so training is not guaranteed to be non-speculative.
 
 ## 二、档位（`BpuLevel`）与推荐数据
 

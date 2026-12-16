@@ -2,7 +2,7 @@ package nzea_core.front.idu
 
 import me.jiuyang.decoder.{BitPat, BitSet, TruthTable}
 import nzea_core.config.CoreConfig
-import nzea_core.back.OpWindow
+import nzea_core.back.CorePlan
 import nzea_core.back.int.IntOp
 import nzea_core.front.idu.inst.*
 import nzea_core.isa.{Backend, Isa, Srcs}
@@ -20,6 +20,7 @@ import scala.collection.immutable.SortedMap
 object DecodeTables:
 
     /** Names of the decode output fields; the PLA emits one field per table, in this order. */
+    val FpName = "fp_op"
     val BackendName = "backend"
     val OpName = "op"
     val SrcsName = "srcs"
@@ -30,15 +31,34 @@ object DecodeTables:
     private val NoWindowKey = "zero"
 
     def all(config: CoreConfig): Seq[TruthTable] =
-        val ops = IntOp.set(config.isa)
+        val plan = CorePlan(config)
         val insts = RiscvInsts.all(config.isa)
+        validate(plan, insts)
         Seq(
             backend(insts),
-            window(insts, ops, OpWindow.width(config)),
+            window(insts, plan.intOps, plan.params.opWidth),
             srcs(insts),
             immType(insts),
             gprWr(insts)
-        )
+        ) ++ Option.when(config.isa.hasF) {
+            val rows = InstF.rows
+            TruthTable(
+                FpName,
+                rows.map(i => i.pattern -> i.name),
+                NoWindowKey,
+                encode(rows.map(_.name).zipWithIndex :+ (NoWindowKey -> 31), 5)
+            )
+        }
+
+    private[idu] def validate(plan: CorePlan, insts: Seq[RVInst]): Unit =
+        val patterns = insts.map(i => i -> i.pattern.terms.head)
+        for ((inst, bits), index) <- patterns.zipWithIndex do
+            require(inst.dispatch.encodable(plan.params.config.isa), s"no execution unit for ${inst.name}")
+            val code = inst.dispatch.window(plan.intOps)
+            require(BigInt(code).bitLength <= plan.params.opWidth, s"op field overflow for ${inst.name}")
+            for (other, prev) <- patterns.take(index) do
+                val differing = (bits.value ^ prev.value) & bits.mask & prev.mask
+                require(differing != 0, s"overlapping decode rows: ${other.name} and ${inst.name}")
 
     private def backend(insts: Seq[RVInst]): TruthTable =
         TruthTable(

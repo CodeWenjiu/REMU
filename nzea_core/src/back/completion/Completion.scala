@@ -22,6 +22,7 @@ import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 case class CompletionParameter(isa: Isa, defaultPc: Long, flow: RtlFlow, lsqDepth: Int, stats: StatScope)
     extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
+    val completion = CompletionPlan(lsqDepth)
 
 given upickle.default.ReadWriter[CompletionParameter] = upickle.default.macroRW
 
@@ -30,13 +31,18 @@ class CompletionLayers(parameter: CompletionParameter) extends LayerInterface(pa
 
 class CompletionIO(parameter: CompletionParameter) extends HWBundle(parameter):
     private val width = parameter.config.width
-    private val entryCount = if parameter.lsqDepth == 0 then 1 else parameter.lsqDepth
+    private val entryCount = parameter.completion.entryCount
     val clock = Flipped(Clock())
     val resetN = Flipped(Reset())
 
     val issue = Flipped(new IssueSlot(new ExecSlot(parameter.config)))
 
     val merged = Flipped(new Merged(width))
+
+    val long =
+        Option.when(parameter.isa.hasM && parameter.lsqDepth > 0)(
+            Flipped(new LongPort(width, parameter.completion.tagWidth))
+        )
 
     val queue = Aligned(new QueueFace(parameter.config))
 
@@ -61,8 +67,8 @@ class CompletionProbe(parameter: CompletionParameter) extends DVBundle[Completio
   * so it does not move with the configuration.
   *
   * Two shapes are worth naming, because they are architecture rather than configuration: the slot's pace is a signal of
-  * its own, separate from the completion (a load's slot is let go long before its answer lands), and the data bus's tag
-  * width outlasts the accesses a queue can keep in flight.
+  * its own, separate from the completion (a load's slot is let go long before its answer lands), and the memory path
+  * owns bus tags independently of the queue.
   */
 @generator
 object Completion extends Generator[CompletionParameter, CompletionLayers, CompletionIO, CompletionProbe]:
@@ -74,7 +80,7 @@ object Completion extends Generator[CompletionParameter, CompletionLayers, Compl
         given ResetScope = ResetScope.syncActiveLow(io.resetN)
 
         val width = parameter.config.width
-        val entryCount = if parameter.lsqDepth == 0 then 1 else parameter.lsqDepth
+        val entryCount = parameter.completion.entryCount
 
         def withQueue(depth: Int): Unit =
             val completionQueue =
@@ -97,14 +103,23 @@ object Completion extends Generator[CompletionParameter, CompletionLayers, Compl
             completionQueue.io.flush :<= io.flush
 
             // A release takes an entry, so a full queue holds the slot — and with it the pace the middle sees.
-            io.pace := io.merged.release & completionQueue.io.canAccept
+            val accepted: Referable[Bool] = io.long
+                .map { port =>
+                    port.ready := completionQueue.io.canAccept
+                    port.tag := completionQueue.io.tail
+                    port.kill := io.flush.valid
+                    completionQueue.io.late.get :<= port.result
+                    port.accepted
+                }
+                .getOrElse(false.B)
+            io.pace := (io.merged.release | accepted) & completionQueue.io.canAccept
             completionQueue.io.slotRelease := io.pace
 
             io.queue.canAccept := completionQueue.io.canAccept
             io.queue.flushRisk := completionQueue.io.flushRisk
+            io.queue.irrevocable := completionQueue.io.irrevocable
             io.retire :<>= completionQueue.io.retire
             io.view.entries :<= completionQueue.io.entries
-            io.view.head := completionQueue.io.head
 
         /** Without a queue: the completion is the pace the middle moves at and the retire itself, and the request's
           * gates are always open. The entries' view is a constant, so the network keeps one port shape either way.
@@ -115,9 +130,10 @@ object Completion extends Generator[CompletionParameter, CompletionLayers, Compl
             io.pace := io.merged.complete.valid & io.retire.ready
             io.queue.canAccept := true.B
             io.queue.flushRisk := false.B
+            io.queue.irrevocable := true.B
             io.retire.valid := io.merged.complete.valid
             io.retire.bits :<= RetireEvent.of(width, io.merged.complete.bits, io.issue.bits.rd_index)
-            io.view.head := 0.U(log2Ceil(entryCount))
+
             for index <- 0 until entryCount do
                 io.view.entries.ref(index).valid := false.B
                 io.view.entries.ref(index).done := false.B

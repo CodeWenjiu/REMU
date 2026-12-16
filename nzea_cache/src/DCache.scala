@@ -34,10 +34,10 @@ class DCacheProbe(parameter: CacheParameter) extends DVBundle[CacheParameter, DC
 /** The data cache: a [[CacheBank]] behind the load/store path's hit path, written through.
   *
   * A store updates the hit way's row — byte by byte, by the strobe — and leaves for memory in the same breath; a store
-  * that misses allocates nothing, so a line is never dirty and the bank's engine stays the read-only one the instruction
-  * cache uses too. The slot holds a store until its array update has landed, and a store that missed departs on its write
-  * alone: that ordering is also why the whole cache is in-order — a load behind a store cannot reach the fabric before
-  * the store's write does, and the core keeps no store-to-load forwarding of its own.
+  * that misses allocates nothing, so a line is never dirty and the bank's engine stays the read-only one the
+  * instruction cache uses too. The slot holds a store until its array update has landed, and a store that missed
+  * departs on its write alone. A later load cannot reach the fabric before the store's write, but a hit can answer
+  * before its acknowledgment.
   */
 @generator
 object DCache extends Generator[CacheParameter, DCacheLayers, DCacheIO, DCacheProbe]:
@@ -90,6 +90,7 @@ object DCache extends Generator[CacheParameter, DCacheLayers, DCacheIO, DCachePr
         val ackBits = 6
         val storeAcks = RegInit(0.U(ackBits))
         val storeRoom = storeAcks < 32.U(ackBits)
+        val storesPending = storeAcks =/= 0.U(ackBits)
 
         // Its write-through leaves the slot as soon as the bus takes it; what the slot waits for after that is its own
         // array update, because the storage's write is registered twice and a successor's read must not sample the row
@@ -97,14 +98,34 @@ object DCache extends Generator[CacheParameter, DCacheLayers, DCacheIO, DCachePr
         val storeUpdate = queue.stageSettling & t1Store & stage.hit
         val storeDone = queue.stageValid & t1Store & t1StoreSent & (storeWriteLanded | !stage.hit)
 
-        // The load's answer: a store has none — its completion is its write's acceptance at the port above.
-        val missReady = bank.io.fillReady
-        val respValid = queue.stageValid & !t1Store & (!stage.miss | missReady)
-        io.top.resp.valid := respValid
-        io.top.resp.bits.data := stage.miss ? (bank.io.fillData, stage.word)
-        io.top.resp.bits.user := queue.stageReq.user
-        io.top.resp.bits.id := queue.stageReq.id
-        val respFire = respValid & io.top.resp.ready
+        val near = Wire(new LiteBusRW(aw, parameter.dataWidth, parameter.userWidth, parameter.idWidth))
+        val far = Wire(new LiteBusRW(aw, parameter.dataWidth, parameter.userWidth, parameter.idWidth))
+        bufferConnect(near.req, far.req, BufferPolicy.Slice, "bottomSlice", None)
+        near.resp.valid := far.resp.valid
+        near.resp.bits :<>= far.resp.bits
+        far.resp.ready := near.resp.ready
+        io.bottom :<>= far
+
+        // An ACK can preempt a fresh hit, never a stalled offer. A waiting load blocks new stores, so only a bounded
+        // number of ACKs can precede it.
+        val engineRunning = bank.io.bottom.resp.ready
+        val loadHeld = RegInit(false.B)
+        val ackEligible = !engineRunning & storesPending & !loadHeld
+        val ackValid = ackEligible & near.resp.valid
+        val loadValid = queue.stageValid & !t1Store & (!stage.miss | bank.io.fillReady)
+        val loadData = stage.miss ? (bank.io.fillData, stage.word)
+        val loadOffered = loadValid & !ackValid
+        loadHeld := loadOffered & !io.top.resp.ready
+        io.top.resp.valid := ackValid | loadValid
+        io.top.resp.bits.data := ackValid ? (near.resp.bits.data, loadData)
+        io.top.resp.bits.user := ackValid ? (near.resp.bits.user, queue.stageReq.user)
+        io.top.resp.bits.id := ackValid ? (near.resp.bits.id, queue.stageReq.id)
+        val loadFire = loadOffered & io.top.resp.ready
+        val ackFire = ackValid & io.top.resp.ready
+
+        bank.io.bottom.resp.valid := near.resp.valid & engineRunning
+        bank.io.bottom.resp.bits :<= near.resp.bits
+        near.resp.ready := engineRunning | (ackEligible & io.top.resp.ready)
 
         // A store never fills the miss slot — its miss allocates nothing — and its hit touches the tree like any other
         // use of the line.
@@ -116,11 +137,11 @@ object DCache extends Generator[CacheParameter, DCacheLayers, DCacheIO, DCachePr
         bank.io.missCacheable := stage.cacheableHit
         bank.io.hit := queue.stageSettling & stage.hit
         bank.io.hitWay := stage.way
-        bank.io.ack := stage.miss & respFire
+        bank.io.ack := stage.miss & loadFire
         // The engine may start once every store's acknowledgment has drained: a refill's beats and a store's
         // acknowledgment share the one response channel below, and the engine leaves `run` with all of its beats
         // received, so an acknowledgment in flight would be counted as one.
-        bank.io.engineFree := storeAcks === 0.U(ackBits)
+        bank.io.engineFree := !storesPending
 
         // The strobe's bytes take the write data and the rest keep what the row holds, because the bus word's unstrobed
         // lanes are the store's own shifted value, not the memory's bytes.
@@ -148,12 +169,13 @@ object DCache extends Generator[CacheParameter, DCacheLayers, DCacheIO, DCachePr
         // The result stage will be free next cycle: the head's row may be handed over. A store's row read decides its
         // update, and one racing the install would miss the line — the store would skip its update, leaving the memory's
         // copy — so a store head waits for the engine to go idle; the gate sits in `promote`, so ready and advance agree.
-        val promote = queue.headValid & (!queue.stageValid | respFire | storeDone) &
+        val slotDone = loadFire | storeDone
+        val promote = queue.headValid & (!queue.stageValid | slotDone) &
             (queue.headReq.wen ? (!bank.io.busy, true.B))
         io.top.req.ready := queue.accept(promote)
         queue.advance(
             promote,
-            respFire | storeDone,
+            slotDone,
             io.top.req.valid,
             io.top.req.bits,
             bank.io.rdRows,
@@ -173,21 +195,9 @@ object DCache extends Generator[CacheParameter, DCacheLayers, DCacheIO, DCachePr
 
         if parameter.flow.counters then counters()
 
-        // The request channel gets one elastic entry, so what the fabric arbitrates on is a register rather than the
-        // caches' own control; the response channel stays combinational — its consumers, the engine and the
-        // acknowledgment count, both drain.
-        val near = Wire(new LiteBusRW(aw, parameter.dataWidth, parameter.userWidth, parameter.idWidth))
-        val far = Wire(new LiteBusRW(aw, parameter.dataWidth, parameter.userWidth, parameter.idWidth))
-        bufferConnect(near.req, far.req, BufferPolicy.Slice, "bottomSlice", None)
-        near.resp.valid := far.resp.valid
-        near.resp.bits :<>= far.resp.bits
-        far.resp.ready := near.resp.ready
-        io.bottom :<>= far
-
         // The producers: the engine's beats while it runs, a store's write-through otherwise. The store's request is
         // held until the buffer takes it — that acceptance is what its slot waits for.
         val engineBusy = bank.io.busy
-        val engineRunning = bank.io.bottom.resp.ready
         val storeReq = queue.stageValid & t1Store & !t1StoreSent & !engineBusy & storeRoom
         near.req.valid := bank.io.bottom.req.valid | storeReq
         near.req.bits.addr := engineBusy ? (bank.io.bottom.req.bits.addr, queue.stageReq.addr)
@@ -198,11 +208,6 @@ object DCache extends Generator[CacheParameter, DCacheLayers, DCacheIO, DCachePr
         near.req.bits.id := engineBusy ? (bank.io.bottom.req.bits.id, queue.stageReq.id)
         bank.io.bottom.req.ready := near.req.ready
         val storeFire = storeReq & near.req.ready
-
-        bank.io.bottom.resp.valid := near.resp.valid & engineRunning
-        bank.io.bottom.resp.bits :<= near.resp.bits
-        near.resp.ready := engineRunning | (storeAcks =/= 0.U(ackBits))
-        val ackFire = near.resp.valid & near.resp.ready & !engineRunning
 
         // The count: a write handed over raises it, an acknowledgment lowers it, and the two in one cycle net out.
         storeAcks := addWrap(
@@ -217,7 +222,7 @@ object DCache extends Generator[CacheParameter, DCacheLayers, DCacheIO, DCachePr
         when(storeUpdate) { storeWritePending := true.B }
         when(storeWritePending) { storeWriteLanded := true.B }
         when(storeFire) { t1StoreSent := true.B }
-        val t1Retire = promote | respFire | storeDone
+        val t1Retire = promote | slotDone
         when(t1Retire) {
             t1StoreSent := false.B
             storeWritePending := false.B

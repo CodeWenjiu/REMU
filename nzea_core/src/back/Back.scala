@@ -44,6 +44,7 @@ class BackIO(parameter: BackParameter) extends HWBundle(parameter):
 
     val moved = Flipped(Decoupled(new ExecSlot(parameter.config)))
     val flush = Flipped(new FlushBus(width))
+    val redirect = Aligned(new FlushBus(width))
     val retire = Aligned(Decoupled(new RetireEvent(width)))
     val forward = Aligned(new ForwardBus(width, parameter.offerCount))
 
@@ -53,7 +54,7 @@ class BackIO(parameter: BackParameter) extends HWBundle(parameter):
     val dbus = Aligned(MemPath.dbusType(parameter.config))
 
     val bp_update: Option[BundleField[ValidIO[BpUpdate]]] =
-        Option.when(parameter.bpu.isDefined)(Aligned(ValidIO(new BpUpdate(width))))
+        Option.when(parameter.bpu.isDefined)(Aligned(ValidIO(new BpUpdate(width, parameter.bpu))))
 
 class BackProbe(parameter: BackParameter) extends DVBundle[BackParameter, BackLayers](parameter)
 
@@ -86,7 +87,14 @@ object Back extends Generator[BackParameter, BackLayers, BackIO, BackProbe]:
             Forward.instantiate(ForwardParameter(c.isa, c.defaultPc, parameter.bypass, parameter.lsqDepth))
         val int =
             IntPath.instantiate(
-                IntPathParameter(c.isa, c.defaultPc, parameter.flow, backStats.child(IntPath.Source), parameter.bpu)
+                IntPathParameter(
+                    c.isa,
+                    c.defaultPc,
+                    parameter.flow,
+                    backStats.child(IntPath.Source),
+                    parameter.bpu,
+                    parameter.lsqDepth
+                )
             )
         val mem = MemPath.instantiate(MemPathParameter(c.isa, c.defaultPc, parameter.mmioRanges))
 
@@ -125,10 +133,13 @@ object Back extends Generator[BackParameter, BackLayers, BackIO, BackProbe]:
         completion.io.issue :<= view
         forward.io.issue :<= view
 
+        io.redirect :<= int.io.redirect
+        int.io.memDrained := mem.io.drained
         int.io.path :<>= dispatch.io.int
         mem.io.path :<>= dispatch.io.mem
 
         completion.io.merged :<>= dispatch.io.merged
+        completion.io.long.zip(int.io.long).foreach((queue, unit) => queue :<>= unit)
 
         // The only live value a read can take is the integer path's: a memory op's live answer is never forwardable — a
         // load's data lands after its slot has moved on, where its queue entry answers the read, and a store writes

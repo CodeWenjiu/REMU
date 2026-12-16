@@ -4,3 +4,4 @@ package nzea_core.isa
 object Gpr:
     val depth: Int = 32
     val indexWidth: Int = 5
+    val linkRegisters = Seq(1, 5)

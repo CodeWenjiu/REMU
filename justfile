@@ -61,6 +61,34 @@ sta *ARGS:
     @nu synth/flow/synth.nu {{ ARGS }}
     @nu synth/flow/sta.nu {{ ARGS }}
 
+# 首次运行下载并校验 Berkeley HardFloat 和 SoftFloat，缓存于 build/fp32/。
+
+# 对照 SoftFloat 验证独立 FP32 运算单元并综合测时序。
+[group('test')]
+test-fp32:
+    @python3 nzea_core/test/fp32/check.py
+
+# 比较 RV32IM 与 RV32IMF 的短控制段输出和逐步周期数。
+[group('test')]
+test-control:
+    @bash nzea_core/test/control/check.sh
+
+# 验证 RV32IMF 的寄存器、浮点状态、异常和逐条退休记录。
+[group('test')]
+test-fp-retire:
+    @timeout 75s just dump --target tile --isa riscv32imf --flow yosys --tcm true --icache none --dcache none --outDir build/tcm/fp
+    @bash nzea_tile/test/fp_retire.sh
+
+# 验证 Tile 本地存储并测量短程序的步长与中断响应。
+[group('test')]
+test-tcm:
+    @bash nzea_tile/test/tcm.sh
+
+# 测量机械臂单帧的 I²C 读写与定时中断延迟。
+[group('test')]
+test-arm-io:
+    @bash nzea_tile/test/arm_io.sh
+
 # 跑某个模块的测试套件。
 [group('test')]
 test module='nzea_rtl':

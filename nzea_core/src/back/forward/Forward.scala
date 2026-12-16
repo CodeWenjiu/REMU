@@ -30,9 +30,9 @@ given upickle.default.ReadWriter[ForwardParameter] = upickle.default.macroRW
 
 object ForwardParameter:
 
-    def entryCount(lsqDepth: Int): Int = if lsqDepth == 0 then 1 else lsqDepth
+    def entryCount(lsqDepth: Int): Int = CompletionPlan(lsqDepth).entryCount
 
-    def offerCount(lsqDepth: Int): Int = entryCount(lsqDepth) + 1
+    def offerCount(lsqDepth: Int): Int = CompletionPlan(lsqDepth).offerCount
 
 /** The forward network's face, as the middle sees it: the two columns of in-flight writers — the register file's and
   * the CSR file's — and the level's verdict for the retiring writes the middle holds itself.
@@ -65,27 +65,13 @@ class ForwardIO(parameter: ForwardParameter) extends HWBundle(parameter):
 
     val issue = Flipped(new IssueSlot(new ExecSlot(parameter.config)))
 
-    /** The queue as this network reads it: the writers between the completing instruction and the retiring write, in
-      * program order — the head is the oldest, the position `(index - head) mod depth` the age.
-      */
     val view = Flipped(new QueueView(width, parameter.entryCount))
 
     val forward = Aligned(new ForwardBus(width, parameter.offerCount))
 
 class ForwardProbe(parameter: ForwardParameter) extends DVBundle[ForwardParameter, ForwardLayers](parameter)
 
-/** The forward network: the in-flight writers the execution face holds gathered into two columns of offers — the
-  * register file's and the CSR file's — youngest first, each cut to the level's reach.
-  *
-  * The order is program order — the slot's uop is the youngest writer in flight, the queue's entries read back from the
-  * tail behind it — so a match needs no tag: the first offer that answers a register, or a CSR code, is its youngest
-  * writer. The producers do not know who reads them and the consumers do not know who produces: a column is the whole
-  * contract, and a consumer resolves its own read against it. The middle's retiring writes are older than everything
-  * here and live in the middle, so they are not in the columns: only the level's verdict for them crosses.
-  *
-  * The level is a column's `armed` bit: a writer the level cannot forward — the completing value and the entries below
-  * `Execute` — is broadcast unarmed, which is what keeps a read that names it waiting.
-  */
+/** A writer below the configured bypass level must remain visible but unarmed, or a consumer could read stale data. */
 @generator
 object Forward extends Generator[ForwardParameter, ForwardLayers, ForwardIO, ForwardProbe]:
     override def moduleName(parameter: ForwardParameter): String = "Forward"
@@ -120,53 +106,20 @@ object Forward extends Generator[ForwardParameter, ForwardLayers, ForwardIO, For
         io.forward.csr_offers.ref(0).index := io.csr_offer.bits.csr_type
         io.forward.csr_offers.ref(0).data := io.csr_offer.bits.data
 
-        /** The queue's entries, from the tail back to the head: offer `1 + k` is the entry at position `entryCount - 1
-          * \- k`, so the column reads youngest first and a consumer never sees the ring.
-          */
         if parameter.lsqDepth != 0 then
-            val posW = log2Ceil(entryCount)
-            val positions = (0 until entryCount).map(i => subWrap(i.U(posW), io.view.head, posW))
-
-            def pickAt(position: Int): Seq[Referable[Bool]] =
-                (0 until entryCount).map(j => positions(j) === position.U(posW))
-
-            def oneHotBool(picks: Seq[Referable[Bool]], field: Int => Referable[Bool]): Referable[Bool] =
-                picks.zipWithIndex.map((pick, j) => pick & field(j)).foldLeft(false.B: Referable[Bool])(_ | _)
-
-            def oneHotUInt(
-                picks: Seq[Referable[Bool]],
-                field: Int => Referable[UInt],
-                fieldWidth: Int
-            ): Referable[UInt] =
-                picks.zipWithIndex
-                    .foldRight(0.U(fieldWidth): Referable[UInt]) { case ((pick, j), earlier) =>
-                        pick ? (field(j), earlier)
-                    }
-
             for k <- 0 until entryCount do
-                val picks = pickAt(entryCount - 1 - k)
-                val index = oneHotUInt(picks, j => io.view.entries.ref(j).rd_index, indexWidth)
-                val valid = oneHotBool(picks, j => io.view.entries.ref(j).valid) & (index =/= 0.U(indexWidth))
-                val armed =
-                    valid & (if parameter.bypass.execute then oneHotBool(picks, j => io.view.entries.ref(j).done)
-                             else false.B)
+                val entry = io.view.entries.ref(k)
+                val ready = if parameter.bypass.execute then entry.done else false.B
                 val offer = io.forward.arf_offers.ref(1 + k)
-                offer.valid := valid
-                offer.armed := armed
-                offer.index := index
-                offer.data := oneHotUInt(picks, j => io.view.entries.ref(j).data, width)
-
-                val csrType = oneHotUInt(picks, j => io.view.entries.ref(j).csr_type, CsrType.width)
-                val csrValid = oneHotBool(picks, j => io.view.entries.ref(j).valid) &
-                    (csrType =/= CsrType.None.lit.U(CsrType.width))
-                val csrArmed =
-                    csrValid & (if parameter.bypass.execute then oneHotBool(picks, j => io.view.entries.ref(j).done)
-                                else false.B)
+                offer.valid := entry.valid & (entry.rd_index =/= 0.U(indexWidth))
+                offer.armed := offer.valid & ready
+                offer.index := entry.rd_index
+                offer.data := entry.data
                 val csrOffer = io.forward.csr_offers.ref(1 + k)
-                csrOffer.valid := csrValid
-                csrOffer.armed := csrArmed
-                csrOffer.index := csrType
-                csrOffer.data := oneHotUInt(picks, j => io.view.entries.ref(j).csr_data, width)
+                csrOffer.valid := entry.valid & (entry.csr_type =/= CsrType.None.lit.U(CsrType.width))
+                csrOffer.armed := csrOffer.valid & ready
+                csrOffer.index := entry.csr_type
+                csrOffer.data := entry.csr_data
         else
             val offer = io.forward.arf_offers.ref(1)
             offer.valid := false.B

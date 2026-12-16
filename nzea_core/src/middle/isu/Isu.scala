@@ -8,9 +8,11 @@ import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
+import nzea_core.back.fp.{FpIssue, FpIssueParameter}
+import nzea_sideband.FpTrace
 import nzea_core.config.CoreConfig
 import nzea_core.front.idu.IduOut
-import nzea_core.isa.Isa
+import nzea_core.isa.{Gpr, Isa}
 import nzea_core.back.{ExecSlot, ForwardBus, ForwardParameter}
 import nzea_core.middle.rf.{ArfPort, CsrPort}
 import nzea_core.stats.Regions
@@ -40,6 +42,13 @@ class IsuIO(parameter: IsuParameter) extends HWBundle(parameter):
     val clock = Flipped(Clock())
     val resetN = Flipped(Reset())
 
+    val commit = Option.when(parameter.isa.hasF)(Flipped(Bool()))
+    val wb = Option.when(parameter.isa.hasF)(Flipped(UInt(width)))
+    val flush = Option.when(parameter.isa.hasF)(Flipped(Bool()))
+    val fp_enabled = Option.when(parameter.isa.hasF)(Flipped(Bool()))
+    val illegal = Option.when(parameter.isa.hasF)(Aligned(Bool()))
+    val fp_trace = Option.when(parameter.isa.hasF)(Aligned(ValidIO(new FpTrace)))
+
     val decoded = Flipped(Decoupled(new IduOut(parameter.config)))
 
     val moved = Aligned(Decoupled(new ExecSlot(parameter.config)))
@@ -50,6 +59,7 @@ class IsuIO(parameter: IsuParameter) extends HWBundle(parameter):
     val csr_read = Flipped(new CsrPort(width))
 
     val forward = Flipped(new ForwardBus(width, parameter.offerCount))
+    val leaving_rd = Flipped(UInt(Gpr.indexWidth))
 
 class IsuProbe(parameter: IsuParameter) extends DVBundle[IsuParameter, IsuLayers](parameter)
 
@@ -85,26 +95,66 @@ object Isu extends Generator[IsuParameter, IsuLayers, IsuIO, IsuProbe]:
         read.io.csr_read :<>= io.csr_read
 
         read.io.forward :<= io.forward
+        read.io.leaving_rd := io.leaving_rd
 
         val dec = io.decoded.bits
         io.moved.bits.pc := dec.pc
         io.moved.bits.next_pc := dec.next_pc
         io.moved.bits.fall_through := dec.fall_through
         io.moved.bits.pht_count := dec.pht_count
-        io.moved.bits.src.ref(0) := read.io.src_a
-        io.moved.bits.src.ref(1) := read.io.src_b
-        io.moved.bits.src.ref(2) := read.io.src_c
+        val permitted: Referable[Bool] = if parameter.isa.hasF then
+            nzea_rtl.DumpRegistry.onEmit("fp32")(FpIssue.emit)
+            val fp = FpIssue.instantiate(FpIssueParameter())
+            val width = log2Ceil(parameter.lsqDepth + 4)
+            val outstanding = RegInit(0.U(width))
+            val commit = io.commit.get
+            val issued = io.moved.fire
+            when(issued & !commit) { outstanding := constAdder(outstanding, 1, width) }
+            when(commit & !issued) { outstanding := subWrap(outstanding, 1.U(width), width) }
+            when(io.flush.get) { outstanding := 0.U(width) }
+            fp.io.clock := io.clock
+            fp.io.resetN := io.resetN
+            fp.io.flush := io.flush.get
+            fp.io.valid := io.decoded.valid
+            fp.io.drained := outstanding === 0.U(width)
+            fp.io.issue := issued
+            fp.io.commit := commit
+            fp.io.enabled := io.fp_enabled.get
+            fp.io.op := dec.fp_op.get
+            fp.io.inst := dec.fp_inst.get
+            fp.io.rs1 := io.arf_read.ref(0).data
+            fp.io.csrSource := read.io.src_a
+            fp.io.wb := io.wb.get
+            io.illegal.get := fp.io.illegal
+            val trace = io.fp_trace.get
+            trace.valid := fp.io.traceValid
+            trace.bits.write := fp.io.traceWrite
+            trace.bits.rd := fp.io.traceRd
+            trace.bits.data := io.wb.get
+            trace.bits.fcsr := fp.io.traceCsr
+            trace.bits.dirty := fp.io.dirty
+            io.moved.bits.src.ref(0) := fp.io.compute ? (fp.io.value, read.io.src_a)
+            io.moved.bits.src.ref(1) := fp.io.csr ? (fp.io.oldCsr, read.io.src_b)
+            io.moved.bits.src.ref(2) := fp.io.store ? (fp.io.storeData, read.io.src_c)
+            fp.io.ready
+        else
+            io.moved.bits.src.ref(0) := read.io.src_a
+            io.moved.bits.src.ref(1) := read.io.src_b
+            io.moved.bits.src.ref(2) := read.io.src_c
+            true.B
         io.moved.bits.src.ref(3) := read.io.src_d
         io.moved.bits.backend := dec.backend
         io.moved.bits.op := dec.op
         io.moved.bits.rd_index := dec.rd_index
+        val linkBase = Gpr.linkRegisters.map(i => dec.rs1_index === i.U(Gpr.indexWidth)).reduce(_ | _)
+        io.moved.bits.jalr_pop := linkBase & (dec.rs1_index =/= dec.rd_index)
         io.moved.bits.csr_type := read.io.csr_type
 
         // The handover: ID/IS is consumed when the read has placed the payload's operands — the read owns that test,
         // including the in-flight writers it had to wait for — and the register below reports room: its own accept side
         // already carries the flush rule, so a handover the flush refuses never reaches here. The uop moves in that
         // cycle, so the register presents it the next one.
-        io.decoded.ready := io.moved.ready & read.io.ready
+        io.decoded.ready := io.moved.ready & read.io.ready & permitted
         io.moved.valid := io.decoded.fire
 
         def counters(): Unit =

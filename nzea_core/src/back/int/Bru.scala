@@ -87,7 +87,9 @@ object Bru extends Generator[BruParameter, BruLayers, BruIO, BruProbe]:
         val rs1Bits: Node[Bits] = Node(io.in.rs1.asBits)
         val rs2Bits: Node[Bits] = Node(io.in.rs2.asBits)
 
-        val target = prefixAdder(io.in.base, io.in.offset, false.B, width)
+        // JALR clears bit zero after addition. All PC-relative branch offsets are already even.
+        val sum = prefixAdder(io.in.base, io.in.offset, false.B, width)
+        val target = (Node(sum.asBits).bits(width - 1, 1) ## 0.B(1)).asUInt
         // The orderings are borrow scans, not the `<` primitive: left to synthesis the primitive serializes into a
         // one-gate-per-bit borrow ripple (see `lessThan`), and four of the eight outcomes ride it — the same cone the ALU
         // already took off its compares. Signed shares the unsigned scan (when the signs differ, the negative side is the
@@ -105,16 +107,8 @@ object Bru extends Generator[BruParameter, BruLayers, BruIO, BruProbe]:
         io.target := target
         io.nextPc := taken ? (target, io.in.fallThrough)
 
-        // The prediction check, `predNextPc =/= nextPc`: where the stream went against where the branch resolved. The
-        // verdict is made here and rides the path's result to the retire record, and it is the same fact the
-        // resolve-side counters report on. At `Off` the prediction is the fall-through, so the check reduces to the
-        // resolved next pc not being it.
-        //
-        // `nextPc` is `taken ? target : fallThrough`, so the check is its two arms compared apart and `taken` selects at
-        // the end: a compare hung off the resolved pc waits on the comparator's whole chain, while the arms start where
-        // their inputs do — the fall-through arm at registers, the target arm at the adder — beside the comparator
-        // instead of behind it. At `Off` the fall-through arm folds to a constant.
-        val tgtMismatch: Referable[Bool] = io.target =/= io.in.predNextPc
+        val predicted = io.in.predNextPc
+        val tgtMismatch = Node(predicted.asBits).bit(0) | !sumMatches(io.in.base, io.in.offset, predicted, width, 1)
         val fallMismatch: Referable[Bool] = io.in.fallThrough =/= io.in.predNextPc
         val mispredict: Referable[Bool] = taken ? (tgtMismatch, fallMismatch)
         io.mispredict := mispredict

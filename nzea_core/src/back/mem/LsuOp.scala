@@ -48,7 +48,7 @@ object LsuOp:
         sourcecode.Name.Machine,
         InstanceContext
     ): Node[Bool] =
-        ops.variants.filter(isStore).map(v => op === v.lit.U(ops.width)).reduce(_ | _)
+        ops.variants.filter(isStore).map(v => Node(op.asBits).bit(v.ordinal)).reduce(_ | _)
 
 /** The mem path's window in the issue uop's shared `op` field: one unit, so the union has a single case and no tag —
   * a union all the same, so both backends name and derive their window the same way.

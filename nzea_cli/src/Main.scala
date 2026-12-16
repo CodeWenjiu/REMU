@@ -1,7 +1,7 @@
 package nzea_cli
 
 import mainargs.{arg, main, ParserForClass}
-import nzea_core.config.CoreConfig
+import nzea_core.config.{BpuConfig, CoreConfig}
 import nzea_device.PlatformDevices
 import nzea_fpga.{FpgaElaborate, TopParameter}
 import nzea_rtl.{DumpRegistry, Elaborate, Lowering, RtlFlow}
@@ -27,10 +27,12 @@ case class CliArgs(
     @arg(doc = "the design's clock, in Hz; the UART and CLINT derive their timing from it")
     clockHz: Int = CliArgs.tileBaseline.clockHz,
     @arg(doc = "load/store queue depth (a power of two), 0 builds none") lsqDepth: Int = CliArgs.coreBaseline.lsqDepth,
+    @arg(doc = "predictor override for core or tile: bimodal:<pht>:<btb>[+ras:<depth>]") bpu: Option[BpuConfig] = None,
     @arg(doc = "instruction cache: a geometry, or 'none' (only --target tile)") icache: CacheChoice =
         CacheChoice.of(CliArgs.tileBaseline.icache),
     @arg(doc = "data cache: a geometry, or 'none' (only --target tile)") dcache: CacheChoice =
         CacheChoice.of(CliArgs.tileBaseline.dcache),
+    @arg(doc = "enable 32 KiB ITCM and 16 KiB DTCM on tile") tcm: Boolean = CliArgs.tileBaseline.tcm,
     @arg(doc = "the FPGA board (--target fpga)") board: String = "lxb_artix7",
     @arg(doc = "probe names or globs to keep in an fpga dump; empty keeps none (--target fpga)") probes: String = "",
     @arg(doc = "output dir; defaults to build/<target>/<platform>/<isa>") outDir: String = ""
@@ -46,6 +48,7 @@ case class CliArgs(
         config = TopConfig(core = CoreConfig(isa = config.core.isa, defaultPc = config.core.defaultPc)),
         flow = flow,
         lsqDepth = lsqDepth,
+        bpu = bpu.orElse(CliArgs.coreBaseline.bpu),
         clockHz = clockHz
     )
 
@@ -62,7 +65,9 @@ case class CliArgs(
             flow = flow,
             clockHz = clockHz,
             lsqDepth = lsqDepth,
+            bpu = bpu.orElse(base.bpu),
             icache = CacheChoice.toOption(icache),
+            tcm = tcm,
             dcache = CacheChoice.toOption(dcache)
         )
 
@@ -85,6 +90,7 @@ object Main:
 
     def main(args: Array[String]): Unit =
         val cli = ParserForClass[CliArgs].constructOrExit(args.toSeq)
+        require(cli.bpu.isEmpty || cli.target == "core" || cli.target == "tile", "--bpu requires --target core or tile")
         require(
             cli.platform == "yosys" || cli.platform == "fpga",
             s"unknown platform '${cli.platform}'"

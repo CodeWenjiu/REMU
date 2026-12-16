@@ -41,7 +41,9 @@ class BpuIO(parameter: BpuParameter) extends HWBundle(parameter):
 
     /** The resolutions to train on; the port follows the config, as it does on the front's end. */
     val update: Option[BundleField[ValidIO[BpUpdate]]] =
-        Option.when(parameter.bpu.isDefined)(Flipped(Valid(new BpUpdate(width))))
+        Option.when(parameter.bpu.isDefined)(Flipped(Valid(new BpUpdate(width, parameter.bpu))))
+
+    val ras_clear = Option.when(parameter.bpu.exists(_.ras.nonEmpty))(Flipped(Bool()))
 
 class BpuProbe(parameter: BpuParameter) extends DVBundle[BpuParameter, BpuLayers](parameter)
 
@@ -49,8 +51,8 @@ class BpuProbe(parameter: BpuParameter) extends DVBundle[BpuParameter, BpuLayers
   *
   * The lookup is a read issued a cycle before its answer is used: the caller addresses the predictor with the pc
   * register's *next* value — the call that updates the register — and the answer is composed out of the tables' own
-  * output registers, so next cycle, when that value is the pc, the answer is the prediction for it. A redirect needs
-  * both the direction's "taken" and a target to go to; everything else continues at the fall-through.
+  * output registers, so next cycle, when that value is the pc, the answer is the prediction for it. A tagged return
+  * with a stack target is unconditional; otherwise a taken prediction needs both a direction and a tagged target.
   *
   * The config decides what exists, inside this unit: `None` builds no predictor, and its answer is the fall-through
   * alone — the sequential fetch's prediction, made by this same structure — so this unit is the one place a prediction
@@ -73,16 +75,14 @@ object Bpu extends Generator[BpuParameter, BpuLayers, BpuIO, BpuProbe]:
 
         parameter.bpu match
             case Some(config) =>
-                // The return-address stack is in the config language but not in the hardware yet: reject it loudly
-                // rather than build a predictor that silently ignores it.
-                require(config.ras.isEmpty, "the return-address stack is not built yet; leave ras empty")
-
                 val update = io.update.get
 
                 config.strategy match
                     case BpuStrategy.Bimodal(phtEntries, btbEntries) =>
                         val pht = Pht.instantiate(PhtParameter(parameter.isa, parameter.defaultPc, phtEntries))
-                        val btb = Btb.instantiate(BtbParameter(parameter.isa, parameter.defaultPc, btbEntries))
+                        val btb = Btb.instantiate(
+                            BtbParameter(parameter.isa, parameter.defaultPc, btbEntries, config.ras.nonEmpty)
+                        )
 
                         pht.io.clock := io.clock
                         pht.io.resetN := io.resetN
@@ -101,9 +101,23 @@ object Bpu extends Generator[BpuParameter, BpuLayers, BpuIO, BpuProbe]:
 
                         // Kept whole: this select is the fetch loop's body (the BTB's answer becomes the pc's next
                         // value), and a mapper left to itself folds the wide mux into the cones on either side of it.
-                        io.pred_next_pc := dontTouch(
-                            (pht.io.pred_taken & btb.io.pred_hit) ? (btb.io.pred_target, io.fall_through)
-                        )
+                        val taken = pht.io.pred_taken & btb.io.pred_hit
+                        val prediction = config.ras match
+                            case None => taken ? (btb.io.pred_target, io.fall_through)
+                            case Some(stack) =>
+                                val ras = Ras.instantiate(RasParameter(width, stack.depth))
+                                val action = update.bits.ras.get
+                                ras.io.clock := io.clock
+                                ras.io.resetN := io.resetN
+                                ras.io.clear := io.ras_clear.get
+                                ras.io.push := update.valid & action.push
+                                ras.io.pop := update.valid & action.pop
+                                ras.io.link := action.link
+                                btb.io.update_pop.get := action.pop
+                                val useStack = btb.io.pred_pop.get & ras.io.valid
+                                val target = useStack ? (ras.io.target, btb.io.pred_target)
+                                (btb.io.pred_hit & (pht.io.pred_taken | useStack)) ? (target, io.fall_through)
+                        io.pred_next_pc := dontTouch(prediction)
                         io.pred_count := pht.io.count
 
             case None =>

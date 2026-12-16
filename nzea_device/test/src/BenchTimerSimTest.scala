@@ -1,7 +1,7 @@
 package nzea_device
 
 import nzea_device.devices.{BenchTimer, BenchTimerParameter}
-import nzea_rtl.{Elaborate, TestFlow}
+import nzea_rtl.{Elaborate, RtlFlow}
 import nzea_rtl.stat.{StatRegistry, StatScope}
 import utest.*
 
@@ -10,60 +10,78 @@ import utest.*
   */
 object BenchTimerSimTest extends TestSuite:
 
-    private val parameter = BenchTimerParameter(32, 32, 4, 1, 0x200000L, 0x20L, StatScope(Seq("bench_timer")))
-
     val tests = Tests:
+
         test("the interval between START and STOP reaches the registers and the counter boxes"):
-            val dir = os.temp.dir(prefix = "nzea-bench-timer")
-            try
-                val verilog = Elaborate.withLinked(
-                    BenchTimer.moduleName(parameter),
-                    dir,
-                    cfg =>
-                        BenchTimer.main(
-                            Array(
-                                "config",
-                                cfg.toString,
-                                "--addrWidth",
-                                "32",
-                                "--dataWidth",
-                                "32",
-                                "--userWidth",
-                                "4",
-                                "--idWidth",
-                                "1",
-                                "--base",
-                                "2097152",
-                                "--size",
-                                "32",
-                                "--stats",
-                                "bench_timer"
-                            )
-                        ),
-                    cfg => BenchTimer.main(Array("design", cfg.toString))
-                )(
-                    Elaborate.verilog(
-                        _,
-                        // iverilog rejects the `automatic` locals firtool emits; this option hoists them to module scope.
-                        Seq("--lowering-options=disallowPackedArrays,noAlwaysComb,disallowLocalVariables")
-                    )
+            runTimer(RtlFlow.Verilator)
+        test("the synthesis timer serves MMIO without counter boxes"):
+            runTimer(RtlFlow.Yosys)
+
+    private def writeConfig(cfg: os.Path, flow: RtlFlow): Unit =
+        BenchTimer.main(
+            Array(
+                "config",
+                cfg.toString,
+                "--addrWidth",
+                "32",
+                "--dataWidth",
+                "32",
+                "--userWidth",
+                "4",
+                "--idWidth",
+                "1",
+                "--base",
+                "2097152",
+                "--size",
+                "32",
+                "--stats",
+                "bench_timer",
+                "--flow",
+                flow.segment
+            )
+        )
+
+    private def runTimer(flow: RtlFlow): Unit =
+        val parameter = BenchTimerParameter(32, 32, 4, 1, 0x200000L, 0x20L, StatScope(Seq("bench_timer")), flow)
+        val dir = os.temp.dir(prefix = "nzea-bench-timer")
+        try
+            val verilog = Elaborate.withLinked(
+                BenchTimer.moduleName(parameter),
+                dir,
+                cfg => writeConfig(cfg, flow),
+                cfg => BenchTimer.main(Array("design", cfg.toString))
+            )(
+                Elaborate.verilog(
+                    _,
+                    // iverilog rejects the `automatic` locals firtool emits; this option hoists them to module scope.
+                    Seq("--lowering-options=disallowPackedArrays,noAlwaysComb,disallowLocalVariables")
                 )
-                os.write(dir / "BenchTimer.sv", verilog)
-                val boxes = StatRegistry.emitBoxes(dir).map(dir / _)
-                os.write(dir / "tb.sv", testbench)
-                val vvp = dir / "tb.vvp"
-                os.proc(
-                    Seq("iverilog", "-g2012", "-o", vvp.toString) ++
-                        Seq(dir / "BenchTimer.sv").map(_.toString) ++
-                        boxes.map(_.toString) ++
-                        Seq((dir / "tb.sv").toString)
-                ).call()
-                val run = os.proc("vvp", vvp.toString).call()
-                if !run.out.text().contains("BENCH_TIMER: PASS") then
-                    println(run.out.text())
-                    println(run.err.text())
-                assert(run.out.text().contains("BENCH_TIMER: PASS"))
-            finally os.remove.all(dir)
+            )
+            os.write(dir / "BenchTimer.sv", verilog)
+            val boxes = if flow.counters then
+                val names = StatRegistry.declaredCounters.map(_.name).toSet
+                val aggregates = Seq("steps", "last", "max", "min", "sum")
+                val buckets = (0 until 32).map(i => f"bucket_$i%02d")
+                assert(names == (aggregates ++ buckets).map("stat_bench_timer_" + _).toSet)
+                StatRegistry.emitBoxes(dir).map(dir / _)
+            else
+                assert(StatRegistry.declaredCounters.isEmpty, !verilog.contains("stat_bench_timer_"))
+                Seq.empty
+            os.write(dir / "tb.sv", testbench)
+            val vvp = dir / "tb.vvp"
+            os.proc(
+                Seq("iverilog", "-g2012", "-o", vvp.toString) ++
+                    Option.when(flow.counters)("-DCOUNTERS") ++
+                    Seq(dir / "BenchTimer.sv").map(_.toString) ++
+                    boxes.map(_.toString) ++
+                    Seq((dir / "tb.sv").toString)
+            ).call()
+            val run = os.proc("vvp", vvp.toString).call()
+            if !run.out.text().contains("BENCH_TIMER: PASS") then
+                println(run.out.text())
+                println(run.err.text())
+            assert(run.out.text().contains("BENCH_TIMER: PASS"))
+        finally os.remove.all(dir)
 
     private val testbench: String =
         """|`timescale 1ns/1ps
@@ -170,10 +188,12 @@ object BenchTimerSimTest extends TestSuite:
            |    check(SUM, 5);
            |    check(MAX, 5);
            |    check(MIN, 5);
+           |`ifdef COUNTERS
            |    if (dut.stepsStat.stat_bench_timer_steps !== 1) begin
            |      $display("steps box: want 1, got %0d", dut.stepsStat.stat_bench_timer_steps);
            |      errors = errors + 1;
            |    end
+           |`endif
            |
            |    req(START, 1'b1, 32'h0);
            |    repeat (1) @(posedge clock);
@@ -190,6 +210,8 @@ object BenchTimerSimTest extends TestSuite:
            |    check(SUM, 15);
            |    check(MAX, 7);
            |    check(MIN, 3);
+           |    check(STEPS, 3);
+           |`ifdef COUNTERS
            |    if (dut.sumStat.stat_bench_timer_sum !== 15) begin
            |      $display("sum box: want 15, got %0d", dut.sumStat.stat_bench_timer_sum);
            |      errors = errors + 1;
@@ -213,6 +235,7 @@ object BenchTimerSimTest extends TestSuite:
            |      errors = errors + 1;
            |    end
            |
+           |`endif
            |    if (errors == 0) $display("BENCH_TIMER: PASS");
            |    else $display("BENCH_TIMER: FAIL (%0d errors)", errors);
            |    $finish;

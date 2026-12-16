@@ -2,7 +2,7 @@ package nzea_core.front.idu
 
 import me.jiuyang.decoder.PLA
 import nzea_core.config.CoreConfig
-import nzea_core.back.OpWindow
+import nzea_core.back.{CorePlan, OpWindow}
 import nzea_core.back.int.{AluOp, BruOp, DivOp, IntOp, MulOp, SysuOp}
 import nzea_core.back.mem.{LsuOp, MemOp}
 import nzea_core.front.idu.inst.*
@@ -27,6 +27,7 @@ object DecodeTest extends TestSuite:
 
     private lazy val tables = DecodeTables.all(withM)
     private lazy val pla = Qmc(tables)
+    private lazy val plaWithoutM = Qmc(DecodeTables.all(withoutM))
     private lazy val tables64 = DecodeTables.all(rv64im)
     private lazy val pla64 = Qmc(tables64)
 
@@ -39,10 +40,9 @@ object DecodeTest extends TestSuite:
         DecodeTables.SrcsName -> Srcs.width,
         DecodeTables.ImmTypeName -> ImmType.width,
         DecodeTables.GprWrName -> 1
-    )
+    ) ++ Option.when(config.isa.hasF)(DecodeTables.FpName -> 5)
 
-    /** A word matching an instruction pattern: the don't-care bits are zero, which the instruction does not care
-      * about.
+    /** A word matching an instruction pattern: the don't-care bits are zero, which the instruction does not care about.
       */
     private def sample(inst: RVInst): BigInt = inst.pattern.terms.head.value
 
@@ -74,6 +74,45 @@ object DecodeTest extends TestSuite:
     private def declared(inst: RVInst): Map[String, BigInt] = declaredWith(intOps, inst)
 
     val tests = Tests:
+        test("RV32IMF preserves base fields and selects a unique FP operation"):
+            val config = CoreConfig(Isa("riscv32imf"), 0x80000000L)
+            val fpPla = Qmc(DecodeTables.all(config))
+            val names = Seq(
+                "FMADD.S",
+                "FMSUB.S",
+                "FNMSUB.S",
+                "FNMADD.S",
+                "FADD.S",
+                "FSUB.S",
+                "FMUL.S",
+                "FDIV.S",
+                "FSQRT.S",
+                "FEQ.S",
+                "FLT.S",
+                "FLE.S",
+                "FCVT.W.S",
+                "FCVT.WU.S",
+                "FCVT.S.W",
+                "FCVT.S.WU",
+                "FSGNJ.S",
+                "FSGNJN.S",
+                "FSGNJX.S",
+                "FMIN.S",
+                "FMAX.S",
+                "FMV.X.W",
+                "FCLASS.S",
+                "FMV.W.X",
+                "FLW",
+                "FSW"
+            )
+            assert(InstF.rows.map(_.name) == names)
+            for inst <- RiscvInsts.all(config.isa) do
+                val actual = decodeWith(config, fpPla, sample(inst))
+                val code = names.indexOf(inst.name) & 31
+                assert(actual == declared(inst).updated(DecodeTables.FpName, BigInt(code)))
+            for isa <- Seq("riscv32if", "riscv64imf", "riscv32imfd") do
+                intercept[IllegalArgumentException](CorePlan(CoreConfig(Isa(isa), 0x80000000L)))
+
         test("immediate shapes are one-hot in the order the IDU selects them"):
             assert(ImmType.values.toSeq == Seq(ImmType.I, ImmType.S, ImmType.B, ImmType.U, ImmType.J, ImmType.Z))
             assert(ImmType.values.map(_.lit).toSeq == ImmType.values.indices.map(1 << _))
@@ -141,10 +180,32 @@ object DecodeTest extends TestSuite:
             assert(noop(DecodeTables.GprWrName) == 0)
 
         test("M-extension instructions are gated by the ISA config"):
-            assert(RiscvInsts.all(withoutM.isa).size == 46)
-            assert(RiscvInsts.all(withM.isa).size == 54)
+            assert(RiscvInsts.all(withoutM.isa).size == 47)
+            assert(RiscvInsts.all(withM.isa).size == 55)
             assert(!RiscvInsts.all(withoutM.isa).exists(_.name == "MUL"))
-            assert(Qmc(DecodeTables.all(withoutM)).table.nonEmpty)
+            assert(plaWithoutM.table.nonEmpty)
+
+        test("reject ambiguous patterns and missing implementations before minimization"):
+            val plan = CorePlan(withoutM)
+            val collision = InstI.ADD.copy(name = "collision", bitPatStr = "b" + "?" * 32)
+            val ambiguous = intercept[IllegalArgumentException](DecodeTables.validate(plan, Seq(InstI.ADD, collision)))
+            assert(ambiguous.getMessage.contains("ADD and collision"))
+            val missing = intercept[IllegalArgumentException](DecodeTables.validate(plan, Seq(InstM.MUL)))
+            assert(missing.getMessage.contains("no execution unit for MUL"))
+
+        test("MRET decodes as a machine return with or without the M extension"):
+            for (config, decoder) <- Seq(
+                    withoutM -> plaWithoutM,
+                    withM -> pla,
+                    rv64i -> Qmc(DecodeTables.all(rv64i)),
+                    rv64im -> pla64
+                )
+            do
+                val fields = decodeWith(config, decoder, BigInt(0x30200073))
+                assert(fields(DecodeTables.BackendName) == Backend.INT.lit)
+                assert(fields(DecodeTables.OpName) == IntOp.set(config.isa).lit(IntOp.Sysu(SysuOp.MRET)))
+                assert(fields(DecodeTables.SrcsName) == Srcs.NoOperand.lit)
+                assert(fields(DecodeTables.GprWrName) == 0)
 
         test("a re-encoded row takes the base row it shares a name with"):
             def rows(config: CoreConfig, name: String): Seq[RVInst] = RiscvInsts.all(config.isa).filter(_.name == name)
@@ -157,8 +218,8 @@ object DecodeTest extends TestSuite:
             assert(rows(rv64i, "SRAI") == Seq(InstI.SRAI64))
 
         test("the 64-bit tables minimize and decode back to their declared fields too"):
-            assert(RiscvInsts.all(rv64i.isa).size == 58)
-            assert(RiscvInsts.all(rv64im.isa).size == 71)
+            assert(RiscvInsts.all(rv64i.isa).size == 59)
+            assert(RiscvInsts.all(rv64im.isa).size == 72)
             for inst <- RiscvInsts.all(rv64im.isa) do
                 assert(decodeWith(rv64im, pla64, sample(inst)) == declaredWith(intOps64, inst))
 

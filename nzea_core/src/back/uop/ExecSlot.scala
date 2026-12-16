@@ -22,6 +22,7 @@ class ExecSlot(config: CoreConfig) extends Bundle:
     val backend = Aligned(UInt(Backend.width))
     val op = Aligned(UInt(OpWindow.width(config)))
     val rd_index = Aligned(UInt(Gpr.indexWidth))
+    val jalr_pop = Aligned(Bool())
     val csr_type = Aligned(UInt(CsrType.width))
 
     val src = Aligned(StaticVec[UInt, Srcs.Arity](UInt(config.width)))

@@ -27,7 +27,7 @@ class CsrPort(width: Int) extends Bundle:
     val data = Aligned(UInt(width))
     val commit_hit = Aligned(Bool())
 
-case class RfParameter(width: Int) extends Parameter
+case class RfParameter(width: Int, fp: Boolean) extends Parameter
 
 given upickle.default.ReadWriter[RfParameter] = upickle.default.macroRW
 
@@ -50,6 +50,9 @@ class RfIO(parameter: RfParameter) extends HWBundle(parameter):
     val trap = Flipped(ValidIO(new TrapEntry(width)))
     val mret = Flipped(Bool())
     val trap_report = Aligned(ValidIO(new TrapReport(width)))
+    val fp_enabled = Option.when(parameter.fp)(Aligned(Bool()))
+    val fp_dirty = Option.when(parameter.fp)(Flipped(Bool()))
+    val illegal = Option.when(parameter.fp)(Flipped(Bool()))
     val irq_take = Aligned(Bool())
     val trap_target = Aligned(UInt(width))
     val mepc = Aligned(UInt(width))
@@ -80,7 +83,7 @@ object Rf extends Generator[RfParameter, RfLayers, RfIO, RfProbe]:
         val width = parameter.width
 
         val arf = Arf.instantiate(ArfParameter(width))
-        val csr = CsrFile.instantiate(CsrFileParameter(width))
+        val csr = CsrFile.instantiate(CsrFileParameter(width, parameter.fp))
 
         arf.io.clock := io.clock
         arf.io.resetN := io.resetN
@@ -90,6 +93,10 @@ object Rf extends Generator[RfParameter, RfLayers, RfIO, RfProbe]:
         arf.io.write :<= io.arf_write
         csr.io.write :<= io.csr_write
         csr.io.irq := io.irq
+        if parameter.fp then
+            io.fp_enabled.get := csr.io.fp_enabled.get
+            csr.io.fp_dirty.get := io.fp_dirty.get
+            csr.io.illegal.get := io.illegal.get
         csr.io.trap :<= io.trap
         csr.io.mret := io.mret
         io.trap_report :<= csr.io.trap_report

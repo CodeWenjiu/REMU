@@ -42,6 +42,7 @@ class OperandReadIO(parameter: OperandReadParameter) extends HWBundle(parameter)
     val csr_read = Flipped(new CsrPort(width))
 
     val forward = Flipped(new ForwardBus(width, parameter.offerCount))
+    val leaving_rd = Flipped(UInt(Gpr.indexWidth))
 
     val src_a = Aligned(UInt(width))
     val src_b = Aligned(UInt(width))
@@ -61,24 +62,23 @@ class OperandReadProbe(parameter: OperandReadParameter)
 /** The read: the operand fetch between ID/IS and the files.
   *
   * The file answers the two indexes the payload names, the forward network's column answers them too — an offer that is
-  * armed carries the value of the register's youngest writer, so it wins — and the operand form places the result,
-  * with the immediate, the pc and zero, into the four slots the units read. The network's answer does not feed that
+  * armed carries the value of the register's youngest writer, so it wins — and the operand form places the result, with
+  * the immediate, the pc and zero, into the four slots the units read. The network's answer does not feed that
   * placement: a slot whose form reads Rs1/Rs2 takes the answer straight, so the forwarding path is [offer, one mux]
   * instead of [answer, a mux, the resolve].
   *
   * The column is the whole wait rule and it is read here: an offer that names the register without being armed is a
-  * writer whose value is not there yet, so the read holds — and the operand form gates that, only a slot that reads
-  * the register owing the wait. The retiring write is the oldest writer in flight, and the RF names it: its
-  * `commit_hit` arrives beside the file's answer (write-through), and the level's verdict — the network's
-  * `commit_armed` — is all this read owes it, taken when armed and waited on when not. The read carries no state and
-  * no query: it resolves whatever the network broadcasts this cycle, which is what makes it a wakeup consumer rather
-  * than a requester.
+  * writer whose value is not there yet, so the read holds — and the operand form gates that, only a slot that reads the
+  * register owing the wait. The retiring write is the oldest writer in flight, and the RF names it: its `commit_hit`
+  * arrives beside the file's answer (write-through), and the level's verdict — the network's `commit_armed` — is all
+  * this read owes it, taken when armed and waited on when not. The read carries no state and no query: it resolves
+  * whatever the network broadcasts this cycle, which is what makes it a wakeup consumer rather than a requester.
   *
   * The CSR file's read is the same fetch in a second index space: the payload's address maps to its
   * [[nzea_core.isa.CsrType]] code — the code is what the writers carry, because a queue entry keeps the type and not
-  * the address — and that code resolves against the CSR half of the column and the RF's answer, in that order. The
-  * sysu is the only consumer, so only a form that names the CSR owes this wait and carries the code: the address field
-  * of any other instruction is not an address at all. The value rides to the payload as a placed slot, resolved at the
+  * the address — and that code resolves against the CSR half of the column and the RF's answer, in that order. The sysu
+  * is the only consumer, so only a form that names the CSR owes this wait and carries the code: the address field of
+  * any other instruction is not an address at all. The value rides to the payload as a placed slot, resolved at the
   * issue — which is what leaves the execute stage with nothing to ask.
   */
 @generator
@@ -135,8 +135,28 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
             Wake(!(blocking | csrCommitBlocks), hit, forwardRead(csrCode, 0.U(width), armed))
 
         val csrWake = csrAnswers()
-
         val readsCsr = readsRegister(Operand.Csr)
+
+        // With a single writer per destination the physical CQ slots are the scoreboard; no age sort is needed.
+        def destinationBusy: Referable[Bool] =
+            if parameter.lsqDepth == 0 then false.B
+            else
+                // The sole writer may still supply RAW data on its way to WB. Only its WAW reservation expires.
+                val leaving = io.leaving_rd === io.decoded.rd_index
+                val indices = 0 until parameter.offerCount
+                val gprBusy = indices
+                    .map { i =>
+                        val gpr = io.forward.arf_offers.ref(i)
+                        gpr.valid & (gpr.index === io.decoded.rd_index)
+                    }
+                    .reduce(_ | _)
+                val csrBusy = indices
+                    .map { i =>
+                        val csr = io.forward.csr_offers.ref(i)
+                        csr.valid & (csr.index === csrCode)
+                    }
+                    .reduce(_ | _)
+                (gprBusy & !leaving) | (readsCsr & csrBusy)
 
         def placeOperands(): (Referable[UInt], Referable[UInt], Referable[UInt], Referable[UInt]) =
             val dec = io.decoded
@@ -166,7 +186,7 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
             def placeSlot(pick: Srcs => Operand, src: Referable[UInt]): Referable[UInt] =
                 val fromRs1 = readsSlot(pick, Operand.Rs1) & wake1.from_net
                 val fromRs2 = readsSlot(pick, Operand.Rs2) & wake2.from_net
-                val fromCsr = readsSlot(pick, Operand.Csr) & csrWake.from_net
+                val fromCsr = if parameter.lsqDepth == 0 then readsSlot(pick, Operand.Csr) & csrWake.from_net else false.B
                 fromRs1 ? (wake1.value, fromRs2 ? (wake2.value, fromCsr ? (csrWake.value, src)))
 
             (placeSlot(_.a, srcA), placeSlot(_.b, srcB), placeSlot(_.c, srcC), placeSlot(_.d, srcD))
@@ -186,4 +206,4 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
         io.src_d := srcD
         io.csr_read.addr := io.decoded.csr_addr
         io.csr_type := readsCsr ? (csrCode, CsrType.None.lit.U(CsrType.width))
-        io.ready := operandsReady()
+        io.ready := operandsReady() & !destinationBusy

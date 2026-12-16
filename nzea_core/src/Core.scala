@@ -10,7 +10,7 @@ import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig}
 import nzea_core.stats.Regions
-import nzea_core.back.{Back, BackParameter}
+import nzea_core.back.{Back, BackParameter, CompletionPlan}
 import nzea_core.back.mem.MemPath
 import nzea_core.front.{Front, FrontParameter}
 import nzea_core.front.ifu.Ifu
@@ -34,6 +34,7 @@ case class CoreParameter(
     stats: StatScope
 ) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
+    val completion = CompletionPlan(lsqDepth)
 
 given upickle.default.ReadWriter[CoreParameter] = upickle.default.macroRW
 
@@ -46,6 +47,7 @@ class CoreIO(parameter: CoreParameter) extends HWBundle(parameter):
     val resetN = Flipped(Reset())
     val ibus = Aligned(Ifu.busType(parameter.config))
     val dbus = Aligned(MemPath.dbusType(parameter.config))
+    val fp_trace = Option.when(parameter.isa.hasF)(Aligned(ValidIO(new nzea_sideband.FpTrace)))
     val commit_msg = Aligned(ValidIO(new CommitTrace(width, Gpr.indexWidth, CsrType.addrWidth)))
     val trap_report = Aligned(ValidIO(new TrapReport(width)))
     val irq = Flipped(UInt(32))
@@ -103,8 +105,14 @@ object Core extends Generator[CoreParameter, CoreLayers, CoreIO, CoreProbe]:
         back.io.clock := io.clock
         back.io.resetN := io.resetN
 
+        // Only a retirement redirect may kill IS/EX, the CQ and outstanding arithmetic.
+        val redirect = Wire(new FlushBus(c.width))
+        redirect.valid := middle.io.flush.valid | back.io.redirect.valid
+        redirect.next_pc := middle.io.flush.valid ? (middle.io.flush.next_pc, back.io.redirect.next_pc)
         back.io.flush :<= middle.io.flush
-        front.io.flush :<= middle.io.flush
+        front.io.flush :<= redirect
+        front.io.ras_clear.foreach(_ := middle.io.flush.valid)
+        middle.io.redirect :<= redirect
 
         middle.io.decoded :<>= front.io.out
 
@@ -116,8 +124,9 @@ object Core extends Generator[CoreParameter, CoreLayers, CoreIO, CoreProbe]:
 
         front.io.bp_update.zip(back.io.bp_update).foreach((port, training) => port :<= training)
 
-        io.ibus :<>= front.io.ibus.buffered("ibusBuffer", BufferPolicy.Skid, Some(middle.io.flush.valid))
+        io.ibus :<>= front.io.ibus.buffered("ibusBuffer", BufferPolicy.Skid, Some(redirect.valid))
         io.dbus :<>= back.io.dbus.buffered("dbusBuffer", BufferPolicy.Slice)
+        io.fp_trace.zip(middle.io.fp_trace).foreach((out, trace) => out :<= trace)
         io.commit_msg :<= middle.io.commit
         io.trap_report :<= middle.io.trap_report
 

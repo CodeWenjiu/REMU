@@ -20,6 +20,13 @@ import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
   */
 object MmioWindow:
 
+    def blocks(base: BigInt, size: BigInt): Seq[(BigInt, Int)] =
+        if size <= 0 then Seq.empty
+        else
+            val bits = if base == 0 then size.bitLength - 1 else math.min(base.lowestSetBit, size.bitLength - 1)
+            val span = BigInt(1) << bits
+            (base, bits) +: blocks(base + span, size - span)
+
     def parse(range: String): (BigInt, BigInt) =
         def hex(text: String): BigInt = BigInt(text.trim.stripPrefix("0x").replace("_", ""), 16)
         range.split(":") match
@@ -74,28 +81,19 @@ class MemPathIO(parameter: MemPathParameter) extends HWBundle(parameter):
     val queue = Flipped(new QueueFace(parameter.config))
 
     val dbus = Aligned(MemPath.dbusType(parameter.config))
+    val drained = Aligned(Bool())
 
 class MemPathProbe(parameter: MemPathParameter) extends DVBundle[MemPathParameter, MemPathLayers](parameter)
 
-/** Memory execution path: one bus request per uop, its answer routed by kind — a load's matched by the request tag, a
-  * store's acknowledgment swallowed by count.
-  *
-  * The path keeps no queue, the held uop being all the state it needs: the request is driven while the uop is there and
-  * dropped when it goes away, and every response is consumed, so a response for an abandoned request drains instead of
-  * completing the next uop. A store completes on the request's own acceptance — the first cycle the bus takes it —
-  * and it is non-speculative then: with the load/store queue on, the request is held back while an older mispredicted
-  * branch could still flush it (`flushRisk`), and without one the slot holds the oldest unretired uop and its validity
-  * is flush-gated. The same gate covers a load: a speculative request to an unmapped or MMIO window cannot be undone
-  * by a flush. A load completes when its tagged response lands — with the queue on, the slot has already let the uop go
-  * and the answer completes the uop's queue entry instead, which is why the request side also leaves `release`,
-  * `reqTag`, `offset` and the response behind it. Byte or half accesses are aligned by the bus itself: the request
-  * carries the word address, and the path selects inside the word with the offset it holds.
+/** Store retirement and bus completion are distinct. The former requires an irrevocable request, the latter its ACK.
+  * Neither outstanding reads nor writes can be forgotten on a retirement flush.
   */
 @generator
 object MemPath extends Generator[MemPathParameter, MemPathLayers, MemPathIO, MemPathProbe]:
     override def moduleName(parameter: MemPathParameter): String = "MemPath"
 
     val busIdWidth: Int = 1
+    val maxStores: Int = 32
 
     def dbusType(config: CoreConfig) =
         new LiteBusRW(config.width, config.width, DbusUser.userWidth, busIdWidth)
@@ -146,33 +144,49 @@ object MemPath extends Generator[MemPathParameter, MemPathLayers, MemPathIO, Mem
             val storeData: Node[Bits] = Node(lsuIn.storeData.asBits)
             muxTree(offset, (0 until lanes).map(i => (storeData << (i * 8)).bits(width - 1, 0)))
 
-        /** One request per uop, presented in the uop's first cycle — address, data and strobe are combinational from
-          * the held uop and already valid then — and held until the bus accepts it. `fire` is that acceptance: a store
-          * needs nothing beyond it, while a load's completion waits for its tagged response. The tag advances on that
-          * same first cycle, so the request carries its own tag and `curTag` keeps it for the response match.
-          *
-          * The request waits for the queue's room and for the queue's `flushRisk` to clear; both are constants when no
-          * queue is built, so the wait folds away. `held` latches the offer itself, not the gated request: an offer
-          * that arrives while the gates are closed is not lost, the next cycle presents it again.
-          */
-        def holdRequest(wdata: Referable[UInt], wstrb: Referable[UInt]) =
-            val uopFirst = io.path.issue.first
-            val tag = RegInit(0.U(DbusUser.tagWidth))
-            val curTag = RegInit(0.U(DbusUser.tagWidth))
-            val tagNext = (tag.asBits.asUInt + 1.U(DbusUser.tagWidth)).asBits.bits(DbusUser.tagWidth - 1, 0).asUInt
-            when(uopFirst) {
-                curTag := tag
-                tag := tagNext
-            }
+        val blocks = parameter.windows.flatMap(MmioWindow.blocks)
+        val isMmio = blocks.foldLeft(false.B: Referable[Bool]): (acc, block) =>
+            val (base, low) = block
+            if low >= width then true.B
+            else acc | sumMatches(lsuIn.base, lsuIn.offset, base.U(width), width, low)
 
+        val responseTag = DbusUser.tagOf(io.dbus.resp.bits.user)
+        val isAck = Node(responseTag.asBits).bit(DbusUser.loadBits)
+        val loadResponse = io.dbus.resp.valid & !isAck
+        val storeAck = io.dbus.resp.valid & isAck
+        val countWidth = log2Ceil(maxStores + 1)
+        val pendingStores = RegInit(0.U(countWidth))
+        val storeRoom = pendingStores < maxStores.U(countWidth)
+
+        // A squash can discard a queue entry but cannot cancel its request. Keep the tag busy until the bus replies.
+        val loadTags = 1 << DbusUser.loadBits
+        val outstanding = Reg(Vec(loadTags, Bool()))
+        val pendingLoads = (0 until loadTags).foldLeft(false.B: Referable[Bool])((busy, i) => busy | outstanding(i))
+        io.drained := !pendingLoads & (pendingStores === 0.U(countWidth))
+        val nextTag = RegInit(0.U(DbusUser.loadBits))
+        def holdRequest(wdata: Referable[UInt], wstrb: Referable[UInt]) =
             val canIssue = io.queue.canAccept & !io.queue.flushRisk
-            val held = RegInit(false.B)
-            val wants = uopValid & (uopFirst | held)
-            val asking = wants & canIssue
+            val sent = RegInit(false.B)
+            val curTag = Reg(UInt(DbusUser.tagWidth))
+            val waiting = sent & !io.path.issue.first
+            val active = uopValid & !waiting & canIssue
+            val store = active & isStore & io.queue.irrevocable & storeRoom
+            val load = active & !isStore & !outstanding.ref(nextTag) & (io.queue.irrevocable | !isMmio)
+            val asking = store | load
             val fire: Node[Bool] = asking & io.dbus.req.ready
-            when(wants & !fire) { held := true.B }
-            when(!uopValid | fire) { held := false.B }
-            val reqTag: Node[UInt] = uopFirst ? (tag, curTag)
+            val tag = isStore ? (DbusUser.storeTag.U(DbusUser.tagWidth), nextTag.asBits.pad(DbusUser.tagWidth).asUInt)
+            val reqTag: Node[UInt] = waiting ? (curTag, tag)
+            when(!uopValid | io.path.issue.first) { sent := false.B }
+            when(fire) {
+                curTag := tag
+                sent := true.B
+            }
+            val allocate = load & io.dbus.req.ready
+            when(allocate) { nextTag := addWrap(nextTag, 1.U(DbusUser.loadBits), DbusUser.loadBits) }
+            for index <- 0 until loadTags do
+                when(loadResponse & (responseTag === index.U(DbusUser.tagWidth))) { outstanding(index) := false.B }
+                when(allocate & (nextTag === index.U(DbusUser.loadBits))) { outstanding(index) := true.B }
+                when(!io.resetN.asBool) { outstanding(index) := false.B }
 
             io.dbus.req.valid := asking
             io.dbus.req.bits.addr := (addrBits.bits(width - 1, offsetWidth) ## 0.B(offsetWidth)).asUInt
@@ -181,40 +195,34 @@ object MemPath extends Generator[MemPathParameter, MemPathLayers, MemPathIO, Mem
             io.dbus.req.bits.wstrb := wstrb
             io.dbus.req.bits.user := DbusUser.pack(reqTag)
             io.dbus.req.bits.id := 0.U(busIdWidth)
-            (reqTag, fire)
+            (reqTag, fire, waiting, store & io.dbus.req.ready)
 
         val wstrb = writeStrobe()
         val wdata = storeWord()
-        val (reqTag, reqFire) = holdRequest(wdata.asUInt, wstrb)
+        val (reqTag, reqFire, waiting, storeFire) = holdRequest(wdata.asUInt, wstrb)
         io.dbus.resp.ready := true.B
+        val one = 1.U(countWidth)
+        when(storeFire & !storeAck) { pendingStores := addWrap(pendingStores, one, countWidth) }
+        when(storeAck & !storeFire) { pendingStores := subWrap(pendingStores, one, countWidth) }
 
         io.path.slotRelease := reqFire
         io.queue.reqTag := reqTag
         io.queue.offset := offset
-        io.queue.resp.valid := io.dbus.resp.valid
-        io.queue.resp.bits.tag := DbusUser.tagOf(io.dbus.resp.bits.user)
+        io.queue.resp.valid := loadResponse
+        io.queue.resp.bits.tag := responseTag
         io.queue.resp.bits.data := io.dbus.resp.bits.data
 
-        val hit = io.dbus.resp.valid & uopValid & (DbusUser.tagOf(io.dbus.resp.bits.user) === reqTag)
+        val hit = loadResponse & uopValid & waiting & (responseTag === reqTag)
 
         val loadData = LsuData.loadWord(width, io.dbus.resp.bits.data, offset, op, lsuOps)
 
-        /** Whether the address falls in one of the platform's device windows — the commit trace's MMIO mark. */
-        def mmioAddress(): Referable[Bool] =
-            parameter.windows.foldLeft(false.B: Referable[Bool]): (acc, window) =>
-                val (base, size) = window
-                acc | ((addr >= base.U(width)) & (addr < (base + size).U(width)))
-
-        val isMmio = mmioAddress()
-
         def result(): Unit =
-            io.path.done := (reqFire & isStore) | hit
+            io.path.done := storeFire | hit
             io.path.result.data := (isStore ? (0.U(width), loadData.asUInt))
             io.path.result.next_pc := lsuIn.nextPc
             io.path.result.csr_type := CsrType.None.lit.U(CsrType.width)
             io.path.result.csr_data := 0.U(width)
             io.path.result.is_mmio := isMmio
             io.path.result.is_mret := false.B
-            io.path.result.mispredict := false.B
 
         result()

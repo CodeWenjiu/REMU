@@ -12,7 +12,7 @@ import nzea_core.isa.CsrType
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-case class SysuParameter(width: Int) extends Parameter
+case class SysuParameter(width: Int, fp: Boolean) extends Parameter
 
 given upickle.default.ReadWriter[SysuParameter] = upickle.default.macroRW
 
@@ -105,7 +105,12 @@ object Sysu extends Generator[SysuParameter, SysuLayers, SysuIO, SysuProbe]:
         val csrRw = isOp(SysuOp.CSRRS) | isOp(SysuOp.CSRRC) | isOp(SysuOp.CSRRSI) | isOp(SysuOp.CSRRCI)
         val write = leaves & (csrRw ? (io.in.rs1 =/= 0.U(width), true.B))
 
-        io.data := data
+        if parameter.fp then
+            val bits = Node(data.asBits)
+            val sd = bits.bits(14, 13).asUInt === 3.U(2)
+            val status = ((bits & 0x7fffffff.B(width)) | (sd ? (BigInt("80000000", 16).B(width), 0.B(width)))).asUInt
+            io.data := (io.in.csrType === CsrType.Mstatus.lit.U(CsrType.width)) ? (status, data)
+        else io.data := data
         io.leaves := leaves
         io.write := write
         io.mret := isOp(SysuOp.MRET)
