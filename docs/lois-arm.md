@@ -59,8 +59,10 @@ just run-app robot_arm app-args=play:1:target/lois.csv:target/lois-1.csv --platf
 
 ## 原始演示与独立正向运动学校验
 
-```sh
-REMU_ARM_MODEL="$PWD/remu_app/bins/robot_arm/lois_arm/arm.xml" cargo test -p remu_app_robot_arm tool0_matches_mujoco -- --ignored --nocapture
+```nu
+with-env { REMU_ARM_MODEL: (pwd | path join remu_app/bins/robot_arm/lois_arm/arm.xml) } {
+    cargo test -p remu_app_robot_arm tool0_matches_mujoco -- --ignored --nocapture
+}
 ```
 
 - 每 1 ms 更新 7 个位置目标并步进一次，共 7,200 步。J1～J6 驱动主臂；J7 独立驱动夹爪转盘，峰值目标 1.1 rad。四个被动关节由 MuJoCo 的两组闭环约束求解。

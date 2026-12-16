@@ -23,6 +23,12 @@ Nesting is allowed only for multi-crate app projects (`remu_app/bins/nes/{nes,ru
 
 Note: `remu` is intended to be used inside the parent `chip-dev` checkout with submodules.
 
+### Scripting Constitution (MUST follow)
+
+- **Nushell is the only scripting language for repository-owned automation.** Use `.nu` for scripts, including build/run helpers, tests and data processing. Use Nushell syntax for `just` recipes and generated programs (including `xtask print`). Do not add Shell or Python scripts, inline snippets, or wrappers that delegate to `sh -c`, `bash -c` or `python -c`.
+- Run scripts with `nu --no-config-file` from the Nix dev shell. Forward arguments as lists, preserve failures and keep implementation next to its owning feature. For a single external program in Rust, prefer `std::process::Command` with separate arguments over an interpreter.
+- Leave vendored code and submodules upstream-owned. Where a host mandates its own syntax (e.g. direnv or Nix environment hooks), keep only the required integration there; put procedural automation in Nushell.
+
 ### Build Script Rules (MUST follow)
 
 1. **Cross-crate logic goes through `[build-dependencies]`.** When a library crate (e.g. `nzea`) owns linker flags or build logic that the final binary (e.g. `cli`) must emit, the library exposes a **normal Rust function** (not a build.rs side-effect), and `cli` depends on it via `[build-dependencies]` and calls it. Never try to smuggle data through `cargo:rustc-link-arg` from a library's build.rs.

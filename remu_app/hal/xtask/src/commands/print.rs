@@ -58,10 +58,11 @@ fn print_rcore_builds(manifest_s: &str) {
 }
 
 /// Path of the built user ELF for `app` (custom rcore target dir).
-fn rcore_app_elf(ws: &std::path::Path, app: &str) -> String {
-    let target_dir = ws.join("target").join(RCORE_USER_TARGET).join("release");
-    let elf = target_dir.join(format!("remu_app_{}", app));
-    shell_escape(elf.to_str().expect("utf-8"))
+fn rcore_app_elf(ws: &Path, app: &str) -> PathBuf {
+    ws.join("target")
+        .join(RCORE_USER_TARGET)
+        .join("release")
+        .join(format!("remu_app_{app}"))
 }
 
 /// `just build-app APP riscv64im --platform rcore`: build firmware + kernel +
@@ -85,8 +86,7 @@ fn print_build_rcore(app: &str) -> ExitCode {
         "cargo build -p {} --target {user_target_s} --release -Z build-std=core,alloc -Z json-target-spec --manifest-path {manifest_s}",
         shell_escape(&pkg)
     );
-    let elf = rcore_app_elf(&ws, app);
-    println!("rust-objdump -d {elf} > {elf}.asm || true");
+    print_objdump(&rcore_app_elf(&ws, app));
     ExitCode::SUCCESS
 }
 
@@ -94,7 +94,7 @@ fn print_build_rcore(app: &str) -> ExitCode {
 /// user app, then run remu_tui with the kernel as the node ELF and the user
 /// app as its `app` key (the rcore boot flow).
 ///
-/// Bare run drops into the interactive REPL (no `--startup`), for debugging;
+/// Bare run opens the TUI (no `--startup`) for debugging;
 /// append `-- --batch --startup continue` for a non-interactive run.
 fn print_run_rcore(
     inv: &RunAppInvocation,
@@ -108,7 +108,7 @@ fn print_run_rcore(
     let manifest_s = shell_escape(manifest.to_str().expect("utf-8"));
 
     if let Some(args) = &inv.apps[0].app_args {
-        println!("export REMU_APP_ARGS={}", shell_escape(args));
+        println!("$env.REMU_APP_ARGS = {}", shell_escape(args));
     }
     print_rcore_builds(&manifest_s);
     let pkg = format!("remu_app_{app}");
@@ -178,17 +178,13 @@ fn print_check_app(args: CheckAppArgs) -> ExitCode {
     }
 }
 
-/// `just run-app --platform host` eval hook: print the shell exports the
-/// app's manifest asks for; nothing when the app declares none. A value the
-/// caller already set wins.
+/// Emit the same Nushell environment defaults as the app launchers.
 fn print_app_env(args: AppEnvArgs) -> ExitCode {
     let paths = Paths::from_env();
     let ws = paths.workspace_canonical();
-    match env_exports(&ws, &args.app) {
+    match crate::app_caps::app_env(&ws, &args.app) {
         Ok(vars) => {
-            for var in vars {
-                println!("export {var}");
-            }
+            print!("{}", env_export_prefix(&vars));
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -212,16 +208,6 @@ fn check_rcore_platform(app: &str, target: &str) -> Result<(), String> {
     crate::app_caps::validate_app_target(&ws, app, "riscv64im")
 }
 
-/// Export fragments for the app's `[package.metadata.remu] env`: a value the
-/// caller already set wins, so an explicit `FOO=... just run-app` still
-/// overrides the manifest.
-fn env_exports(ws: &Path, app: &str) -> Result<Vec<String>, String> {
-    Ok(crate::app_caps::app_env(ws, app)?
-        .into_iter()
-        .map(|(name, value)| format!("{name}=\"${{{name}:-{value}}}\""))
-        .collect())
-}
-
 fn print_run_app(args: RunAppArgs) -> ExitCode {
     let inv = match args.parse() {
         Ok(inv) => inv,
@@ -231,8 +217,6 @@ fn print_run_app(args: RunAppArgs) -> ExitCode {
         }
     };
 
-    // The output is eval'd by the caller: stop at the first failed build.
-    println!("set -e");
     let cli_args = inv.forwarded_cli_args();
 
     let result = match inv.platform {
@@ -269,19 +253,16 @@ fn print_run_host(inv: &RunAppInvocation) -> Result<(), String> {
     let ws = paths.workspace_canonical();
     crate::app_caps::validate_app_target(&ws, &app, "host")?;
 
-    for var in env_exports(&ws, &app)? {
-        println!("export {var}");
-    }
+    print!("{}", env_export_prefix(&crate::app_caps::app_env(&ws, &app)?));
     let runtime_args = inv.apps[0]
         .app_args
         .as_ref()
-        .map(|args| format!(" -- {args}"))
+        .map(|args| format!(" -- {}", shell_escape(args)))
         .unwrap_or_default();
     let manifest = ws.join("Cargo.toml");
     let manifest_s = shell_escape(manifest.to_str().expect("utf-8"));
-    println!(
-        "cargo run --release --manifest-path {manifest_s} -p remu_app_{app}{runtime_args}"
-    );
+    let pkg = shell_escape(&format!("remu_app_{app}"));
+    println!("cargo run --release --manifest-path {manifest_s} -p {pkg}{runtime_args}");
     Ok(())
 }
 
@@ -348,10 +329,7 @@ fn spike_isa(target: &str) -> String {
 
 /// Build every app, then print one `remu_tui` invocation with one `--node` per
 /// app. Each node spec is self-contained; recipe flags are process-global.
-fn print_run_remu_apps(
-    inv: &RunAppInvocation,
-    cli_args: &[String],
-) -> Result<(), String> {
+fn print_run_remu_apps(inv: &RunAppInvocation, cli_args: &[String]) -> Result<(), String> {
     let paths = Paths::from_env();
     let ws = paths.workspace_canonical();
     let hal = paths.hal_canonical();
@@ -456,30 +434,26 @@ fn print_run_remu_apps(
     println!(
         "{env_prefix}cargo run -p remu_tui{rel} --manifest-path {manifest_s} -- {nodes}{extra_s}"
     );
+    println!("{env_prefix}^{} {nodes}{extra_s}", shell_escape(tui));
     Ok(())
 }
 
 fn env_export_prefix(vars: &[(String, String)]) -> String {
-    if vars.is_empty() {
-        return String::new();
-    }
-    let exports: Vec<String> = vars
-        .iter()
-        .map(|(name, value)| format!("{name}=\"${{{name}:-{value}}}\""))
-        .collect();
-    format!("export {}; ", exports.join("; export "))
+    vars.iter()
+        .map(|(name, value)| {
+            let value = crate::util::env_value(value);
+            format!("$env.{name} = ($env.{name}? | default -e {value})\n")
+        })
+        .collect()
 }
 
 fn print_objdump(elf: &Path) {
     let elf_s = shell_escape(elf.to_str().expect("utf-8"));
     let asm_s = shell_escape(elf.with_extension("asm").to_str().expect("utf-8"));
-    println!("rust-objdump -d {elf_s} > {asm_s} || true");
+    println!("try {{ ^rust-objdump -d {elf_s} out> {asm_s} }} catch {{ rm -f {asm_s} }}");
 }
 
 fn print_build_app(args: BuildAppArgs) -> ExitCode {
-    // The output is eval'd by the caller: stop at the first failed build.
-    println!("set -e");
-
     // rcore platform: firmware + kernel + user app (U mode) all built.
     if is_rcore_platform(&args.platform) {
         if let Err(e) = check_rcore_platform(&args.app, &args.target) {
@@ -522,14 +496,14 @@ fn build_app_command(
     let manifest = ws.join("Cargo.toml");
 
     let mut env_parts = vec![format!(
-        "CARGO_TARGET_DIR={}",
+        "CARGO_TARGET_DIR: {}",
         shell_escape(target_dir.to_str().expect("utf-8 path"))
     )];
     if let Some(args) = spec.and_then(|s| s.app_args.as_deref()) {
-        env_parts.push(format!("REMU_APP_ARGS={}", shell_escape(args)));
+        env_parts.push(format!("REMU_APP_ARGS: {}", shell_escape(args)));
     }
     if let Some(backend) = spec.and_then(|s| s.backend.as_deref()) {
-        env_parts.push(format!("REMU_BACKEND={}", shell_escape(backend)));
+        env_parts.push(format!("REMU_BACKEND: {}", shell_escape(backend)));
     }
 
     let rustflags_parts: Vec<String> = platform.rustflags();
@@ -551,16 +525,16 @@ fn build_app_command(
             ZVE32_TARGET_RUSTFLAGS.to_string()
         };
         env_parts.push(format!(
-            "{}={}",
-            env_k,
+            "{}: {}",
+            shell_escape(env_k),
             shell_escape(&merge_cargo_target_rustflags(env_k, &flags))
         ));
     }
     if let Some(env_key) = platform_env_key {
         if resolved.zve_cargo_rustflags_env != Some(env_key.as_str()) {
             env_parts.push(format!(
-                "{}={}",
-                env_key,
+                "{}: {}",
+                shell_escape(&env_key),
                 shell_escape(&rustflags_parts.join(" "))
             ));
         }
@@ -579,8 +553,8 @@ fn build_app_command(
     let env_prefix = env_export_prefix(&crate::app_caps::app_env(ws, app)?);
 
     let command = format!(
-        "({env_prefix}cd {hal_s} && env {} cargo build --release -p {pkg_s} --target {triple_s} -Z build-std=core,alloc --manifest-path {manifest_s}{json})",
-        env_parts.join(" ")
+        "with-env {{ {} }} {{\n{env_prefix}cd {hal_s}\n^cargo build --release -p {pkg_s} --target {triple_s} -Z build-std=core,alloc --manifest-path {manifest_s}{json}\n}}",
+        env_parts.join(", ")
     );
     let elf = target_dir.join(&artifact_dir).join("release").join(&pkg);
     Ok((command, elf))
@@ -596,11 +570,7 @@ fn print_run_remu(args: RunRemuArgs) -> ExitCode {
     let elf_abs: PathBuf = elf_path
         .canonicalize()
         .unwrap_or_else(|_| elf_path.to_path_buf());
-    let elf_s = shell_escape(elf_abs.to_str().expect("utf-8"));
-    let asm = elf_abs.with_extension("asm");
-    let asm_s = shell_escape(asm.to_str().expect("utf-8"));
-
-    println!("rust-objdump -d {elf_s} > {asm_s} || true");
+    print_objdump(&elf_abs);
 
     let isa: String = std::env::var(REMU_ISA_ENV)
         .unwrap_or_else(|_| infer_isa_from_elf_path(elf_abs.to_str().expect("utf-8")));

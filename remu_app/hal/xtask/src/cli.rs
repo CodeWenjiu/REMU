@@ -8,7 +8,7 @@ use crate::platform::Platform;
 #[derive(Debug, Parser)]
 #[command(
     name = "xtask",
-    about = "Print shell snippets for remu_hal (eval in workspace root)",
+    about = "Print Nushell programs for remu_hal (run from the workspace root)",
     version,
     propagate_version = true
 )]

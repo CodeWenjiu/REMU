@@ -60,7 +60,7 @@ remu supports multiple execution platforms for embedded apps:
 Build and run one CPU per bare `APP` token. Following `KEY=VALUE` tokens
 configure that CPU, so each setting can live on its own line.
 
-```sh
+```nu
 # One CPU with defaults:
 just run-app hello_world --batch
 
@@ -68,24 +68,22 @@ just run-app hello_world --batch
 just run-app hello_world timer --batch
 
 # One CPU, one setting per line:
-just run-app \
-  microbench \
-    target=riscv32im \
-    backend=nzea \
-    difftest=remu \
-    app-args=test \
-    sim-opt=watchdog=3x5 \
+just run-app ...[
+  microbench
+    target=riscv32im
+    backend=nzea
+    difftest=remu
+    app-args=test
+    sim-opt=watchdog=3x5
   --batch
+]
 
 # Two CPUs with different configs:
-just run-app \
-  microbench \
-    target=riscv32im \
-    difftest=remu \
-  hello_world \
-    target=riscv32im \
-    sim-opt=watchdog=10 \
+just run-app ...[
+  microbench target=riscv32im difftest=remu
+  hello_world target=riscv32im sim-opt=watchdog=10
   --batch
+]
 
 # Cross-node mailbox (RX is interrupt-driven):
 just run-app comm_test app-args=mailbox:tx comm_test app-args=mailbox:rx --batch
@@ -127,10 +125,7 @@ Per-CPU keys (`KEY=VALUE`, bound to the nearest preceding `APP`):
 The number of CPUs is the number of bare `APP` tokens. An app-less CPU is only
 available through the `-- --node` passthrough.
 
-> Nushell: `(...)` are subexpressions, not argument grouping, and `\` line
-> continuation is bash/zsh-only. Wrap the token stream in nested lists and
-> spread it instead:
-> `just run-app ...([ [app target=...] [app2 target=...] ] | flatten) --batch`.
+> Nushell: spread a list with `...[...]` for multiline invocations. Quote tokens containing commas or spaces.
 
 #### `build-app APP [target]`
 
@@ -157,20 +152,22 @@ remu_tui is the command-line interface to the remu simulator/debugger.
 
 ### Quick Invocation
 
-```sh
+```nu
 # Via just (recommended):
 just run-app hello_world target=riscv32im difftest=remu --batch
 
 # Via cargo directly:
-cargo run -p remu_tui --release -- \
-  --node 'elf=path/to/app.elf,isa=riscv32im,platform=nzea,difftest=remu,sim-opt=watchdog=5' \
+cargo run -p remu_tui --release -- ...[
+  --node 'elf=path/to/app.elf,isa=riscv32im,platform=nzea,difftest=remu,sim-opt=watchdog=5'
   --batch --startup '{' continue '}'
+]
 
 # Per-node ISA and device config:
-cargo run -p remu_tui --release -- \
-  --node elf=tx.elf,isa=riscv32i,dev-addon=configs/devices/mailbox.conf \
-  --node elf=rx.elf,isa=riscv32im,difftest=remu \
+cargo run -p remu_tui --release -- ...[
+  --node 'elf=tx.elf,isa=riscv32i,dev-addon=configs/devices/mailbox.conf'
+  --node 'elf=rx.elf,isa=riscv32im,difftest=remu'
   --batch --startup '{' continue all '}'
+]
 ```
 
 ### CLI Options
@@ -229,26 +226,24 @@ Scoping is determined by that node's `platform`.
 
 ### Automation
 
-```sh
+```nu
+let node = 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=5'
 # Run to completion (drive program with explicit `continue`):
-remu_tui --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=5' \
-  --batch --startup '{' continue '}'
+remu_tui --node $node --batch --startup '{' continue '}'
 
 # Step N then stop and dump register before quit:
-remu_tui --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=5' \
-  --batch --startup '{' step 10000 '}' and '{' state reg gpr read x10 '}'
+remu_tui --node $node --batch --startup '{' step 10000 '}' and '{' state reg gpr read x10 '}'
 
 # Warm up, enable waveform, run to completion, print statistics:
-remu_tui --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=5' \
-  --batch --startup '{' step 10000 '}' and '{' func trace wave-form on '}' and '{' continue '}' and '{' stat print '}'
+remu_tui --node $node --batch --startup ...[
+  '{' step 10000 '}' and '{' func trace wave-form on '}' and '{' continue '}' and '{' stat print '}'
+]
 
 # Watchdog with custom misses × interval (2 × 0.5s = 1s timeout):
-remu_tui --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=2x0.5' \
-  --batch --startup '{' continue '}'
+remu_tui --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=2x0.5' --batch --startup '{' continue '}'
 
 # Two processors: run both, then focus the second node:
-remu_tui --node 'elf=a.elf' --node 'elf=b.elf' --batch \
-  --startup '{' continue all '}' and '{' select 1 '}'
+remu_tui --node 'elf=a.elf' --node 'elf=b.elf' --batch --startup '{' continue all '}' and '{' select 1 '}'
 ```
 
 ### Interactive Commands

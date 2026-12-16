@@ -83,7 +83,7 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 
 ## 环境与工作流（Nix、direnv、just）
 
-**推荐开发环境由 Nix 提供**（[`flake.nix`](flake.nix)）：**Rust nightly**（含 `rust-src`、`clippy`、`rust-analyzer`、`llvm-tools-preview`）、**RISC-V bare-metal 目标**（`riscv32i` / `im` / `imac-unknown-none-elf`）、**Verilator**、**clang/libclang**、**mold**、**qemu**、**`just`** 等。
+**推荐开发环境由 Nix 提供**（[`flake.nix`](flake.nix)）：**Rust nightly**（含 `rust-src`、`clippy`、`rust-analyzer`、`llvm-tools-preview`）、**RISC-V bare-metal 目标**（`riscv32i` / `im` / `imac-unknown-none-elf`）、**Verilator**、**clang/libclang**、**mold**、**qemu**、**Nushell**、**`just`** 等。
 
 ### Nix + direnv
 
@@ -96,7 +96,7 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 
 ### just
 
-日常命令通过 **[just](https://github.com/casey/just)** 执行，配方写在根目录 [`justfile`](justfile)；**Nix shell 内已包含 `just`**。
+日常命令通过 **[just](https://github.com/casey/just)** 执行，配方写在根目录 [`justfile`](justfile)。配方和 `xtask print` 生成的程序均使用 Nix 提供的 Nushell（`nu --no-config-file`），你仍可在任意终端 shell 中调用 `just`。
 
 | 命令 | 作用 |
 |------|------|

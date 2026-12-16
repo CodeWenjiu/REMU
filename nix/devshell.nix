@@ -8,7 +8,7 @@ let
     cargo-binutils
     cargo-edit
 
-    gawk
+    nushell
     just
 
     clang
@@ -58,7 +58,7 @@ pkgs.mkShell {
   shellHook = ''
     export RUSTC_WRAPPER=sccache
     export SCCACHE_DIR="$PWD/.sccache"
-    mkdir -p .direnv/bin
+
     export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath gui}:$LD_LIBRARY_PATH
     export LD_LIBRARY_PATH=${pkgs.zlib.out}/lib:${pkgs.lz4.lib}/lib:$LD_LIBRARY_PATH
     export LIBRARY_PATH=${pkgs.zlib.out}/lib:${pkgs.lz4.lib}/lib
@@ -72,12 +72,14 @@ pkgs.mkShell {
     export OPENSSL_LIB_DIR=${pkgs.openssl.out}/lib
     export OPENSSL_INCLUDE_DIR=${pkgs.openssl.dev}/include
     export PKG_CONFIG_PATH=${pkgs.openssl.dev}/lib/pkgconfig
-  ''
-  + pkgs.lib.concatMapStringsSep "\n" (pkg: ''
-    if [ -d "${pkg}/bin" ]; then
-      for f in ${pkg}/bin/*; do
-        ln -sf "$f" .direnv/bin/
-      done
-    fi
-  '') devPackages;
+    ${pkgs.nushell}/bin/nu --no-config-file --commands '
+      mkdir .direnv/bin
+      for dir in [${pkgs.lib.concatMapStringsSep " " (pkg: "${pkg}/bin") devPackages}] {
+        if ($dir | path exists) {
+          let bins = glob ($dir | path join "*")
+          if ($bins | is-not-empty) { ^ln -sf ...$bins .direnv/bin/ }
+        }
+      }
+    '
+  '';
 }

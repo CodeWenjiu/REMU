@@ -121,7 +121,7 @@ fn declared_caps(manifest: &Path, app: &str) -> Result<Option<Vec<Cap>>, String>
 
 /// Parse `[package.metadata.remu] env = { NAME = "value", ... }`: environment
 /// variables exported for the app's runs. Resolve `${CARGO_MANIFEST_DIR}`
-/// against the app, leaving shell references such as `${PROJECT_ROOT}` intact.
+/// against the app, leaving environment references such as `${PROJECT_ROOT}` intact.
 pub(crate) fn app_env(workspace_root: &Path, app: &str) -> Result<Vec<(String, String)>, String> {
     let Some(manifest) = app_manifest(workspace_root, app) else {
         return Ok(Vec::new());
@@ -142,14 +142,7 @@ pub(crate) fn app_env(workspace_root: &Path, app: &str) -> Result<Vec<(String, S
     let table = value.as_table().ok_or_else(|| {
         format!("app `{app}`: [package.metadata.remu] `env` must be a table of strings")
     })?;
-    let dir = manifest
-        .parent()
-        .unwrap()
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('`', "\\`")
-        .replace('$', "\\$")
-        .replace('"', "\\\"");
+    let dir = manifest.parent().unwrap().to_string_lossy();
     let mut vars = Vec::with_capacity(table.len());
     for (name, value) in table {
         if !valid_env_name(name) {
@@ -171,7 +164,7 @@ pub(crate) fn app_env(workspace_root: &Path, app: &str) -> Result<Vec<(String, S
     Ok(vars)
 }
 
-fn valid_env_name(name: &str) -> bool {
+pub(crate) fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()

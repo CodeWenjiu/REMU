@@ -83,7 +83,7 @@ The `remu_state` bus models memory regions and devices (UART 16550, SiFive test 
 
 ## Environment & workflow (Nix, direnv, just)
 
-The **supported developer environment is Nix-managed** via [`flake.nix`](flake.nix): **Rust nightly** (with `rust-src`, `clippy`, `rust-analyzer`, `llvm-tools-preview`), **RISC-V bare-metal targets** (`riscv32i` / `im` / `imac` `unknown-none-elf`), **Verilator**, **clang/libclang**, **mold**, **qemu**, and **`just`**.
+The **supported developer environment is Nix-managed** via [`flake.nix`](flake.nix): **Rust nightly** (with `rust-src`, `clippy`, `rust-analyzer`, `llvm-tools-preview`), **RISC-V bare-metal targets** (`riscv32i` / `im` / `imac` `unknown-none-elf`), **Verilator**, **clang/libclang**, **mold**, **qemu**, **Nushell** and **`just`**.
 
 ### Nix + direnv
 
@@ -96,7 +96,7 @@ The **supported developer environment is Nix-managed** via [`flake.nix`](flake.n
 
 ### just
 
-Day-to-day commands go through **[just](https://github.com/casey/just)** using the root [`justfile`](justfile) (available inside the Nix shell).
+Day-to-day commands go through **[just](https://github.com/casey/just)** using the root [`justfile`](justfile). Recipes and `xtask print` programs run in Nushell (`nu --no-config-file`), provided by the Nix shell. You can invoke `just` from any shell.
 
 | Recipe | What it does |
 |--------|----------------|
