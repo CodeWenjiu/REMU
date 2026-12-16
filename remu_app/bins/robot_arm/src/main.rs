@@ -19,9 +19,9 @@
 
 extern crate alloc;
 
-remu_macro::mod_prv!(kin, perceive, replay);
+remu_macro::mod_prv!(kin, perceive, replay, trace);
 
-use kinematics::prelude::{Avoiding, Chain, Task, Vec3};
+use kinematics::prelude::{Avoiding, Chain, IkError, Residual, Task, Vec3};
 use libm::{roundf, sinf, sqrtf};
 use remu_hal::{
     MOTION_BLOCKED, MOTION_MAX_POINTS, MOTION_REACHED, MOTION_RUNNING, MOTION_UNREACHABLE,
@@ -176,14 +176,14 @@ impl Controller {
 
         bench_start();
         self.motion.poll();
-        let (residual, gap) = self.control(t);
+        let (residual, _) = self.control(t);
         bench_stop();
-        self.telemetry(t, residual, gap);
+        self.telemetry(t, residual.pos, residual.gap);
         self.tick = self.tick.wrapping_add(1);
         self.wait(ms);
     }
 
-    fn control(&mut self, t: f32) -> (f32, f32) {
+    fn control(&mut self, t: f32) -> (Residual, Option<IkError>) {
         if self.motion.active() {
             self.target = self.motion.advance(self.target);
         }
@@ -197,14 +197,14 @@ impl Controller {
             avoid_weight: AVOID_WEIGHT,
             ..Task::position(self.target)
         };
-        let residual = match ARM.solve::<Avoiding>(&mut self.q, &task, IK_ITERS) {
-            Ok(sol) => sol.residual,
-            Err(e) => e.residual(),
+        let (residual, error) = match ARM.solve::<Avoiding>(&mut self.q, &task, IK_ITERS) {
+            Ok(sol) => (sol.residual, None),
+            Err(e) => (e.residual(), Some(e)),
         };
         self.motion.report(residual.pos, residual.gap);
 
         self.publish(t);
-        (residual.pos, residual.gap)
+        (residual, error)
     }
 
     /// Stream the solved configuration to the servos.

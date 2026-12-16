@@ -8,7 +8,7 @@ use remu_hal::{
     read_timestep,
 };
 
-use super::{Controller, IK_ITERS, Motion, PATH_SPEED, TICK_MS, interactive, kin};
+use super::{Controller, IK_ITERS, Motion, PATH_SPEED, TICK_MS, gripper, interactive, kin, trace};
 
 const DEMO: &str = include_str!("../waypoints.csv");
 const HEADER: &str = "id,x_m,y_m,z_m";
@@ -21,12 +21,14 @@ pub(super) fn run(arg: &str) -> io::Result<()> {
         return record(path);
     }
     if arg == "replay" {
-        replay("waypoints.csv", DEMO)
+        replay("waypoints.csv", DEMO, None)
     } else if let Some(path) = arg.strip_prefix("replay:") {
-        replay(path, &fs::read_to_string(path)?)
+        replay(path, &fs::read_to_string(path)?, None)
+    } else if let Some(path) = arg.strip_prefix("track:") {
+        replay("waypoints.csv", DEMO, Some(path))
     } else {
         Err(io::Error::other(
-            "expected record:<file> or replay[:<file>]",
+            "expected record:<file>, replay[:<file>], or track:<output.csv>",
         ))
     }
 }
@@ -84,7 +86,7 @@ fn parse(input: &str) -> io::Result<Motion> {
     Ok(motion)
 }
 
-fn replay(name: &str, input: &str) -> io::Result<()> {
+fn replay(name: &str, input: &str, trace_path: Option<&str>) -> io::Result<()> {
     let path = parse(input)?;
     let scene = std::env::var("REMU_ARM_MODEL").unwrap_or_default();
     if scene != kin::SOURCE
@@ -115,7 +117,9 @@ fn replay(name: &str, input: &str) -> io::Result<()> {
             kin::QPOS.map(read_qpos)
         );
     };
-    let mut samples = Vec::with_capacity((SETTLE + MOTION) as usize);
+    let count = (SETTLE + MOTION) as usize;
+    let mut samples = Vec::with_capacity(count);
+    let mut tracking = trace_path.map(|_| Vec::with_capacity(count));
     for (phase, ticks, motion) in [("settle", SETTLE, Motion::new()), ("motion", MOTION, path)] {
         snapshot(if phase == "settle" {
             "initial"
@@ -127,24 +131,54 @@ fn replay(name: &str, input: &str) -> io::Result<()> {
             let tick = arm.tick;
             let id = (arm.motion.idx + 1).min(arm.motion.len);
             let start = read_time();
-            arm.control((u64::from(tick) * TICK_MS) as f32 / 1000.0);
-            samples.push((tick, phase, id, start, read_time(), arm.target));
+            let before = tracking.as_ref().map(|_| kin::QPOS.map(read_qpos));
+            let t = (u64::from(tick) * TICK_MS) as f32 / 1000.0;
+            let (residual, error) = arm.control(t);
+            let end = read_time();
+            if let (Some(rows), Some(before)) = (&mut tracking, before) {
+                let commits = read_commits();
+                if commits != tick + 1 {
+                    return Err(io::Error::other("expected one commit per command"));
+                }
+                rows.push(trace::Sample {
+                    tick,
+                    phase,
+                    waypoint: id,
+                    start,
+                    end,
+                    applied_id: commits - 1,
+                    target: arm.target,
+                    command: arm.q,
+                    gripper: gripper(t),
+                    before,
+                    after: kin::QPOS.map(read_qpos),
+                    residual: residual.pos,
+                    error,
+                });
+            } else {
+                samples.push((tick, phase, id, start, end, arm.target));
+            }
             arm.tick += 1;
         }
     }
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    writeln!(
-        out,
-        "tick,phase,waypoint_id,t_sample_s,t_end_s,x_ref_m,y_ref_m,z_ref_m"
-    )?;
-    for (tick, phase, id, start, end, target) in samples {
+    if let (Some(path), Some(rows)) = (trace_path, tracking) {
+        trace::write_csv(File::create_new(path)?, &rows)?;
+        println!("recorded {} samples to {path}", rows.len());
+    } else {
+        let mut out = io::BufWriter::new(io::stdout().lock());
         writeln!(
             out,
-            "{tick},{phase},{id},{start},{end},{},{},{}",
-            target[0], target[1], target[2]
+            "tick,phase,waypoint_id,t_sample_s,t_end_s,x_ref_m,y_ref_m,z_ref_m"
         )?;
+        for (tick, phase, id, start, end, target) in samples {
+            writeln!(
+                out,
+                "{tick},{phase},{id},{start},{end},{},{},{}",
+                target[0], target[1], target[2]
+            )?;
+        }
+        out.flush()?;
     }
-    out.flush()?;
     if arm.motion.idx != arm.motion.len {
         return Err(io::Error::other("path exceeds the fixed replay window"));
     }
