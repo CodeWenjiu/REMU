@@ -1,6 +1,5 @@
 use miette::Diagnostic;
-use remu_harness::{HarnessError, NodeId};
-use remu_types::ExitCode;
+use remu_harness::HarnessError;
 use thiserror::Error;
 
 use crate::ParseError;
@@ -16,19 +15,16 @@ pub enum DebuggerError {
     CommandParse(String),
 
     #[error("Command execution error: {0}")]
-    CommandExec(HarnessError),
+    CommandExec(#[from] HarnessError),
 
-    #[error("no such node: {0}")]
-    UnknownNode(NodeId),
+    #[error("CPU is running; stop it first")]
+    Running,
 
-    #[error("node {0} is running; stop it first")]
-    NodeRunning(NodeId),
+    #[error("failed to start CPU thread: {0}")]
+    Spawn(#[from] std::io::Error),
 
-    #[error("exit requested (run state EXIT)")]
-    ExitRequested,
-
-    #[error("program exit: {0}")]
-    ProgramExit(ExitCode),
+    #[error("CPU thread disconnected")]
+    Disconnected,
 }
 
 impl DebuggerError {

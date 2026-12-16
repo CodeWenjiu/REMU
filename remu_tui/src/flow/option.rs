@@ -1,7 +1,7 @@
 use clap::builder::styling;
-use remu_harness::{BackendArgKv, CpuOption, SimulatorOption};
+use remu_debugger::{BackendArgKv, CpuOption};
 use remu_isa::isa::IsaSpec;
-use remu_state::bus::{DeviceConfig, MemRegionSpec};
+use remu_state::bus::{DeviceConfig, MemRegionSpec, SystemResources};
 use remu_types::{DifftestRef, Platform};
 use std::path::PathBuf;
 
@@ -16,7 +16,7 @@ use std::path::PathBuf;
     .literal(styling::AnsiColor::Blue.on_default().bold())
     .placeholder(styling::AnsiColor::Cyan.on_default())
 )]
-pub struct DebuggerOption {
+pub(crate) struct DebuggerOption {
     /// One processor per occurrence: comma-separated `KEY=VALUE` overrides
     /// (e.g. `--node elf=app.elf,isa=riscv32im`). A bare `--node` starts a CPU
     /// with no image.
@@ -28,15 +28,16 @@ pub struct DebuggerOption {
         value_parser = parse_node_spec,
         required = true
     )]
-    pub node: Vec<NodeSpec>,
+    node: Vec<NodeSpec>,
 
-    /// Batch mode: run --startup commands (or stdin until EOF), then quit.
+    /// Batch mode: run --startup commands, then quit.
     /// No implicit `continue`; use `continue` or `step N` in --startup to execute the program.
     #[arg(long)]
     pub batch: bool,
 
     /// Startup sequence: commands run at startup (tokens joined with spaces; e.g. --startup '{' state reg pc write 0x1000 '}').
-    /// In `--batch` mode, executes the sequence then `quit`s; otherwise runs the sequence then drops into REPL.
+    /// Separate commands with `and` or `or` (both sequential, no short-circuiting).
+    /// Runs in the TUI unless --batch is specified.
     #[arg(long = "startup", value_name = "TOKEN", num_args = 1..)]
     pub startup: Vec<String>,
 }
@@ -44,7 +45,7 @@ pub struct DebuggerOption {
 /// One simulated processor. Every field is optional: unset entries start from
 /// [`CpuOption::default`], and only this CPU is changed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct NodeSpec {
+struct NodeSpec {
     pub elf: Option<PathBuf>,
     pub isa: Option<IsaSpec>,
     pub platform: Option<Platform>,
@@ -125,9 +126,9 @@ fn parse_node_spec(s: &str) -> Result<NodeSpec, String> {
         if part.is_empty() {
             continue;
         }
-        let (key, value) = part.split_once('=').ok_or_else(|| {
-            format!("invalid --node entry {part:?}: expected KEY=VALUE")
-        })?;
+        let (key, value) = part
+            .split_once('=')
+            .ok_or_else(|| format!("invalid --node entry {part:?}: expected KEY=VALUE"))?;
 
         match key {
             "elf" => {
@@ -189,17 +190,17 @@ fn existing_file(s: &str) -> Result<PathBuf, String> {
 impl DebuggerOption {
     /// One per `--node`, each starting from [`CpuOption::default`] and
     /// applying that node's overrides.
-    pub fn simulator_option(&self) -> SimulatorOption {
-        let cpus = self
-            .node
+    pub(crate) fn cpu_options(&self) -> Vec<CpuOption> {
+        let system_resources = SystemResources::default();
+        self.node
             .iter()
             .map(|node| {
                 let mut cpu = CpuOption::default();
                 node.apply(&mut cpu);
+                cpu.state.bus.system_resources = system_resources.clone();
                 cpu
             })
-            .collect();
-        SimulatorOption { cpus }
+            .collect()
     }
 }
 
@@ -210,7 +211,7 @@ mod tests {
     use super::*;
 
     const A: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
-    const B: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/lib.rs");
+    const B: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/main.rs");
     const CONF: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../configs/devices/mailbox.conf"
@@ -223,12 +224,9 @@ mod tests {
     #[test]
     fn node_options_expand_one_per_spec() {
         let (a, b) = (elf(A), elf(B));
-        let opt = DebuggerOption::try_parse_from([
-            "remu_debugger", "--node", &a, "--node", &b,
-        ])
-        .unwrap();
+        let opt = DebuggerOption::try_parse_from(["remu_tui", "--node", &a, "--node", &b]).unwrap();
 
-        let cpus = opt.simulator_option().cpus;
+        let cpus = opt.cpu_options();
         assert_eq!(cpus.len(), 2);
         assert_eq!(cpus[0].state.bus.elf, Some(PathBuf::from(A)));
         assert_eq!(cpus[1].state.bus.elf, Some(PathBuf::from(B)));
@@ -237,10 +235,9 @@ mod tests {
     #[test]
     fn bare_node_adds_a_processor_without_an_image() {
         let (a, b) = (elf(A), elf(B));
-        let opt = DebuggerOption::try_parse_from([
-            "remu_debugger", "--node", &a, "--node", "--node", &b,
-        ])
-        .unwrap();
+        let opt =
+            DebuggerOption::try_parse_from(["remu_tui", "--node", &a, "--node", "--node", &b])
+                .unwrap();
 
         assert_eq!(
             opt.node,
@@ -256,27 +253,28 @@ mod tests {
                 },
             ]
         );
-        let cpus = opt.simulator_option().cpus;
+        let cpus = opt.cpu_options();
         assert_eq!(cpus.len(), 3);
         assert_eq!(cpus[1].state.bus.elf, None);
     }
 
     #[test]
     fn no_node_flag_is_an_error() {
-        assert!(DebuggerOption::try_parse_from(["remu_debugger"]).is_err());
+        assert!(DebuggerOption::try_parse_from(["remu_tui"]).is_err());
     }
 
     #[test]
     fn node_spec_rejects_a_bare_elf_path() {
-        assert!(DebuggerOption::try_parse_from(["remu_debugger", "--node", A]).is_err());
+        assert!(DebuggerOption::try_parse_from(["remu_tui", "--node", A]).is_err());
     }
 
     #[test]
     fn node_spec_overrides_cpu_and_bus_per_node() {
-        let spec = format!("elf={B},isa=riscv32im,platform=nzea,difftest=spike,init-pc=0x8000_1000");
-        let opt = DebuggerOption::try_parse_from(["remu_debugger", "--node", &spec]).unwrap();
+        let spec =
+            format!("elf={B},isa=riscv32im,platform=nzea,difftest=spike,init-pc=0x8000_1000");
+        let opt = DebuggerOption::try_parse_from(["remu_tui", "--node", &spec]).unwrap();
 
-        let cpu = &opt.simulator_option().cpus[0];
+        let cpu = &opt.cpu_options()[0];
         assert_eq!(cpu.isa, "riscv32im".parse().unwrap());
         assert_eq!(cpu.platform, Platform::Nzea);
         assert_eq!(cpu.difftest, Some(DifftestRef::Spike));
@@ -290,9 +288,9 @@ mod tests {
             "elf={A},dev-addon={CONF},dev=uart_simple@0x1000_3000,dev=mailbox@0x1000_2000,\
              mem=ram@0x8000_0000:0x8000_1000,sim-opt=watchdog=5"
         );
-        let opt = DebuggerOption::try_parse_from(["remu_debugger", "--node", &spec]).unwrap();
+        let opt = DebuggerOption::try_parse_from(["remu_tui", "--node", &spec]).unwrap();
 
-        let cpu = &opt.simulator_option().cpus[0];
+        let cpu = &opt.cpu_options()[0];
         let bus = &cpu.state.bus;
         assert_eq!(bus.dev_addon, vec![PathBuf::from(CONF)]);
         assert_eq!(
@@ -314,6 +312,6 @@ mod tests {
 
     #[test]
     fn elf_flag_is_gone() {
-        assert!(DebuggerOption::try_parse_from(["remu_debugger", "--elf", A]).is_err());
+        assert!(DebuggerOption::try_parse_from(["remu_tui", "--elf", A]).is_err());
     }
 }

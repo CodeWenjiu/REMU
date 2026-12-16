@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn completes_command_prefix_at_root() {
-        let (graph, root) = remu_debugger::get_command_graph();
+        let (graph, root) = crate::flow::command::get_command_graph();
         let completer = RemuCompleter::new(graph, root);
         let result = completer.complete("cont", 4);
         assert!(result.iter().any(|s| s.value == "continue"), "got {result:?}");
@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn completes_inside_braces_with_remapped_span() {
-        let (graph, root) = remu_debugger::get_command_graph();
+        let (graph, root) = crate::flow::command::get_command_graph();
         let completer = RemuCompleter::new(graph, root);
         let line = "{ cont";
         let result = completer.complete(line, line.len());

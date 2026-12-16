@@ -97,13 +97,7 @@ impl BackendArgs {
     }
 }
 
-/// One simulation system: every CPU it contains, in spawn order.
-#[derive(Debug, Clone)]
-pub struct SimulatorOption {
-    pub cpus: Vec<CpuOption>,
-}
-
-// One processor: everything that may differ between CPUs of one system.
+/// Configuration for a single simulated CPU.
 #[derive(Debug, Clone)]
 pub struct CpuOption {
     /// ISA for this processor.

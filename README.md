@@ -70,7 +70,9 @@ Full matrix details and target-string handling live in [`remu_app/hal/remu_hal/R
 
 | Area | Role |
 |------|------|
-| `remu_tui` / `remu_debugger` | Interactive shell and debugging commands |
+| `remu_tui` | Interactive panes and batch scripts; selects CPUs, coordinates `continue all` and `stop`, and wires shared devices |
+| `remu_debugger` | One `Debugger` per CPU, with its own worker thread, commands and stop flag |
+| `remu_harness` | One `Harness` per debugger, running the DUT and optional difftest reference on that thread |
 | `remu_simulator` | Simulator abstraction and concrete backends: `simulators/remu`, `simulators/spike`, `simulators/nzea` |
 | `remu_state`, `remu_types`, `remu_isa` | Architectural state, buses/devices, ISA typing |
 | `remu_app/{hal,libs,bins}` | Embedded HAL (`riscv-rt`, `embedded-hal`, `embedded-io`, …) and runnable `no_std` apps: `hello_world`, `collection`, `display`/`shader`, `microbench`, `mnist`, `nes`, `slint` — **[remu_app/hal/remu_hal/README.md](remu_app/hal/remu_hal/README.md)** · [中文](remu_app/hal/remu_hal/README_zh.md) |

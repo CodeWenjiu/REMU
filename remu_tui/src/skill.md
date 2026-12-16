@@ -14,7 +14,7 @@ Use this skill whenever you need to invoke remu for difftest debugging, run embe
 
 When working with remu as an AI agent, **always** apply these rules:
 
-1. **Always use `--batch`** — without it, remu enters an interactive REPL and
+1. **Always use `--batch`** — without it, remu enters the interactive TUI and
    will block forever waiting for stdin. Never invoke remu without `--batch`.
 
 2. **Always enable the watchdog** — add `sim-opt=watchdog=5` to the nzea
@@ -257,7 +257,7 @@ remu_tui --node 'elf=a.elf' --node 'elf=b.elf' --batch \
 |---------|-------------|
 | `continue [focus\|all]` | Run the focused processor, or every processor until all halt/exit |
 | `stop` | Stop every processor at its next instruction boundary |
-| `select N` | Focus node N (inspection and live output follow the focus) |
+| `select N` | Target node N for subsequent commands (each TUI pane keeps its own output) |
 | `step [N]` | Step N instructions (default 1) |
 | `state reg gpr read X` | Read GPR register X |
 | `state reg pc write ADDR` | Set PC |
@@ -271,7 +271,9 @@ remu_tui --node 'elf=a.elf' --node 'elf=b.elf' --batch \
 | `breakpoint del ADDR` | Delete breakpoint |
 | `quit` | Exit |
 
-Commands can be chained with `and` / `or` (**required** between blocks — adjacent `{ ... } { ... }` without an operator is a parse error). Wrap each command in `{ }` to avoid ambiguity:
+`and` and `or` are equivalent sequential separators, not shell-style conditionals. A command error aborts the chain. In the TUI, `step` and `continue` wait for their target before the next command; `continue all` waits for all nodes. A breakpoint, interruption or bad exit cancels the pending chain. Submit `stop` or `quit` separately to interrupt a run immediately.
+
+A separator is **required** between blocks. Wrap each command in `{ }` to avoid ambiguity:
 
 ```
 { step 10 } and { state reg gpr read x5 }

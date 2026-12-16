@@ -1,6 +1,6 @@
 //! Host implementations for devices shared across nodes.
 //!
-//! The harness bundles these into one [`SystemResources`](crate::bus::SystemResources)
+//! The frontend bundles these into one [`SystemResources`](crate::bus::SystemResources)
 //! per system; this module only defines the host types it holds.
 
 use std::collections::VecDeque;

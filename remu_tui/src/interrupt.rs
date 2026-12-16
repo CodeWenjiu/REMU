@@ -1,24 +1,24 @@
 //! Broadcast stop signal.
 //!
 //! Each node owns a private stop flag (the simulator may consume it), so
-//! Ctrl+C and a system-wide `stop` are delivered by [`Interrupt::trip`] to
+//! the process Ctrl+C handler uses [`Interrupt::trip`] to signal
 //! every armed flag instead of sharing one consumable flag.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 #[derive(Default)]
-pub struct Interrupt {
+pub(crate) struct Interrupt {
     flags: Mutex<Vec<Weak<AtomicBool>>>,
 }
 
 impl Interrupt {
-    pub fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
     /// Create a stop flag bound to this interrupt and register it for broadcast.
-    pub fn arm(&self) -> Arc<AtomicBool> {
+    pub(crate) fn arm(&self) -> Arc<AtomicBool> {
         let flag = Arc::new(AtomicBool::new(false));
         self.flags
             .lock()
@@ -28,7 +28,7 @@ impl Interrupt {
     }
 
     /// Raise the stop flag of every live node.
-    pub fn trip(&self) {
+    pub(crate) fn trip(&self) {
         if let Ok(mut flags) = self.flags.lock() {
             flags.retain(|weak| match weak.upgrade() {
                 Some(flag) => {

@@ -3,9 +3,9 @@ use std::collections::VecDeque;
 use ansi_to_tui::IntoText;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use remu_debugger::Command;
-use remu_harness::NodeId;
 use remu_types::Platform;
+
+use crate::NodeId;
 
 use super::input::InputEditor;
 
@@ -18,7 +18,6 @@ pub(super) struct PaneState {
     uart_partial: Vec<u8>,
     pub(super) scroll_from_bottom: usize,
     pub(super) input: InputEditor,
-    pub(super) pending_cmds: VecDeque<Command>,
 }
 
 impl PaneState {
@@ -30,7 +29,6 @@ impl PaneState {
             uart_partial: Vec::new(),
             scroll_from_bottom: 0,
             input: InputEditor::new(),
-            pending_cmds: VecDeque::new(),
         }
     }
 

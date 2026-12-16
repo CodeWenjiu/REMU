@@ -20,7 +20,7 @@ pub(crate) use world::WorldHost;
 
 /// Declares every resource a device may pull from [`DeviceContext`]. `bus`
 /// resources are wired by each bus; `system` resources are injected once per
-/// harness through [`SystemResources`]. Both are lazy: the factory runs on the
+/// system through [`SystemResources`]. Both are lazy: the factory runs on the
 /// first accessor call.
 macro_rules! resources {
     (
@@ -70,7 +70,7 @@ macro_rules! resources {
             )*
         }
 
-        /// Resources shared by every node of one system. The harness creates one
+        /// Resources shared by every node of one system. The frontend creates one
         /// set and injects the same lazy cells into all nodes' bus options.
         #[derive(Clone, Debug)]
         pub struct SystemResources {

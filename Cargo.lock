@@ -4690,15 +4690,11 @@ dependencies = [
 name = "remu_debugger"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "clap",
  "miette",
- "petgraph",
  "remu_fmt",
  "remu_harness",
- "remu_isa",
  "remu_macro",
- "remu_state",
  "remu_types",
  "thiserror 2.0.21",
  "winnow 1.0.4",
@@ -4915,7 +4911,6 @@ dependencies = [
  "ratatui",
  "remu_debugger",
  "remu_fmt",
- "remu_harness",
  "remu_isa",
  "remu_logger",
  "remu_macro",

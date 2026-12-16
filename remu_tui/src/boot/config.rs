@@ -6,8 +6,9 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use remu_harness::{
-    CpuOption, PlatformConfig, SimulatorCore, SimulatorNzea, SimulatorRemu, SimulatorSpike,
+use remu_debugger::{
+    CpuOption, PlatformConfig, SimulatorCore, SimulatorDut, SimulatorNzea, SimulatorRef,
+    SimulatorRemu, SimulatorSpike,
 };
 use remu_state::{StateFastProfile, StateMmioProfile};
 use remu_types::TracerDyn;
@@ -16,16 +17,16 @@ use remu_types::TracerDyn;
 
 pub(super) struct Config<Dut, Ref>
 where
-    Dut: remu_harness::SimulatorDut,
-    Ref: remu_harness::SimulatorRef<Dut::Policy>,
+    Dut: SimulatorDut,
+    Ref: SimulatorRef<Dut::Policy>,
 {
     _marker: PhantomData<(Dut, Ref)>,
 }
 
 impl<Dut, Ref> PlatformConfig for Config<Dut, Ref>
 where
-    Dut: remu_harness::SimulatorDut + 'static,
-    Ref: remu_harness::SimulatorRef<Dut::Policy> + 'static,
+    Dut: SimulatorDut + 'static,
+    Ref: SimulatorRef<Dut::Policy> + 'static,
 {
     type Policy = Dut::Policy;
     type Dut = Dut;

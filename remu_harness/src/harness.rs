@@ -1,4 +1,4 @@
-//! The per-node simulation session. A [`Machine`] never leaves the thread that
+//! A [`Harness`] never leaves the thread that
 //! created it: the simulators it owns hold thread-affine state (the tracer is
 //! `Rc`-based and nzea's DPI callbacks capture the instance address).
 
@@ -17,7 +17,7 @@ use crate::{CpuOption, PlatformConfig, SimulatorCore, SimulatorDut, SimulatorRef
 
 /// One simulated machine: its DUT/ref pair plus the command state that drives
 /// it (trace flags, breakpoints, run state).
-pub(crate) struct Machine<C: PlatformConfig> {
+pub struct Harness<C: PlatformConfig> {
     dut_model: <C as PlatformConfig>::Dut,
     ref_model: <C as PlatformConfig>::Ref,
     func: func::Func,
@@ -26,8 +26,8 @@ pub(crate) struct Machine<C: PlatformConfig> {
     tracer: TracerDyn,
 }
 
-impl<C: PlatformConfig> Machine<C> {
-    pub(crate) fn new(opt: CpuOption, tracer: TracerDyn, interrupt: Arc<AtomicBool>) -> Self {
+impl<C: PlatformConfig> Harness<C> {
+    pub fn new(opt: CpuOption, tracer: TracerDyn, interrupt: Arc<AtomicBool>) -> Self {
         let mut dut_model = C::create_dut(&opt, tracer.clone(), Arc::clone(&interrupt));
         let mut ref_model = C::create_ref(&opt, tracer.clone(), Arc::clone(&interrupt));
         <C::Dut as SimulatorCore<C::Policy>>::init(&mut dut_model);
@@ -43,12 +43,12 @@ impl<C: PlatformConfig> Machine<C> {
     }
 
     #[inline(always)]
-    pub(crate) fn run_state(&self) -> RunState {
+    pub fn run_state(&self) -> RunState {
         self.run_state
     }
 
     /// Route this machine's device console output to `console`.
-    pub(crate) fn set_console(&self, console: Arc<dyn remu_state::Console>) {
+    pub fn set_console(&self, console: Arc<dyn remu_state::Console>) {
         self.dut_model.state().bus.set_console(console);
     }
 
@@ -83,7 +83,7 @@ impl<C: PlatformConfig> Machine<C> {
         Ok(())
     }
 
-    pub(crate) fn func_exec(&mut self, subcmd: &remu_simulator::FuncCmd) {
+    pub fn func_exec(&mut self, subcmd: &remu_simulator::FuncCmd) {
         self.func.execute(subcmd);
         if let remu_simulator::FuncCmd::Trace { subcmd: trace } = subcmd {
             let (kind, enabled) = match trace {
@@ -94,17 +94,14 @@ impl<C: PlatformConfig> Machine<C> {
         }
     }
 
-    pub(crate) fn state_exec(&mut self, subcmd: &remu_state::StateCmd) -> Result<(), HarnessError> {
+    pub fn state_exec(&mut self, subcmd: &remu_state::StateCmd) -> Result<(), HarnessError> {
         self.dut_model
             .state_exec(subcmd)
             .map_err(SimulatorError::Dut)
             .map_err(HarnessError::from)
     }
 
-    pub(crate) fn ref_state_exec(
-        &mut self,
-        subcmd: &remu_state::StateCmd,
-    ) -> Result<(), HarnessError> {
+    pub fn ref_state_exec(&mut self, subcmd: &remu_state::StateCmd) -> Result<(), HarnessError> {
         self.ref_model
             .state_exec(subcmd)
             .map_err(SimulatorError::Ref)
@@ -112,7 +109,7 @@ impl<C: PlatformConfig> Machine<C> {
     }
 
     #[inline(always)]
-    pub(crate) fn set_breakpoint(&mut self, addr: u32) -> Result<(), HarnessError> {
+    pub fn set_breakpoint(&mut self, addr: u32) -> Result<(), HarnessError> {
         self.dut_model
             .set_breakpoint(addr)
             .map_err(SimulatorError::Dut)
@@ -120,7 +117,7 @@ impl<C: PlatformConfig> Machine<C> {
     }
 
     #[inline(always)]
-    pub(crate) fn del_breakpoint(&mut self, addr: u32) -> Result<(), HarnessError> {
+    pub fn del_breakpoint(&mut self, addr: u32) -> Result<(), HarnessError> {
         self.dut_model
             .del_breakpoint(addr)
             .map_err(SimulatorError::Dut)
@@ -128,7 +125,7 @@ impl<C: PlatformConfig> Machine<C> {
     }
 
     #[inline(always)]
-    pub(crate) fn print_breakpoints(&self) {
+    pub fn print_breakpoints(&self) {
         self.dut_model.print_breakpoints();
     }
 
@@ -141,12 +138,16 @@ impl<C: PlatformConfig> Machine<C> {
             .map_err(HarnessError::Stat)
     }
 
-    pub(crate) fn stat_exec(&mut self, args: &remu_simulator::StatArgs) -> Result<(), HarnessError> {
+    pub fn stat_exec(&mut self, args: &remu_simulator::StatArgs) -> Result<(), HarnessError> {
         let (subcmd, json) = match &args.output {
-            Some(remu_simulator::StatOutput::Json { path, query }) => {
-                (remu_simulator::StatCmd::from_query(query.as_deref()), Some(path.as_path()))
-            }
-            None => (remu_simulator::StatCmd::from_query(args.query.as_deref()), None),
+            Some(remu_simulator::StatOutput::Json { path, query }) => (
+                remu_simulator::StatCmd::from_query(query.as_deref()),
+                Some(path.as_path()),
+            ),
+            None => (
+                remu_simulator::StatCmd::from_query(args.query.as_deref()),
+                None,
+            ),
         };
         let groups = self.stat_groups(&subcmd)?;
         match json {
@@ -158,7 +159,7 @@ impl<C: PlatformConfig> Machine<C> {
         }
     }
 
-    pub(crate) fn run_steps(&mut self, max_steps: Option<usize>) -> Result<RunOutcome, HarnessError> {
+    pub fn run_steps(&mut self, max_steps: Option<usize>) -> Result<RunOutcome, HarnessError> {
         const BATCH: usize = 1024;
         if let RunState::Exited(code) = self.run_state {
             return Ok(RunOutcome::ProgramExit(code));

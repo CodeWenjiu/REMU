@@ -1,61 +1,40 @@
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
 use clap::Parser;
+use remu_debugger::{Debugger, DebuggerError};
+
+use crate::flow::option::DebuggerOption;
+use crate::interrupt::Interrupt;
 
 use crate::boot::boot;
-use remu_debugger::{
-    DebuggerOption, DebuggerRunner, ExitCode, HaltReason, Interrupt, RunOutcome, StartupDecision,
-};
-use remu_harness::{CpuOption, NodeId, NodeSpawner};
-use remu_types::TracerDyn;
 
-remu_macro::mod_prv!(boot, tracer, tui);
+remu_macro::mod_prv!(batch, boot, flow, interrupt, output, tracer, tui);
 
-use tracer::CLITracer;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NodeId(usize);
 
-fn print_halt(reason: HaltReason) {
-    match reason {
-        HaltReason::Breakpoint(pc) => println!("breakpoint at {pc:#010x}"),
-        HaltReason::User => println!("stopped"),
-        HaltReason::StepLimit | HaltReason::Error => {}
+impl std::fmt::Display for NodeId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
     }
 }
 
-struct APPRunner;
-
-impl DebuggerRunner for APPRunner {
-    fn run(
-        self,
-        option: DebuggerOption,
-        interrupt: Arc<Interrupt>,
-        spawner: Arc<NodeSpawner>,
-    ) -> Result<()> {
-        if !option.batch {
-            return tui::run(option, interrupt, spawner);
+fn start_all(debuggers: &mut [Debugger]) -> Result<(), DebuggerError> {
+    for debugger in debuggers.iter_mut() {
+        if !debugger.is_running()
+            && let Err(error) = debugger.start(None)
+        {
+            stop_all(debuggers);
+            return Err(error);
         }
+    }
+    Ok(())
+}
 
-        let make_tracer =
-            |_id: NodeId, cpu: &CpuOption| -> TracerDyn { Rc::new(RefCell::new(CLITracer::new(cpu.isa))) };
-
-        let mut debugger =
-            remu_debugger::Debugger::new(option.clone(), make_tracer, interrupt, spawner);
-
-        match debugger.run_startup(&option) {
-            StartupDecision::Exit(outcome) => {
-                if let RunOutcome::Stopped(reason) = outcome {
-                    print_halt(reason);
-                }
-                if outcome == RunOutcome::ProgramExit(ExitCode::Bad) {
-                    return Err(anyhow::anyhow!("program exited with failure"));
-                }
-                Ok(())
-            }
-            StartupDecision::ExitErr => Err(anyhow::anyhow!("startup failed")),
-            StartupDecision::EnterRepl => Ok(()),
-        }
+fn stop_all(debuggers: &[Debugger]) {
+    for debugger in debuggers {
+        debugger.stop();
     }
 }
 
@@ -81,9 +60,7 @@ fn main() -> Result<()> {
     })
     .expect("setting Ctrl+C handler");
 
-    boot(option, APPRunner, interrupt)?;
-
-    Ok(())
+    boot(option, interrupt)
 }
 
 #[derive(clap::Parser)]

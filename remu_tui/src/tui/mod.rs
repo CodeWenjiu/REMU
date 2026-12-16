@@ -18,9 +18,11 @@ use crossterm::terminal::{
 };
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use remu_debugger::{Debugger, DebuggerOption, Interrupt};
-use remu_harness::{CpuOption, NodeId, NodeSpawner};
-use remu_types::TracerDyn;
+use remu_debugger::CpuOption;
+
+use crate::NodeId;
+use crate::boot;
+use crate::interrupt::Interrupt;
 
 use crate::tracer::CLITracer;
 use app::{PaneMsg, TuiApp};
@@ -66,25 +68,31 @@ fn install_panic_hook() {
     }));
 }
 
-pub(crate) fn run(
-    option: DebuggerOption,
-    interrupt: Arc<Interrupt>,
-    spawner: Arc<NodeSpawner>,
-) -> Result<()> {
-    let (msg_tx, msg_rx) = mpsc::channel::<(NodeId, PaneMsg)>();
-
-    let tx_for_tracer = msg_tx.clone();
-    let make_tracer = move |id: NodeId, cpu: &CpuOption| -> TracerDyn {
-        let tx = tx_for_tracer.clone();
+fn build_app(cpus: Vec<CpuOption>, startup: &[String], interrupt: &Interrupt) -> Result<TuiApp> {
+    let (msg_tx, msg_rx) = mpsc::channel();
+    let mut debuggers = Vec::with_capacity(cpus.len());
+    let mut panes = Vec::with_capacity(cpus.len());
+    for (index, cpu) in cpus.into_iter().enumerate() {
+        let id = NodeId(index);
+        let isa = cpu.isa;
+        let tx = msg_tx.clone();
         let sink = Arc::new(move |msg: &str| {
             let _ = tx.send((id, PaneMsg::Tracer(msg.to_string())));
         });
-        Rc::new(RefCell::new(CLITracer::with_sink(cpu.isa, sink)))
-    };
+        let console = Arc::new(app::TuiConsole::new(id, msg_tx.clone()));
+        panes.push(pane::PaneState::new(id, cpu.platform));
+        debuggers.push(boot::spawn(
+            cpu,
+            move || Rc::new(RefCell::new(CLITracer::with_sink(isa, sink))),
+            console,
+            interrupt,
+        )?);
+    }
+    Ok(TuiApp::new(debuggers, msg_rx, panes, startup))
+}
 
-    let debugger = Debugger::new(option.clone(), make_tracer, interrupt, spawner);
-    let mut app = TuiApp::new(debugger, msg_tx, msg_rx, &option);
-
+pub(crate) fn run(cpus: Vec<CpuOption>, startup: &[String], interrupt: &Interrupt) -> Result<()> {
+    let mut app = build_app(cpus, startup, interrupt)?;
     install_panic_hook();
     let _guard = TerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());

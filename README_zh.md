@@ -70,7 +70,9 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 
 | 目录 | 作用 |
 |------|------|
-| `remu_tui` / `remu_debugger` | 交互式 shell 与调试命令 |
+| `remu_tui` | 交互面板与批处理脚本，负责选择 CPU、协调 `continue all` 和 `stop`、接入共享设备 |
+| `remu_debugger` | 每个 CPU 对应一个 `Debugger`，拥有独立的工作线程、调试命令和停止标志 |
+| `remu_harness` | 每个调试器对应一个 `Harness`，在该线程中执行 DUT 和可选的 difftest 参考模型 |
 | `remu_simulator` | 模拟器抽象与具体后端：`simulators/remu`、`simulators/spike`、`simulators/nzea` |
 | `remu_state`, `remu_types`, `remu_isa` | 体系结构状态、总线/设备、ISA 类型 |
 | `remu_app/{hal,libs,bins}` | 嵌入式 HAL（`riscv-rt`、`embedded-hal`、`embedded-io` 等）与可运行的 `no_std` 应用：`hello_world`、`collection`、`display`/`shader`、`microbench`、`mnist`、`nes`、`slint` — [English](remu_app/hal/remu_hal/README.md) · **[remu_app/hal/remu_hal/README_zh.md](remu_app/hal/remu_hal/README_zh.md)** |

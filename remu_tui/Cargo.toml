@@ -11,7 +11,6 @@ remu_types = { path = "../remu_types" }
 remu_fmt = { path = "../remu_fmt" }
 
 remu_debugger = { path = "../remu_debugger" }
-remu_harness = { path = "../remu_harness" }
 remu_state = { path = "../remu_state" }
 remu_simulator_nzea = { path = "../remu_simulator/simulators/nzea" }
 

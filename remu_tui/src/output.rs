@@ -1,4 +1,4 @@
-//! Per-node console output.
+//! Per-node console output for batch runs.
 //!
 //! The focused node prints live; the others keep a bounded tail in memory and
 //! print it when selected. No files: the terminal scrollback covers the visible
@@ -8,7 +8,9 @@ use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
-use remu_harness::{Console, NodeId};
+use remu_debugger::Console;
+
+use crate::NodeId;
 
 /// Upper bound on the unread tail kept in memory per node.
 const RING_CAP: usize = 256 * 1024;

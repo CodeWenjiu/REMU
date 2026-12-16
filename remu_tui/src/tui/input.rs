@@ -478,7 +478,7 @@ mod tests {
     }
 
     fn completer() -> RemuCompleter {
-        let (graph, root) = remu_debugger::get_command_graph();
+        let (graph, root) = crate::flow::command::get_command_graph();
         RemuCompleter::new(graph, root)
     }
 

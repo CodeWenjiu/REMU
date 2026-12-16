@@ -1,16 +1,19 @@
 use std::error::Error;
 use std::io;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
-use remu_debugger::{
-    Command, Console, ContinueTarget, Debugger, DebuggerError, DebuggerOption, ErrorStyle,
-    ExitCode, HaltReason, ParsedItem, RunOutcome,
+use remu_debugger::{Console, Debugger, DebuggerError, ErrorStyle, HaltReason, RunOutcome};
+use remu_types::ExitCode;
+
+use crate::flow::command::{
+    Command, ContinueTarget, ParsedItem, get_command_graph, parse_command_line, parse_startup,
 };
-use remu_harness::NodeId;
+use crate::{NodeId, start_all, stop_all};
 
 use super::completer::RemuCompleter;
 use super::highlighter::RemuHighlighter;
@@ -40,8 +43,15 @@ impl Console for TuiConsole {
     }
 }
 
+struct Pending {
+    pane: usize,
+    wait: ContinueTarget,
+    items: std::vec::IntoIter<ParsedItem>,
+}
+
 pub(super) struct TuiApp {
-    pub(super) debugger: Debugger,
+    pub(super) debuggers: Vec<Debugger>,
+    pending: Vec<Pending>,
     pub(super) panes: Vec<PaneState>,
     pub(super) focused: usize,
     pub(super) zoomed: bool,
@@ -54,27 +64,18 @@ pub(super) struct TuiApp {
 
 impl TuiApp {
     pub(super) fn new(
-        debugger: Debugger,
-        msg_tx: Sender<(NodeId, PaneMsg)>,
+        debuggers: Vec<Debugger>,
         msg_rx: Receiver<(NodeId, PaneMsg)>,
-        option: &DebuggerOption,
+        panes: Vec<PaneState>,
+        startup: &[String],
     ) -> Self {
-        let tx_for_console = msg_tx.clone();
-        let _ = debugger.set_console(move |id| Arc::new(TuiConsole::new(id, tx_for_console.clone())));
-
-        let (graph, root) = remu_debugger::get_command_graph();
+        let (graph, root) = get_command_graph();
         let completer = RemuCompleter::new(graph.clone(), root);
         let highlighter = RemuHighlighter::new(graph, root);
 
-        let cpus = option.simulator_option().cpus;
-        let panes: Vec<PaneState> = cpus
-            .iter()
-            .enumerate()
-            .map(|(i, cpu)| PaneState::new(NodeId(i), cpu.platform))
-            .collect();
-
         let mut app = Self {
-            debugger,
+            debuggers,
+            pending: Vec::new(),
             panes,
             focused: 0,
             zoomed: false,
@@ -85,18 +86,11 @@ impl TuiApp {
             should_quit: false,
         };
 
-        if !option.startup.is_empty() {
-            app.run_startup(&option.startup);
+        match parse_startup(startup) {
+            Ok(items) => app.dispatch_items(0, items),
+            Err(e) => app.push_error(0, &e),
         }
-
         app
-    }
-
-    fn run_startup(&mut self, startup: &[String]) {
-        match self.debugger.parse_startup(startup) {
-            Ok(items) => self.dispatch_items(self.focused, items),
-            Err(e) => self.push_error(self.focused, &e),
-        }
     }
 
     pub(super) fn drain_messages(&mut self) {
@@ -120,8 +114,7 @@ impl TuiApp {
 
     pub(super) fn poll_nodes(&mut self) {
         for idx in 0..self.panes.len() {
-            let id = self.panes[idx].id;
-            if let Some(result) = self.debugger.try_wait_node(id) {
+            if let Some(result) = self.debuggers[idx].try_wait() {
                 let continue_queue = match result {
                     Ok(RunOutcome::ProgramExit(code)) => {
                         let (label, color) = match code {
@@ -132,7 +125,7 @@ impl TuiApp {
                             label,
                             Style::default().fg(color).add_modifier(Modifier::BOLD),
                         );
-                        false
+                        code == ExitCode::Good
                     }
                     Ok(RunOutcome::Stopped(HaltReason::Breakpoint(pc))) => {
                         self.panes[idx].push_status(
@@ -142,8 +135,7 @@ impl TuiApp {
                         false
                     }
                     Ok(RunOutcome::Stopped(HaltReason::User)) => {
-                        self.panes[idx]
-                            .push_status("stopped", Style::default().fg(Color::Yellow));
+                        self.panes[idx].push_status("stopped", Style::default().fg(Color::Yellow));
                         false
                     }
                     Ok(RunOutcome::Stopped(HaltReason::StepLimit)) | Ok(RunOutcome::Done) => true,
@@ -153,13 +145,24 @@ impl TuiApp {
                         false
                     }
                 };
-                if continue_queue {
-                    self.pump_queue(idx);
-                } else {
-                    self.panes[idx].pending_cmds.clear();
+                if !continue_queue {
+                    self.pending
+                        .retain(|chain| chain.wait == ContinueTarget::Focus && chain.pane != idx);
                 }
             }
         }
+        let mut pending = std::mem::take(&mut self.pending);
+        pending.retain_mut(|chain| {
+            if self.should_quit {
+                return false;
+            }
+            let waiting = match chain.wait {
+                ContinueTarget::Focus => self.debuggers[chain.pane].is_running(),
+                ContinueTarget::All => self.any_running(),
+            };
+            waiting || self.advance(chain)
+        });
+        self.pending = pending;
     }
 
     pub(super) fn handle_event(&mut self, event: Event) {
@@ -222,11 +225,11 @@ impl TuiApp {
                 return;
             }
             KeyCode::Char('c') if ctrl => {
-                let focused_id = self.panes[self.focused].id;
-                if self.debugger.is_node_running(focused_id) {
-                    let _ = self.debugger.trip_stop_node(focused_id);
+                let debugger = &self.debuggers[self.focused];
+                if debugger.is_running() {
+                    debugger.stop();
                 } else if self.any_running() {
-                    self.debugger.trip_stop_all();
+                    stop_all(&self.debuggers);
                 } else {
                     self.panes[self.focused].input.clear();
                 }
@@ -239,7 +242,9 @@ impl TuiApp {
                 return;
             }
             KeyCode::F(5) => {
-                self.start_all_nodes();
+                if let Err(e) = start_all(&mut self.debuggers) {
+                    self.push_error(self.focused, &e);
+                }
                 return;
             }
             KeyCode::Left if ctrl && alt => {
@@ -284,129 +289,83 @@ impl TuiApp {
             let idx = self.focused;
             self.panes[idx].scroll_to_bottom();
             self.panes[idx].push_command_echo(&line);
-            match self.debugger.parse_command_line(&line) {
+            match parse_command_line(&line) {
                 Ok(items) => self.dispatch_items(idx, items),
                 Err(e) => self.push_error(idx, &e),
             }
         }
     }
 
-    fn dispatch_items(&mut self, mut pane_idx: usize, items: Vec<ParsedItem>) {
-        for item in items {
-            match item {
-                ParsedItem::Display(text) => {
-                    self.panes[pane_idx].push_ansi_block(&text);
-                }
+    fn dispatch_items(&mut self, pane: usize, items: Vec<ParsedItem>) {
+        let mut chain = Pending {
+            pane,
+            wait: ContinueTarget::Focus,
+            items: items.into_iter(),
+        };
+        if self.advance(&mut chain) {
+            self.pending.push(chain);
+        }
+    }
+
+    fn advance(&mut self, chain: &mut Pending) -> bool {
+        if let Err(e) = self.run_chain(chain) {
+            self.push_error(chain.pane, &e);
+            return false;
+        }
+        chain.items.len() != 0 && !self.should_quit
+    }
+
+    fn run_chain(&mut self, chain: &mut Pending) -> Result<(), DebuggerError> {
+        while let Some(next) = chain.items.as_slice().first() {
+            chain.wait = ContinueTarget::Focus;
+            if self.debuggers[chain.pane].is_running()
+                && matches!(
+                    next,
+                    ParsedItem::Run(
+                        Command::Step { .. }
+                            | Command::Node(_)
+                            | Command::Continue {
+                                target: ContinueTarget::Focus
+                            }
+                    )
+                )
+            {
+                break;
+            }
+            match chain.items.next().unwrap() {
+                ParsedItem::Display(text) => self.panes[chain.pane].push_ansi_block(&text),
                 ParsedItem::Run(Command::Select { node }) => {
-                    let id = NodeId(node);
-                    if self.debugger.contains_node(id) {
-                        self.focused = node;
-                        pane_idx = node;
-                    } else {
-                        self.push_error(pane_idx, &DebuggerError::UnknownNode(id));
-                        return;
+                    if node >= self.debuggers.len() {
+                        return Err(DebuggerError::CommandParse(format!("no such node: {node}")));
                     }
+                    self.focused = node;
+                    chain.pane = node;
                 }
                 ParsedItem::Run(Command::Quit) => {
                     self.should_quit = true;
-                    return;
+                    break;
                 }
-                ParsedItem::Run(Command::Stop) => {
-                    self.debugger.trip_stop_all();
+                ParsedItem::Run(Command::Stop) => stop_all(&self.debuggers),
+                ParsedItem::Run(Command::Node(cmd)) => self.debuggers[chain.pane].execute(cmd)?,
+                ParsedItem::Run(Command::Step { times }) => {
+                    self.debuggers[chain.pane].start(Some(times))?;
+                    break;
                 }
-                ParsedItem::Run(Command::Continue {
-                    target: ContinueTarget::All,
-                }) => {
-                    self.start_all_nodes();
-                }
-                ParsedItem::Run(cmd) => {
-                    self.panes[pane_idx].pending_cmds.push_back(cmd);
+                ParsedItem::Run(Command::Continue { target }) => {
+                    match target {
+                        ContinueTarget::Focus => self.debuggers[chain.pane].start(None)?,
+                        ContinueTarget::All => start_all(&mut self.debuggers)?,
+                    }
+                    chain.wait = target;
+                    break;
                 }
             }
         }
-        self.pump_queue(pane_idx);
-    }
-
-    fn pump_queue(&mut self, pane_idx: usize) {
-        let id = self.panes[pane_idx].id;
-        while !self.debugger.is_node_running(id) {
-            let Some(cmd) = self.panes[pane_idx].pending_cmds.pop_front() else {
-                break;
-            };
-            match cmd {
-                Command::Step { times } => {
-                    if let Err(e) = self.debugger.start_node(id, Some(times)) {
-                        self.push_error(pane_idx, &e);
-                        self.panes[pane_idx].pending_cmds.clear();
-                    }
-                    break;
-                }
-                Command::Continue {
-                    target: ContinueTarget::Focus,
-                } => {
-                    if let Err(e) = self.debugger.start_node(id, None) {
-                        self.push_error(pane_idx, &e);
-                        self.panes[pane_idx].pending_cmds.clear();
-                    }
-                    break;
-                }
-                Command::Continue {
-                    target: ContinueTarget::All,
-                } => {
-                    self.start_all_nodes();
-                    break;
-                }
-                Command::Stop => {
-                    self.debugger.trip_stop_all();
-                }
-                Command::Select { node } => {
-                    let target = NodeId(node);
-                    if self.debugger.contains_node(target) {
-                        self.focused = node;
-                    } else {
-                        self.push_error(pane_idx, &DebuggerError::UnknownNode(target));
-                        self.panes[pane_idx].pending_cmds.clear();
-                        break;
-                    }
-                }
-                Command::Quit => {
-                    self.should_quit = true;
-                    self.panes[pane_idx].pending_cmds.clear();
-                    break;
-                }
-                other => match self.debugger.exec_sync_on(id, other) {
-                    Ok(()) => {}
-                    Err(DebuggerError::ExitRequested) => {
-                        self.should_quit = true;
-                        self.panes[pane_idx].pending_cmds.clear();
-                        break;
-                    }
-                    Err(e) => {
-                        self.push_error(pane_idx, &e);
-                        self.panes[pane_idx].pending_cmds.clear();
-                        break;
-                    }
-                },
-            }
-        }
-    }
-
-    fn start_all_nodes(&mut self) {
-        for idx in 0..self.panes.len() {
-            let id = self.panes[idx].id;
-            if self.debugger.is_node_running(id) {
-                continue;
-            }
-            if let Err(e) = self.debugger.start_node(id, None) {
-                self.push_error(idx, &e);
-            }
-        }
+        Ok(())
     }
 
     fn any_running(&self) -> bool {
-        self.panes
-            .iter()
-            .any(|p| self.debugger.is_node_running(p.id))
+        self.debuggers.iter().any(Debugger::is_running)
     }
 
     fn move_focus(&mut self, dir: FocusDir) {
@@ -443,7 +402,7 @@ impl TuiApp {
     }
 
     pub(super) fn shutdown(&mut self) {
-        self.debugger.trip_stop_all();
+        stop_all(&self.debuggers);
     }
 }
 
@@ -532,6 +491,122 @@ fn find_neighbor(rects: &[(usize, Rect)], focused: usize, dir: FocusDir) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::interrupt::Interrupt;
+    use remu_debugger::{CpuOption, RunState};
+
+    fn two_nodes() -> TuiApp {
+        let mut app =
+            super::super::build_app(vec![CpuOption::default(); 2], &[], &Interrupt::new()).unwrap();
+        for pane in 0..2 {
+            app.dispatch_items(
+                pane,
+                parse_command_line("state bus write u32 0x80000000 0x6f").unwrap(),
+            );
+        }
+        app
+    }
+
+    fn poll_until(app: &mut TuiApp, done: impl Fn(&TuiApp) -> bool) {
+        use std::time::{Duration, Instant};
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done(app) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for node events"
+            );
+            app.poll_nodes();
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn concurrent_steps_keep_uart_output_in_the_originating_pane() {
+        let mut app = two_nodes();
+        for (pane, &byte) in b"AB".iter().enumerate() {
+            let addi = (u32::from(byte) << 20) | 0x313;
+            let line = format!(
+                "state bus write u32 0x80000000 0x100002b7 and \
+                 state bus write u32 0x80000004 {addi} and \
+                 state bus write u32 0x80000008 0x00628023 and step 3"
+            );
+            app.dispatch_items(pane, parse_command_line(&line).unwrap());
+        }
+        poll_until(&mut app, |app| !app.any_running());
+        app.drain_messages();
+        for (pane, expected) in app.panes.iter().zip(["A", "B"]) {
+            let lines = pane.display_lines();
+            assert_eq!(lines.len(), 1);
+            assert_eq!(lines[0].to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn chained_select_waits_for_the_previous_step_and_runs_both_nodes() {
+        let mut app = two_nodes();
+        app.dispatch_items(
+            0,
+            parse_command_line("step 10 and select 1 and step 20").unwrap(),
+        );
+        assert_eq!(app.focused, 0);
+        assert!(app.debuggers[0].is_running());
+        assert!(!app.debuggers[1].is_running());
+        poll_until(&mut app, |app| !app.any_running());
+        assert_eq!(app.focused, 1);
+        assert!(app.pending.is_empty());
+        for debugger in &app.debuggers {
+            assert_eq!(debugger.state(), RunState::Halted(HaltReason::StepLimit));
+        }
+    }
+
+    #[test]
+    fn continue_all_waits_for_step_and_stop_interrupts_the_chain() {
+        let mut app = two_nodes();
+        app.dispatch_items(
+            0,
+            parse_command_line("step 3 and continue all and quit").unwrap(),
+        );
+        assert!(!app.debuggers[1].is_running());
+        poll_until(&mut app, |app| app.debuggers[1].is_running());
+        assert!(app.debuggers[0].is_running());
+        app.dispatch_items(1, parse_command_line("stop").unwrap());
+        poll_until(&mut app, |app| !app.any_running());
+        assert!(app.pending.is_empty());
+        assert!(!app.should_quit);
+    }
+
+    #[test]
+    fn continue_all_resumes_the_chain_after_both_good_exits() {
+        let mut app = two_nodes();
+        // Write the successful exit code 0x5555 to the SiFive finisher.
+        let program = "state bus write u32 0x80000000 0x001002b7 and \
+                       state bus write u32 0x80000004 0x00005337 and \
+                       state bus write u32 0x80000008 0x55530313 and \
+                       state bus write u32 0x8000000c 0x0062a023";
+        for pane in 0..2 {
+            app.dispatch_items(pane, parse_command_line(program).unwrap());
+        }
+        app.dispatch_items(0, parse_command_line("continue all and select 1").unwrap());
+        assert_eq!(app.focused, 0);
+        poll_until(&mut app, |app| app.focused == 1);
+        assert!(!app.any_running());
+        for debugger in &app.debuggers {
+            assert_eq!(debugger.state(), RunState::Exited(ExitCode::Good));
+        }
+    }
+
+    #[test]
+    fn a_running_pane_does_not_block_other_panes() {
+        let mut app = two_nodes();
+        app.dispatch_items(0, parse_command_line("continue").unwrap());
+        app.dispatch_items(1, parse_command_line("step 1 and select 1").unwrap());
+        poll_until(&mut app, |app| app.focused == 1);
+        assert!(app.debuggers[0].is_running());
+        app.dispatch_items(0, parse_command_line("quit").unwrap());
+        assert!(app.should_quit);
+        app.shutdown();
+    }
 
     #[test]
     fn directional_focus_matches_vertical_horizontal_and_grid_layouts() {

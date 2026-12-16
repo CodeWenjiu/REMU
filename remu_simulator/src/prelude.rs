@@ -1,8 +1,6 @@
 //! Public API surface of `remu_simulator`. Import via `use remu_simulator::prelude::*;`.
 
-pub use crate::CpuOption;
-pub use crate::SimulatorOption;
-pub use crate::SimulatorPolicy;
+pub use crate::{CpuOption, SimulatorPolicy};
 pub use crate::{
     BreakpointErrorKind, DifftestMismatchList, RefErrorKind, SimulatorError, SimulatorInnerError,
     from_state_error,

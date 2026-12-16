@@ -1,8 +1,9 @@
 use petgraph::graph::{Graph, NodeIndex};
 use ratatui::style::{Color, Style};
-use remu_debugger::DebuggerCommand;
 use winnow::prelude::*;
 use winnow::token::take_while;
+
+use crate::flow::command::DebuggerCommand;
 
 #[derive(Clone)]
 pub(super) struct RemuHighlighter {

@@ -6,7 +6,7 @@ pub use error::{
     BreakpointErrorKind, DifftestMismatchList, RefErrorKind, SimulatorError, SimulatorInnerError,
     from_state_error,
 };
-pub use flow::{BackendArgKv, CpuOption, SimulatorOption, SimulatorPolicy};
+pub use flow::{BackendArgKv, CpuOption, SimulatorPolicy};
 pub use func::{FuncCmd, TraceCmd};
 pub use platform_config::PlatformConfig;
 pub use simulator_trait::{SimulatorCore, SimulatorDut, SimulatorRef};

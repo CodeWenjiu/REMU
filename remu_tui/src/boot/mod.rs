@@ -1,71 +1,19 @@
-//! Debugger entry: wires [`DebuggerOption`] to the correct simulator + ISA generic.
-
 remu_macro::mod_prv!(config);
 
 use std::sync::Arc;
 
-use remu_debugger::{DebuggerOption, DebuggerRunner, Interrupt};
-use remu_harness::{CpuOption, NodeSpawner, RemuIsaKind};
+use remu_debugger::{Console, CpuOption, Debugger, DebuggerError, RemuIsaKind};
 use remu_isa::isa::{RV32I, RV32I_zve32x_zvl128b, RV32IM, RV32IM_zve32x_zvl128b, RV64I, RV64IM};
 use remu_simulator_nzea::{NzeaAction, NzeaIsaKind};
-use remu_types::{DifftestRef, Platform};
+use remu_types::{DifftestRef, Platform, TracerDyn};
 
 use self::config::{NzeaFast, NzeaMmioRemu, RemuFast, RemuMmioRemu, RemuMmioSpike};
+use crate::flow::option::DebuggerOption;
+use crate::interrupt::Interrupt;
 
-macro_rules! spawn_remu {
-    ($kind:expr, $Config:ident, $id:expr, $opt:expr, $tracer:expr, $stop:expr) => {
-        match $kind {
-            RemuIsaKind::Rv32I => {
-                remu_harness::spawn_node::<$Config<RV32I>>($id, $opt, $tracer, $stop)
-            }
-            RemuIsaKind::Rv32Im => {
-                remu_harness::spawn_node::<$Config<RV32IM>>($id, $opt, $tracer, $stop)
-            }
-            RemuIsaKind::Rv32IZve32xZvl128b => {
-                remu_harness::spawn_node::<$Config<RV32I_zve32x_zvl128b>>($id, $opt, $tracer, $stop)
-            }
-            RemuIsaKind::Rv32ImZve32xZvl128b => {
-                remu_harness::spawn_node::<$Config<RV32IM_zve32x_zvl128b>>(
-                    $id, $opt, $tracer, $stop,
-                )
-            }
-            RemuIsaKind::Rv64I => {
-                remu_harness::spawn_node::<$Config<RV64I>>($id, $opt, $tracer, $stop)
-            }
-            RemuIsaKind::Rv64Im => {
-                remu_harness::spawn_node::<$Config<RV64IM>>($id, $opt, $tracer, $stop)
-            }
-        }
-    };
-}
-
-macro_rules! spawn_nzea {
-    ($kind:expr, $Config:ident, $id:expr, $opt:expr, $tracer:expr, $stop:expr) => {
-        match $kind {
-            NzeaIsaKind::Rv32I => {
-                remu_harness::spawn_node::<$Config<RV32I>>($id, $opt, $tracer, $stop)
-            }
-            NzeaIsaKind::Rv32Im => {
-                remu_harness::spawn_node::<$Config<RV32IM>>($id, $opt, $tracer, $stop)
-            }
-            NzeaIsaKind::Rv64I => {
-                remu_harness::spawn_node::<$Config<RV64I>>($id, $opt, $tracer, $stop)
-            }
-            NzeaIsaKind::Rv64Im => {
-                remu_harness::spawn_node::<$Config<RV64IM>>($id, $opt, $tracer, $stop)
-            }
-        }
-    };
-}
-
-pub(crate) fn boot<R: DebuggerRunner>(
-    option: DebuggerOption,
-    runner: R,
-    interrupt: Arc<Interrupt>,
-) -> anyhow::Result<()> {
-    let sim = option.simulator_option();
-    let nzea_nodes = sim
-        .cpus
+pub(crate) fn boot(option: DebuggerOption, interrupt: Arc<Interrupt>) -> anyhow::Result<()> {
+    let cpus = option.cpu_options();
+    let nzea_nodes = cpus
         .iter()
         .filter(|cpu| cpu.platform == Platform::Nzea)
         .count();
@@ -77,10 +25,7 @@ pub(crate) fn boot<R: DebuggerRunner>(
         );
     }
 
-    // Deploy to the board before anything of the run harness exists: hand the
-    // program to `probe` and stop. No simulator is built (nor an ISA resolved),
-    // so `action=flash` never touches the run path.
-    if let [cpu] = sim.cpus.as_slice()
+    if let [cpu] = cpus.as_slice()
         && cpu.platform == Platform::Nzea
     {
         let backend = cpu.backend_args().map_err(|e| anyhow::anyhow!(e))?;
@@ -99,38 +44,54 @@ pub(crate) fn boot<R: DebuggerRunner>(
         }
     }
 
-    runner.run(option, interrupt, node_spawner())
+    if option.batch {
+        crate::batch::run(cpus, &option.startup, &interrupt)
+    } else {
+        crate::tui::run(cpus, &option.startup, &interrupt)
+    }
 }
 
-/// Pick the concrete `PlatformConfig` per node from its own `CpuOption`.
-fn node_spawner() -> Arc<NodeSpawner> {
-    Arc::new(|id, cpu: CpuOption, make_tracer, stop| {
-        let isa = cpu.isa;
-        let platform = cpu.platform;
-        let difftest = cpu.difftest;
-        match platform {
-            Platform::Nzea => {
-                let kind = NzeaIsaKind::from_isa_spec_or_panic(&isa);
-                match difftest {
-                    None => spawn_nzea!(kind, NzeaFast, id, cpu, make_tracer, stop),
-                    Some(DifftestRef::Remu) => {
-                        spawn_nzea!(kind, NzeaMmioRemu, id, cpu, make_tracer, stop)
-                    }
-                    Some(DifftestRef::Spike) => panic!("nzea + difftest spike not supported yet"),
-                }
+pub(crate) fn spawn(
+    cpu: CpuOption,
+    tracer: impl FnOnce() -> TracerDyn + Send + 'static,
+    console: Arc<dyn Console>,
+    interrupt: &Interrupt,
+) -> Result<Debugger, DebuggerError> {
+    macro_rules! start {
+        ($config:ident, $isa:ty) => {
+            Debugger::new::<$config<$isa>>(cpu, tracer, console, interrupt.arm())
+        };
+    }
+    macro_rules! spawn_remu {
+        ($config:ident) => {
+            match RemuIsaKind::from_isa_spec_or_panic(&cpu.isa) {
+                RemuIsaKind::Rv32I => start!($config, RV32I),
+                RemuIsaKind::Rv32Im => start!($config, RV32IM),
+                RemuIsaKind::Rv32IZve32xZvl128b => start!($config, RV32I_zve32x_zvl128b),
+                RemuIsaKind::Rv32ImZve32xZvl128b => start!($config, RV32IM_zve32x_zvl128b),
+                RemuIsaKind::Rv64I => start!($config, RV64I),
+                RemuIsaKind::Rv64Im => start!($config, RV64IM),
             }
-            _ => {
-                let kind = RemuIsaKind::from_isa_spec_or_panic(&isa);
-                match difftest {
-                    None => spawn_remu!(kind, RemuFast, id, cpu, make_tracer, stop),
-                    Some(DifftestRef::Remu) => {
-                        spawn_remu!(kind, RemuMmioRemu, id, cpu, make_tracer, stop)
-                    }
-                    Some(DifftestRef::Spike) => {
-                        spawn_remu!(kind, RemuMmioSpike, id, cpu, make_tracer, stop)
-                    }
-                }
+        };
+    }
+    macro_rules! spawn_nzea {
+        ($config:ident) => {
+            match NzeaIsaKind::from_isa_spec_or_panic(&cpu.isa) {
+                NzeaIsaKind::Rv32I => start!($config, RV32I),
+                NzeaIsaKind::Rv32Im => start!($config, RV32IM),
+                NzeaIsaKind::Rv64I => start!($config, RV64I),
+                NzeaIsaKind::Rv64Im => start!($config, RV64IM),
             }
+        };
+    }
+    match (cpu.platform, cpu.difftest) {
+        (Platform::Nzea, None) => spawn_nzea!(NzeaFast),
+        (Platform::Nzea, Some(DifftestRef::Remu)) => spawn_nzea!(NzeaMmioRemu),
+        (Platform::Nzea, Some(DifftestRef::Spike)) => {
+            panic!("nzea + difftest spike not supported yet")
         }
-    })
+        (_, None) => spawn_remu!(RemuFast),
+        (_, Some(DifftestRef::Remu)) => spawn_remu!(RemuMmioRemu),
+        (_, Some(DifftestRef::Spike)) => spawn_remu!(RemuMmioSpike),
+    }
 }

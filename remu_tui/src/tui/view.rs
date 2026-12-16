@@ -3,7 +3,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
-use remu_debugger::DebuggerNodeState as NodeState;
+use remu_debugger::RunState;
 
 use super::app::TuiApp;
 use super::completer::RemuCompleter;
@@ -87,14 +87,7 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &mut TuiApp) {
     for (idx, rect) in rects {
         let is_focused = idx == app.focused;
         let has_left_divider = rect.x > area.x;
-        let is_running = app.debugger.is_node_running(app.panes[idx].id);
-        let state = if is_running {
-            NodeState::Running
-        } else {
-            app.debugger
-                .node_state(app.panes[idx].id)
-                .unwrap_or(NodeState::Idle)
-        };
+        let state = app.debuggers[idx].state();
         draw_pane(
             frame,
             rect,
@@ -114,7 +107,7 @@ fn draw_pane(
     frame: &mut Frame<'_>,
     area: Rect,
     pane: &PaneState,
-    state: NodeState,
+    state: RunState,
     is_focused: bool,
     has_left_divider: bool,
     is_zoomed: bool,
@@ -219,15 +212,15 @@ fn draw_pane_header(
     frame: &mut Frame<'_>,
     area: Rect,
     pane: &PaneState,
-    state: NodeState,
+    state: RunState,
     is_focused: bool,
     is_zoomed: bool,
 ) {
     let (state_label, state_color) = match state {
-        NodeState::Idle => ("IDLE", Color::DarkGray),
-        NodeState::Running => ("RUNNING", Color::Green),
-        NodeState::Halted => ("HALTED", Color::Yellow),
-        NodeState::Exited => ("EXITED", Color::Magenta),
+        RunState::Idle => ("IDLE", Color::DarkGray),
+        RunState::Running => ("RUNNING", Color::Green),
+        RunState::Halted(_) => ("HALTED", Color::Yellow),
+        RunState::Exited(_) => ("EXITED", Color::Magenta),
     };
 
     let bar_bg = if is_focused {

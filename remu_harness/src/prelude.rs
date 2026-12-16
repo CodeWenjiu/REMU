@@ -6,7 +6,7 @@
 pub use remu_simulator::CpuOption;
 pub use remu_simulator::PlatformConfig;
 pub use remu_simulator::SimulatorCore;
-pub use remu_simulator::SimulatorOption;
+
 pub use remu_simulator::prelude::*;
 pub use remu_simulator_nzea::SimulatorNzea;
 pub use remu_simulator_remu::SimulatorRemu;
@@ -15,5 +15,5 @@ pub use remu_state::prelude::*;
 pub use remu_types::prelude::*;
 
 pub use crate::{
-    ErrorStyle, HarnessError, HarnessPolicy, HaltReason, RemuIsaKind, RunOutcome, RunState,
+    ErrorStyle, HaltReason, Harness, HarnessError, HarnessPolicy, RemuIsaKind, RunOutcome, RunState,
 };
