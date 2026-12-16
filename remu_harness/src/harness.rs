@@ -5,6 +5,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::monitor::RunMonitor;
+use crate::{MonitorOptions, RunSnapshot};
+use remu_isa::WordOps;
 use remu_simulator::{DifftestMismatchList, SimulatorError, SimulatorInnerError, TraceCmd};
 use remu_state::bus::ObserverEvent;
 use remu_types::{StatGroup, TraceKind, TracerDyn};
@@ -23,6 +26,7 @@ pub struct Harness<C: PlatformConfig> {
     func: func::Func,
     interrupt: Arc<AtomicBool>,
     run_state: RunState,
+    monitor: Option<Box<RunMonitor>>,
     tracer: TracerDyn,
 }
 
@@ -38,6 +42,7 @@ impl<C: PlatformConfig> Harness<C> {
             func: func::Func::new(),
             interrupt,
             run_state: RunState::Idle,
+            monitor: None,
             tracer,
         }
     }
@@ -45,6 +50,27 @@ impl<C: PlatformConfig> Harness<C> {
     #[inline(always)]
     pub fn run_state(&self) -> RunState {
         self.run_state
+    }
+
+    pub fn configure_run(&mut self, options: MonitorOptions) {
+        self.monitor = Some(Box::new(RunMonitor::new(options)));
+    }
+
+    pub fn run_snapshot(&self) -> Option<RunSnapshot> {
+        let monitor = self.monitor.as_deref()?;
+        let mut snapshot = monitor.snapshot.clone();
+        if monitor.options.capture && self.run_state != RunState::Idle {
+            snapshot.model_id = self.dut_model.model_id().map(str::to_owned);
+            match self
+                .dut_model
+                .platform_stats(&remu_simulator::StatCmd::All)
+                .and_then(|groups| stat_json::snapshot(&groups))
+            {
+                Ok(stats) => snapshot.stats = Some(stats),
+                Err(error) => snapshot.stats_error = Some(error),
+            }
+        }
+        Some(snapshot)
     }
 
     /// Route this machine's device console output to `console`.
@@ -57,6 +83,11 @@ impl<C: PlatformConfig> Harness<C> {
         self.dut_model
             .step_once::<TRACE>()
             .map_err(SimulatorError::Dut)?;
+        self.compare(false)
+    }
+
+    #[inline(always)]
+    fn compare(&mut self, count: bool) -> Result<(), SimulatorError> {
         if <C::Ref as SimulatorRef<C::Policy>>::ENABLE {
             // Interrupts are external inputs: the DUT owns the device pending
             // bits, the ref only observes them. Push the sampled bitmap before
@@ -69,12 +100,18 @@ impl<C: PlatformConfig> Harness<C> {
                 .iter()
                 .any(|e| matches!(e, ObserverEvent::MmioAccess));
             if need_sync {
+                if count && let Some(m) = &mut self.monitor {
+                    m.snapshot.mmio_syncs += 1;
+                }
                 self.ref_model.sync_regs_from(&self.dut_model.state().reg);
                 return Ok(());
             }
             self.ref_model
                 .step_once::<0>()
                 .map_err(SimulatorError::Ref)?;
+            if count && let Some(m) = &mut self.monitor {
+                m.snapshot.compared += 1;
+            }
             let diff = self.ref_model.regs_diff(&self.dut_model.state().reg);
             if !diff.is_empty() {
                 return Err(SimulatorError::Difftest(DifftestMismatchList(diff)));
@@ -160,23 +197,28 @@ impl<C: PlatformConfig> Harness<C> {
     }
 
     pub fn run_steps(&mut self, max_steps: Option<usize>) -> Result<RunOutcome, HarnessError> {
-        const BATCH: usize = 1024;
         if let RunState::Exited(code) = self.run_state {
             return Ok(RunOutcome::ProgramExit(code));
         }
         self.run_state = RunState::Running;
         let trace = self.func.trace.flags.bits();
         let result = match trace {
-            0 => self.run_steps_impl::<0>(max_steps, BATCH),
-            1 => self.run_steps_impl::<1>(max_steps, BATCH),
-            2 => self.run_steps_impl::<2>(max_steps, BATCH),
-            3 => self.run_steps_impl::<3>(max_steps, BATCH),
-            _ => self.run_steps_impl::<0>(max_steps, BATCH),
+            0 => self.run_steps_impl::<0>(max_steps),
+            1 => self.run_steps_impl::<1>(max_steps),
+            2 => self.run_steps_impl::<2>(max_steps),
+            3 => self.run_steps_impl::<3>(max_steps),
+            _ => self.run_steps_impl::<0>(max_steps),
         };
         self.run_state = match &result {
             Ok(RunOutcome::ProgramExit(code)) => RunState::Exited(*code),
             Ok(RunOutcome::Stopped(reason)) => RunState::Halted(*reason),
             Ok(RunOutcome::Done) => RunState::Halted(HaltReason::StepLimit),
+            Err(HarnessError::Simulator(SimulatorError::Difftest(_))) => {
+                RunState::Halted(HaltReason::Difftest)
+            }
+            Err(HarnessError::Simulator(SimulatorError::Dut(SimulatorInnerError::Stalled))) => {
+                RunState::Halted(HaltReason::Watchdog)
+            }
             Err(_) => RunState::Halted(HaltReason::Error),
         };
         result
@@ -186,8 +228,18 @@ impl<C: PlatformConfig> Harness<C> {
     fn run_steps_impl<const TRACE: u64>(
         &mut self,
         max_steps: Option<usize>,
-        batch: usize,
     ) -> Result<RunOutcome, HarnessError> {
+        if self.monitor.is_some() {
+            let start = std::time::Instant::now();
+            let result = self.run_monitored::<TRACE>(max_steps, start);
+            let m = self.monitor.as_mut().unwrap();
+            m.snapshot.elapsed += start.elapsed();
+            if m.options.capture {
+                Self::capture_mismatch(&mut m.snapshot, &result);
+            }
+            return result;
+        }
+        let batch = 1024;
         let mut steps = 0usize;
         loop {
             if self.interrupt.load(Ordering::Relaxed) {
@@ -204,44 +256,84 @@ impl<C: PlatformConfig> Harness<C> {
                 // Difftest mode: the ref model must follow each DUT step, so
                 // step one at a time.
                 for _ in 0..to_run {
-                    match self.step_once::<TRACE>() {
-                        Ok(()) => {
-                            steps += 1;
-                        }
-                        Err(SimulatorError::Dut(SimulatorInnerError::ProgramExit(exit_code))) => {
-                            return Ok(RunOutcome::ProgramExit(exit_code));
-                        }
-                        Err(SimulatorError::Dut(SimulatorInnerError::BreakpointHit(pc))) => {
-                            return Ok(RunOutcome::Stopped(HaltReason::Breakpoint(pc)));
-                        }
-                        Err(SimulatorError::Dut(SimulatorInnerError::Interrupted))
-                        | Err(SimulatorError::Ref(SimulatorInnerError::Interrupted)) => {
-                            self.interrupt.store(false, Ordering::Relaxed);
-                            return Ok(RunOutcome::Stopped(HaltReason::User));
-                        }
-                        Err(e) => return Err(HarnessError::from(e)),
+                    if let Err(e) = self.step_once::<TRACE>() {
+                        return self.stop_reason(e);
                     }
+                    steps += 1;
                 }
             } else {
                 // No ref/difftest: give the simulator a whole batch so it can
                 // hoist per-step boundary work (PC sync) out of its hot loop.
-                match self.dut_model.run_batch::<TRACE>(to_run) {
-                    Ok(()) => {
-                        steps += to_run;
-                    }
-                    Err(SimulatorInnerError::ProgramExit(exit_code)) => {
-                        return Ok(RunOutcome::ProgramExit(exit_code));
-                    }
-                    Err(SimulatorInnerError::BreakpointHit(pc)) => {
-                        return Ok(RunOutcome::Stopped(HaltReason::Breakpoint(pc)));
-                    }
-                    Err(SimulatorInnerError::Interrupted) => {
-                        self.interrupt.store(false, Ordering::Relaxed);
-                        return Ok(RunOutcome::Stopped(HaltReason::User));
-                    }
-                    Err(e) => return Err(HarnessError::from(SimulatorError::Dut(e))),
+                if let Err(e) = self.dut_model.run_batch::<TRACE>(to_run) {
+                    return self.stop_reason(SimulatorError::Dut(e));
                 }
+                steps += to_run;
             }
+        }
+    }
+
+    fn capture_mismatch(m: &mut RunSnapshot, result: &Result<RunOutcome, HarnessError>) {
+        if m.mismatch.is_none()
+            && let Err(HarnessError::Simulator(SimulatorError::Difftest(diff))) = result
+        {
+            m.mismatch = Some(serde_json::json!({
+                "commits": m.commits, "cycle": m.cycles, "last_pc": m.last_pc,
+                "fields": diff.0.iter().map(|item| serde_json::json!({
+                    "group": item.group.to_string(), "name": item.name,
+                    "expected": item.ref_val.to_string(), "actual": item.dut_val.to_string(),
+                })).collect::<Vec<_>>()
+            }));
+        }
+    }
+
+    fn stop_reason(&self, error: SimulatorError) -> Result<RunOutcome, HarnessError> {
+        match error {
+            SimulatorError::Dut(SimulatorInnerError::ProgramExit(code)) => {
+                Ok(RunOutcome::ProgramExit(code))
+            }
+            SimulatorError::Dut(SimulatorInnerError::BreakpointHit(pc)) => {
+                Ok(RunOutcome::Stopped(HaltReason::Breakpoint(pc)))
+            }
+            SimulatorError::Dut(SimulatorInnerError::Interrupted)
+            | SimulatorError::Ref(SimulatorInnerError::Interrupted) => {
+                self.interrupt.store(false, Ordering::Relaxed);
+                Ok(RunOutcome::Stopped(HaltReason::User))
+            }
+            e => Err(e.into()),
+        }
+    }
+
+    fn run_monitored<const TRACE: u64>(
+        &mut self,
+        max_steps: Option<usize>,
+        start: std::time::Instant,
+    ) -> Result<RunOutcome, HarnessError> {
+        let mut steps = 0;
+        self.monitor.as_mut().unwrap().snapshot.cycles = self.dut_model.cycle_count();
+        loop {
+            let m = self.monitor.as_mut().unwrap();
+            if let Some(limit) = m.budget(start) {
+                return Ok(RunOutcome::Stopped(HaltReason::Budget(limit)));
+            }
+            if max_steps == Some(steps) {
+                return Ok(RunOutcome::Stopped(HaltReason::StepLimit));
+            }
+            if self.interrupt.load(Ordering::Relaxed) {
+                return self.stop_reason(SimulatorError::Dut(SimulatorInnerError::Interrupted));
+            }
+            let pc = self.dut_model.state().reg.pc.to_u64();
+            let (retired, result) = self.dut_model.step_observed::<TRACE>();
+            m.snapshot.cycles = self.dut_model.cycle_count();
+            if retired {
+                m.record(pc);
+            }
+            if let Err(e) = result
+                .map_err(SimulatorError::Dut)
+                .and_then(|_| self.compare(retired))
+            {
+                return self.stop_reason(e);
+            }
+            steps += 1;
         }
     }
 }

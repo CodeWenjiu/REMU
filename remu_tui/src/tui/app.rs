@@ -139,7 +139,7 @@ impl TuiApp {
                         false
                     }
                     Ok(RunOutcome::Stopped(HaltReason::StepLimit)) | Ok(RunOutcome::Done) => true,
-                    Ok(RunOutcome::Stopped(HaltReason::Error)) => false,
+                    Ok(RunOutcome::Stopped(_)) => false,
                     Err(e) => {
                         self.push_error(idx, &e);
                         false

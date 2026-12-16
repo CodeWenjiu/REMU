@@ -214,17 +214,26 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorCore<P> for SimulatorRemu<
 
     #[inline(always)]
     fn step_once<const TRACE: u64>(&mut self) -> Result<(), SimulatorInnerError> {
+        self.step_observed::<TRACE>().1
+    }
+
+    #[inline(always)]
+    fn step_observed<const TRACE: u64>(&mut self) -> (bool, Result<(), SimulatorInnerError>) {
         // Trap entry retires nothing; a reference model's `step` returns the
         // same way, so both sides stay on the handler's first instruction.
         if self.poll_irq() {
-            return Ok(());
+            return (false, Ok(()));
         }
         let pc = *self.state.reg.pc;
         // Safety: the I-cache is never moved or dropped while `self` is alive.
         let data_ptr = unsafe { (*&raw mut self.icache).as_mut_ptr() };
-        let new_pc = self.step_once_at::<TRACE>(pc, data_ptr)?;
-        *self.state.reg.pc = new_pc;
-        Ok(())
+        match self.step_once_at::<TRACE>(pc, data_ptr) {
+            Ok(new_pc) => {
+                *self.state.reg.pc = new_pc;
+                (true, Ok(()))
+            }
+            Err(e) => (matches!(e, SimulatorInnerError::ProgramExit(_)), Err(e)),
+        }
     }
 
     /// Batch loop without ref/difftest: keep the PC in a register across the

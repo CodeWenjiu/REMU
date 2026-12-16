@@ -384,6 +384,22 @@ where
         Ok(())
     }
 
+    fn model_id(&self) -> Option<&str> {
+        self.model_c.to_str().ok()
+    }
+
+    fn cycle_count(&self) -> Option<u64> {
+        Some(self.cycle_count)
+    }
+
+    fn step_observed<const TRACE: u64>(&mut self) -> (bool, Result<(), SimulatorInnerError>) {
+        let instruction = !self.free_running && self.queued_trap.is_none();
+        let result = self.step_once::<TRACE>();
+        let committed_exit = matches!(result, Err(SimulatorInnerError::ProgramExit(_)))
+            && !self.commit_buffer.is_empty();
+        (instruction && (result.is_ok() || committed_exit), result)
+    }
+
     /// Keep the batch's contract (retired instructions, not boundaries): a
     /// queued trap is drained by a step that reuses no instruction slot.
     fn run_batch<const TRACE: u64>(

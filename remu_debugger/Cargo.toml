@@ -11,6 +11,7 @@ remu_types = { path = "../remu_types" }
 
 clap = { workspace = true, features = [ "derive", "color" ] }
 
+serde_json.workspace = true
 thiserror.workspace = true
 miette.workspace = true
 

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use clap::Parser;
-use remu_debugger::{Debugger, DebuggerError};
+use remu_debugger::{start_all, stop_all};
 
 use crate::flow::option::DebuggerOption;
 use crate::interrupt::Interrupt;
@@ -17,24 +17,6 @@ struct NodeId(usize);
 impl std::fmt::Display for NodeId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
-    }
-}
-
-fn start_all(debuggers: &mut [Debugger]) -> Result<(), DebuggerError> {
-    for debugger in debuggers.iter_mut() {
-        if !debugger.is_running()
-            && let Err(error) = debugger.start(None)
-        {
-            stop_all(debuggers);
-            return Err(error);
-        }
-    }
-    Ok(())
-}
-
-fn stop_all(debuggers: &[Debugger]) {
-    for debugger in debuggers {
-        debugger.stop();
     }
 }
 

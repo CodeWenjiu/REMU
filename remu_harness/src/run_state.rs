@@ -5,6 +5,9 @@ use remu_types::ExitCode;
 pub enum HaltReason {
     /// The step budget ran out.
     StepLimit,
+    Budget(&'static str),
+    Watchdog,
+    Difftest,
     /// A breakpoint matched the next PC.
     Breakpoint(u32),
     /// A stop request (Ctrl+C or an explicit stop command).
@@ -22,6 +25,30 @@ pub enum RunState {
     Exited(ExitCode),
 }
 
+impl RunState {
+    pub fn complete(self) -> bool {
+        self == Self::Exited(ExitCode::Good)
+    }
+
+    pub fn reason(self) -> &'static str {
+        match self {
+            RunState::Idle => "not_started",
+            RunState::Running => "running",
+            RunState::Exited(ExitCode::Good) => "success",
+            RunState::Exited(ExitCode::Bad) => "program_failure",
+            RunState::Halted(halt) => match halt {
+                HaltReason::Breakpoint(_) => "breakpoint",
+                HaltReason::StepLimit => "step_limit",
+                HaltReason::User => "interrupted",
+                HaltReason::Budget(limit) => limit,
+                HaltReason::Watchdog => "watchdog",
+                HaltReason::Difftest => "difftest_failure",
+                HaltReason::Error => "tool_error",
+            },
+        }
+    }
+}
+
 /// Outcome of a run (e.g. run_steps). Propagated to debugger and CLI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunOutcome {
@@ -35,12 +62,18 @@ pub enum RunOutcome {
 }
 
 impl RunOutcome {
+    pub fn budget_exhausted(self) -> bool {
+        matches!(self, Self::Stopped(HaltReason::Budget(_)))
+    }
+
     /// A failing exit takes precedence over any successful exit or stop.
     #[inline(always)]
     pub fn or_else(self, other: RunOutcome) -> RunOutcome {
         match (self, other) {
             (RunOutcome::ProgramExit(ExitCode::Bad), _) => self,
             (_, RunOutcome::ProgramExit(ExitCode::Bad)) => other,
+            (RunOutcome::Stopped(HaltReason::Budget(_)), _) => self,
+            (_, RunOutcome::Stopped(HaltReason::Budget(_))) => other,
             (RunOutcome::ProgramExit(_), _) => self,
             (_, RunOutcome::ProgramExit(_)) => other,
             (RunOutcome::Stopped(_), _) => self,

@@ -23,6 +23,18 @@ pub enum DebuggerError {
     #[error("failed to start CPU thread: {0}")]
     Spawn(#[from] std::io::Error),
 
+    #[error("cannot write run report {path}: {source}")]
+    Report {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
+
+    #[error("{0}\nincomplete batch run")]
+    Incomplete(String),
+
+    #[error("program exited with failure")]
+    ProgramFailure,
+
     #[error("CPU thread disconnected")]
     Disconnected,
 }

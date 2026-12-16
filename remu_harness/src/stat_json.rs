@@ -73,6 +73,10 @@ fn document(groups: &[StatGroup]) -> Document<'_> {
     }
 }
 
+pub(crate) fn snapshot(groups: &[StatGroup]) -> Result<serde_json::Value, String> {
+    serde_json::to_value(document(groups)).map_err(|e| e.to_string())
+}
+
 pub(crate) fn write(path: &Path, groups: &[StatGroup]) -> Result<(), String> {
     let mut json = serde_json::to_vec_pretty(&document(groups))
         .map_err(|e| format!("cannot serialize statistics: {e}"))?;

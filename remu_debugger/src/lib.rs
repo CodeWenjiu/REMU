@@ -3,23 +3,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 
-use remu_harness::{Harness, HarnessError};
+use remu_harness::{Harness, HarnessError, MonitorOptions};
 use remu_types::TracerDyn;
 
 remu_macro::mod_pub!(prelude);
 remu_macro::mod_pub!(crate, flow);
-remu_macro::mod_prv!(error, compound_command);
+remu_macro::mod_prv!(error, compound_command, run);
 
 pub use compound_command::{CommandExpr, Op, ParseError, parse_expression, startup_to_expr};
 pub use error::DebuggerError;
 pub use flow::command::{BreakpointCmd, Command};
+pub use flow::option::RunOptions;
 pub use remu_harness::{
     BackendArgKv, Console, CpuOption, ErrorStyle, HaltReason, PlatformConfig, RemuIsaKind,
-    RunOutcome, RunState, SimulatorCore, SimulatorDut, SimulatorNzea, SimulatorRef, SimulatorRemu,
-    SimulatorSpike, StatArgs, StatOutput,
+    RunOutcome, RunSnapshot, RunState, SimulatorCore, SimulatorDut, SimulatorNzea, SimulatorRef,
+    SimulatorRemu, SimulatorSpike, StatArgs, StatOutput,
 };
+pub use run::{start_all, stop_all, wait_all};
 
 enum Request {
+    Configure(MonitorOptions),
+    Snapshot(Sender<Option<RunSnapshot>>),
     Run(Option<usize>),
     Execute(Command),
     Shutdown,
@@ -57,6 +61,14 @@ impl Debugger {
                 }
                 while let Ok(request) = rx.recv() {
                     let result = match request {
+                        Request::Configure(options) => {
+                            harness.configure_run(options);
+                            Ok(RunOutcome::Done)
+                        }
+                        Request::Snapshot(reply) => {
+                            let _ = reply.send(harness.run_snapshot());
+                            continue;
+                        }
                         Request::Run(limit) => harness.run_steps(limit),
                         Request::Execute(cmd) => {
                             cmd.execute(&mut harness).map(|()| RunOutcome::Done)
@@ -77,6 +89,23 @@ impl Debugger {
         };
         debugger.receive()?;
         Ok(debugger)
+    }
+
+    fn configure_run(&mut self, options: MonitorOptions) -> Result<(), DebuggerError> {
+        self.ensure_idle()?;
+        self.requests
+            .send(Request::Configure(options))
+            .map_err(|_| DebuggerError::Disconnected)?;
+        self.receive().map(|_| ())
+    }
+
+    pub fn run_snapshot(&self) -> Result<Option<RunSnapshot>, DebuggerError> {
+        self.ensure_idle()?;
+        let (tx, rx) = mpsc::channel();
+        self.requests
+            .send(Request::Snapshot(tx))
+            .map_err(|_| DebuggerError::Disconnected)?;
+        rx.recv().map_err(|_| DebuggerError::Disconnected)
     }
 
     pub fn state(&self) -> RunState {

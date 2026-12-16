@@ -1,0 +1,100 @@
+use std::time::{Duration, Instant};
+
+use crate::MonitorOptions;
+
+#[derive(Clone, serde::Serialize)]
+pub struct Commit {
+    pub sequence: u64,
+    pub pc: u64,
+    pub cycle: Option<u64>,
+}
+
+#[derive(Clone, Default)]
+pub struct RunSnapshot {
+    pub commits: u64,
+    pub cycles: Option<u64>,
+    pub last_pc: Option<u64>,
+    pub elapsed: Duration,
+    pub compared: u64,
+    pub mmio_syncs: u64,
+    pub model_id: Option<String>,
+    pub stats: Option<serde_json::Value>,
+    pub stats_error: Option<String>,
+    pub mismatch: Option<serde_json::Value>,
+    pub history: std::collections::VecDeque<Commit>,
+}
+
+pub(super) struct RunMonitor {
+    pub(super) options: MonitorOptions,
+    pub(super) snapshot: RunSnapshot,
+    window: (Duration, u64, u64),
+}
+
+impl RunMonitor {
+    pub(super) fn new(options: MonitorOptions) -> Self {
+        Self {
+            options,
+            snapshot: RunSnapshot::default(),
+            window: Default::default(),
+        }
+    }
+
+    pub(super) fn record(&mut self, pc: u64) {
+        self.snapshot.commits += 1;
+        self.snapshot.last_pc = Some(pc);
+        if self.options.capture {
+            if self.snapshot.history.len() == 64 {
+                self.snapshot.history.pop_front();
+            }
+            self.snapshot.history.push_back(Commit {
+                sequence: self.snapshot.commits,
+                pc,
+                cycle: self.snapshot.cycles,
+            });
+        }
+    }
+
+    pub(super) fn budget(&mut self, start: Instant) -> Option<&'static str> {
+        if self
+            .options
+            .max_commits
+            .is_some_and(|max| self.snapshot.commits >= max)
+        {
+            return Some("max_commits");
+        }
+        if self
+            .snapshot
+            .cycles
+            .zip(self.options.max_cycles)
+            .is_some_and(|(n, max)| n >= max)
+        {
+            return Some("max_cycles");
+        }
+        if self.options.max_wall.is_some() || self.options.progress.is_some() {
+            let elapsed = self.snapshot.elapsed + start.elapsed();
+            if self.options.max_wall.is_some_and(|max| elapsed >= max) {
+                return Some("max_wall_ms");
+            }
+            let (time, commits, cycles) = self.window;
+            let dt = elapsed - time;
+            if self.options.progress.is_some_and(|interval| dt >= interval) {
+                let delta = self.snapshot.cycles.map(|n| n - cycles);
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "phase": "simulation", "node": self.options.node, "commits": self.snapshot.commits,
+                        "cycles": self.snapshot.cycles, "last_pc": self.snapshot.last_pc,
+                        "cycles_per_second": delta.filter(|_| !dt.is_zero()).map(|n| n as f64 / dt.as_secs_f64()),
+                        "ipc": delta.filter(|n| *n > 0).map(|n| (self.snapshot.commits - commits) as f64 / n as f64),
+                    })
+                );
+                self.window = (
+                    elapsed,
+                    self.snapshot.commits,
+                    self.snapshot.cycles.unwrap_or_default(),
+                );
+            }
+        }
+        None
+    }
+}

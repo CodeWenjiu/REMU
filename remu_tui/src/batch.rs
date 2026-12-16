@@ -3,8 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
-use remu_debugger::{CpuOption, Debugger, HaltReason, RunOutcome};
-use remu_types::ExitCode;
+use remu_debugger::{CpuOption, Debugger, HaltReason, RunOptions, RunOutcome, wait_all};
 
 use crate::boot;
 use crate::flow::command::{Command, ContinueTarget, ParsedItem, parse_startup};
@@ -33,41 +32,38 @@ fn spawn_all(
         .collect()
 }
 
-pub(crate) fn run(cpus: Vec<CpuOption>, startup: &[String], interrupt: &Interrupt) -> Result<()> {
+pub(crate) fn run(
+    cpus: Vec<CpuOption>,
+    startup: &[String],
+    interrupt: &Interrupt,
+    options: &RunOptions,
+) -> Result<()> {
+    let start = std::time::Instant::now();
     let output = Arc::new(OutputHub::new(cpus.len(), Box::new(std::io::stdout())));
     let mut debuggers = spawn_all(cpus, &output, interrupt)?;
+    let setup = start.elapsed();
+    options.configure(&mut debuggers)?;
     let result = execute(&mut debuggers, &output, startup);
+    let startup_failed = result.is_err();
     let flushed = output.flush_all();
-    let outcome = result.map_err(|e| {
-        eprintln!("startup execution error: {e}");
-        anyhow::anyhow!("startup failed")
+    let result = result.and_then(|outcome| {
+        flushed?;
+        Ok(outcome)
+    });
+    let outcome = options.finish(&debuggers, setup, result).map_err(|error| {
+        if startup_failed {
+            eprintln!("startup execution error: {error}");
+            anyhow::anyhow!("startup failed")
+        } else {
+            error
+        }
     })?;
-    flushed?;
     match outcome {
         RunOutcome::Stopped(HaltReason::Breakpoint(pc)) => println!("breakpoint at {pc:#010x}"),
         RunOutcome::Stopped(HaltReason::User) => println!("stopped"),
-        RunOutcome::ProgramExit(ExitCode::Bad) => anyhow::bail!("program exited with failure"),
         _ => {}
     }
     Ok(())
-}
-
-fn wait_all(debuggers: &mut [Debugger]) -> Result<RunOutcome> {
-    let mut outcome = RunOutcome::Done;
-    for debugger in debuggers.iter_mut() {
-        let next = match debugger.wait() {
-            Ok(next) => next,
-            Err(error) => {
-                stop_all(debuggers);
-                return Err(error.into());
-            }
-        };
-        outcome = match next {
-            RunOutcome::ProgramExit(ExitCode::Bad) => next,
-            _ => outcome.or_else(next),
-        };
-    }
-    Ok(outcome)
 }
 
 fn execute(
@@ -116,6 +112,9 @@ fn execute(
             Command::Quit => break,
         };
         outcome = outcome.or_else(next);
+        if next.budget_exhausted() {
+            break;
+        }
     }
     Ok(outcome)
 }
@@ -126,6 +125,7 @@ mod tests {
     use remu_debugger::{DebuggerError, RunState};
     use remu_state::StateCmd;
     use remu_state::bus::{BusCmd, WriteCommand};
+    use remu_types::ExitCode;
 
     use super::*;
     use crate::flow::option::DebuggerOption;
@@ -187,8 +187,119 @@ mod tests {
                 assert_eq!(outcome, RunOutcome::ProgramExit(ExitCode::Bad));
                 assert_eq!(cpus[bad].state(), RunState::Exited(ExitCode::Bad));
                 assert_eq!(cpus[1 - bad].state(), RunState::Exited(ExitCode::Good));
+                assert!(!cpus.iter().all(|cpu| cpu.state().complete()));
             }
         }
+    }
+
+    #[test]
+    fn breakpoint_does_not_complete_a_batch() {
+        let (mut cpus, output) = two_cpus();
+        load(&mut cpus[0], &GOOD);
+        load(&mut cpus[1], &[0x6f]);
+        execute(
+            &mut cpus,
+            &output,
+            &["select 1 and breakpoint set 0x80000000 and continue all".into()],
+        )
+        .unwrap();
+        assert_eq!(cpus[0].state(), RunState::Exited(ExitCode::Good));
+        assert_eq!(cpus[1].state().reason(), "breakpoint");
+        assert!(!cpus.iter().all(|cpu| cpu.state().complete()));
+    }
+
+    #[test]
+    fn limits_accumulate_across_commands_and_exit_wins_at_the_boundary() {
+        for (max, expected) in [(0, "max_commits"), (3, "max_commits"), (4, "success")] {
+            let (mut cpus, output) = two_cpus();
+            load(&mut cpus[0], &GOOD);
+            RunOptions {
+                max_commits: Some(max),
+                ..Default::default()
+            }
+            .configure(&mut cpus)
+            .unwrap();
+            execute(&mut cpus, &output, &["step 2 and continue".into()]).unwrap();
+            assert_eq!(cpus[0].state().reason(), expected);
+            let m = cpus[0].run_snapshot().unwrap().unwrap();
+            assert_eq!(m.commits, max);
+            assert_eq!(m.cycles, None);
+            assert_eq!(m.last_pc, (max > 0).then(|| 0x80000000 + 4 * (max - 1)));
+        }
+    }
+
+    #[test]
+    fn mismatch_at_commit_limit_preserves_both_values() {
+        let option =
+            DebuggerOption::try_parse_from(["remu_tui", "--node", "difftest=remu"]).unwrap();
+        let output = Arc::new(OutputHub::new(1, Box::new(std::io::sink())));
+        let mut cpus = spawn_all(option.cpu_options(), &output, &Interrupt::new()).unwrap();
+        RunOptions {
+            max_commits: Some(1),
+            run_report: Some("report.json".into()),
+            ..Default::default()
+        }
+        .configure(&mut cpus)
+        .unwrap();
+        let line = "state bus write u32 0x80000000 0x00100093 and ref-state bus write u32 0x80000000 0x00200093 and continue";
+        execute(&mut cpus, &output, &[line.into()]).unwrap_err();
+        assert_eq!(cpus[0].state().reason(), "difftest_failure");
+        let m = cpus[0].run_snapshot().unwrap().unwrap();
+        assert_eq!(m.history[0].pc, 0x80000000);
+        let field = &m.mismatch.as_ref().unwrap()["fields"][0];
+        assert_eq!(field["expected"], "0x00000002");
+        assert_eq!(field["actual"], "0x00000001");
+    }
+
+    #[test]
+    fn snapshot_queries_leave_the_worker_and_pending_reply_intact() {
+        let (mut cpus, _) = two_cpus();
+        assert!(cpus[0].run_snapshot().unwrap().is_none());
+        let options = RunOptions {
+            max_commits: Some(4),
+            run_report: Some("report.json".into()),
+            ..Default::default()
+        };
+        options.configure(&mut cpus).unwrap();
+        let cpu = &mut cpus[0];
+        load(cpu, &GOOD);
+        cpu.start(Some(2)).unwrap();
+        assert!(matches!(cpu.run_snapshot(), Err(DebuggerError::Running)));
+        assert_eq!(
+            cpu.wait().unwrap(),
+            RunOutcome::Stopped(HaltReason::StepLimit)
+        );
+        for _ in 0..2 {
+            let snapshot = cpu.run_snapshot().unwrap().unwrap();
+            assert_eq!(snapshot.commits, 2);
+            assert_eq!(snapshot.history.len(), 2);
+        }
+        assert_eq!(
+            cpu.run(None).unwrap(),
+            RunOutcome::ProgramExit(ExitCode::Good)
+        );
+        let snapshot = cpu.run_snapshot().unwrap().unwrap();
+        assert_eq!(snapshot.commits, 4);
+        assert_eq!(snapshot.history.len(), 4);
+        assert_eq!(cpus[1].run_snapshot().unwrap().unwrap().commits, 0);
+    }
+
+    #[test]
+    fn report_keeps_only_the_last_64_commits() {
+        let (mut cpus, _) = two_cpus();
+        load(&mut cpus[0], &[0x6f]);
+        RunOptions {
+            max_commits: Some(90),
+            run_report: Some("report.json".into()),
+            ..Default::default()
+        }
+        .configure(&mut cpus)
+        .unwrap();
+        cpus[0].run(None).unwrap();
+        let m = cpus[0].run_snapshot().unwrap().unwrap();
+        assert_eq!(m.history.len(), 64);
+        assert_eq!(m.history[0].sequence, 27);
+        assert_eq!(m.history[63].sequence, 90);
     }
 
     #[test]

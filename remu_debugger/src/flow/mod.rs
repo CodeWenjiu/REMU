@@ -1,1 +1,1 @@
-remu_macro::mod_pub!(crate, command);
+remu_macro::mod_pub!(crate, command, option);

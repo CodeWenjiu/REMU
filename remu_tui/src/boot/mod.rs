@@ -25,6 +25,7 @@ pub(crate) fn boot(option: DebuggerOption, interrupt: Arc<Interrupt>) -> anyhow:
         );
     }
 
+    option.run.validate(&cpus).map_err(anyhow::Error::msg)?;
     if let [cpu] = cpus.as_slice()
         && cpu.platform == Platform::Nzea
     {
@@ -45,7 +46,7 @@ pub(crate) fn boot(option: DebuggerOption, interrupt: Arc<Interrupt>) -> anyhow:
     }
 
     if option.batch {
-        crate::batch::run(cpus, &option.startup, &interrupt)
+        crate::batch::run(cpus, &option.startup, &interrupt, &option.run)
     } else {
         crate::tui::run(cpus, &option.startup, &interrupt)
     }

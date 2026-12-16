@@ -35,6 +35,20 @@ pub trait SimulatorCore<P: StatePolicy> {
         Ok(())
     }
 
+    fn model_id(&self) -> Option<&str> {
+        None
+    }
+
+    fn cycle_count(&self) -> Option<u64> {
+        None
+    }
+
+    /// Whether this boundary retired an instruction, including a terminating store.
+    fn step_observed<const TRACE: u64>(&mut self) -> (bool, Result<(), SimulatorInnerError>) {
+        let result = self.step_once::<TRACE>();
+        (result.is_ok(), result)
+    }
+
     /// Execute up to `max` steps in one batch. Default: loop over `step_once`.
     /// Simulators may override to hoist per-step boundary work (e.g. the PC
     /// sync) out of the inner loop. Must behave identically to `max` calls of

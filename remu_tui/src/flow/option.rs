@@ -1,5 +1,5 @@
 use clap::builder::styling;
-use remu_debugger::{BackendArgKv, CpuOption};
+use remu_debugger::{BackendArgKv, CpuOption, RunOptions};
 use remu_isa::isa::IsaSpec;
 use remu_state::bus::{DeviceConfig, MemRegionSpec, SystemResources};
 use remu_types::{DifftestRef, Platform};
@@ -34,6 +34,9 @@ pub(crate) struct DebuggerOption {
     /// No implicit `continue`; use `continue` or `step N` in --startup to execute the program.
     #[arg(long)]
     pub batch: bool,
+
+    #[command(flatten)]
+    pub run: RunOptions,
 
     /// Startup sequence: commands run at startup (tokens joined with spaces; e.g. --startup '{' state reg pc write 0x1000 '}').
     /// Separate commands with `and` or `or` (both sequential, no short-circuiting).

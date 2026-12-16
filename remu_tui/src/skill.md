@@ -25,10 +25,9 @@ When working with remu as an AI agent, **always** apply these rules:
    for `M × N` seconds. Use `watchdog=10` for programs whose steps are expected to
    take long (e.g. a slow access) between commits.
 
-3. **Check the exit code** — in `--batch` mode the process status is the signal:
-   0 means the run finished, non-zero means failure (a startup command failed, or
-   the program reported a failing exit); the reason is on stderr. At the
-   interactive prompt the same outcomes print as `GOOD EXIT` / `BAD EXIT`.
+3. **Check the exit code**. Plain batch scripts can succeed after a breakpoint or
+   a finite step command. For regression runs, use a budget or a run report to
+   require a successful program exit on every node.
 
 4. **`--batch` runs `--startup` then `quit`s, no implicit `continue`** — the
    startup script must end with `continue` or `step N` to drive program
@@ -41,6 +40,25 @@ When working with remu as an AI agent, **always** apply these rules:
    produce `GOOD EXIT` and mask real bugs. Omit only when: (a) probing
    non-deterministic behavior impossible to compare, or (b) performance
    benchmarking where diff overhead matters.
+
+### Bounded batch runs
+
+```nu
+just run-app hello_world target=riscv32im backend=nzea difftest=remu sim-opt=watchdog=3x5 --batch -- --max-commits 100000 --progress-ms 1000 --run-report target/run.json
+```
+
+Use any combination of `--max-commits`, `--max-cycles` (nzea only) and
+`--max-wall-ms`. Each node accumulates its own budget over startup commands.
+Simulation time excludes setup. Limits and progress are checked between steps,
+so a slow step may cross a cycle or time limit. Keep the watchdog enabled.
+Progress goes to stderr as JSON. Unavailable metrics are null.
+
+`--run-report PATH` writes `remu-run/1` after execution, including failed runs.
+It includes per-node stop reasons, counts, comparison and MMIO sync coverage,
+the last 64 committed PCs with sequence and cycle, register differences on
+failure, and platform statistics when available. Use an existing parent directory.
+Any of these options enables strict completion checks. Plain batch mode keeps
+its debugging behavior.
 
 ### Platforms
 

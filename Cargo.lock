@@ -4696,6 +4696,7 @@ dependencies = [
  "remu_harness",
  "remu_macro",
  "remu_types",
+ "serde_json",
  "thiserror 2.0.21",
  "winnow 1.0.4",
 ]
