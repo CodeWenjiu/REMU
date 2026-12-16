@@ -35,11 +35,12 @@ pub enum RunOutcome {
 }
 
 impl RunOutcome {
-    /// Merge outcomes from a command sequence: an exit wins; otherwise the
-    /// first stop wins; `Done` never erases a stop.
+    /// A failing exit takes precedence over any successful exit or stop.
     #[inline(always)]
     pub fn or_else(self, other: RunOutcome) -> RunOutcome {
         match (self, other) {
+            (RunOutcome::ProgramExit(ExitCode::Bad), _) => self,
+            (_, RunOutcome::ProgramExit(ExitCode::Bad)) => other,
             (RunOutcome::ProgramExit(_), _) => self,
             (_, RunOutcome::ProgramExit(_)) => other,
             (RunOutcome::Stopped(_), _) => self,

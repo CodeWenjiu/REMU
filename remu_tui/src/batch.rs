@@ -173,24 +173,22 @@ mod tests {
         assert_eq!(err.to_string(), "no such node: 2");
     }
 
+    const GOOD: [u32; 4] = [0x001002b7, 0x5337, 0x55530313, 0x0062a023];
+    const BAD: [u32; 4] = [0x001002b7, 0x3337, 0x33330313, 0x0062a023];
+
     #[test]
-    fn continue_all_prefers_a_bad_exit() {
-        let (mut cpus, output) = two_cpus();
-        for (cpu, exit_code) in cpus.iter_mut().zip([0x5555u32, 0x3333]) {
-            load(
-                cpu,
-                &[
-                    0x001002b7,
-                    (exit_code & !0xfff) | 0x337,
-                    (exit_code << 20) | 0x30313,
-                    0x0062a023,
-                ],
-            );
+    fn failing_exit_wins_in_both_orders_and_modes() {
+        for line in ["continue all", "continue and select 1 and continue"] {
+            for bad in 0..2 {
+                let (mut cpus, output) = two_cpus();
+                load(&mut cpus[bad], &BAD);
+                load(&mut cpus[1 - bad], &GOOD);
+                let outcome = execute(&mut cpus, &output, &[line.into()]).unwrap();
+                assert_eq!(outcome, RunOutcome::ProgramExit(ExitCode::Bad));
+                assert_eq!(cpus[bad].state(), RunState::Exited(ExitCode::Bad));
+                assert_eq!(cpus[1 - bad].state(), RunState::Exited(ExitCode::Good));
+            }
         }
-        let outcome = execute(&mut cpus, &output, &["continue all".into()]).unwrap();
-        assert_eq!(outcome, RunOutcome::ProgramExit(ExitCode::Bad));
-        assert_eq!(cpus[0].state(), RunState::Exited(ExitCode::Good));
-        assert_eq!(cpus[1].state(), RunState::Exited(ExitCode::Bad));
     }
 
     #[test]
