@@ -69,8 +69,8 @@ pub(crate) fn execute_lb<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>
             .read_8_slow_err(addr.to_usize())
             .map_err(StateError::from)?,
     };
-    state.reg.gpr.raw_write(
-        decoded.rd.into(),
+    ctx.write_gpr(
+        decoded.rd,
         <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
             (v as i8) as u64,
         ),
@@ -97,8 +97,8 @@ pub(crate) fn execute_lh<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>
             .read_16_slow_err(addr.to_usize())
             .map_err(StateError::from)?,
     };
-    state.reg.gpr.raw_write(
-        decoded.rd.into(),
+    ctx.write_gpr(
+        decoded.rd,
         <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
             (v as i16) as u64,
         ),
@@ -126,8 +126,8 @@ pub(crate) fn execute_lw<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>
             .map_err(StateError::from)?,
     };
     // RV64 `lw` sign-extends the 32-bit result to XLEN (RV32: unchanged).
-    state.reg.gpr.raw_write(
-        decoded.rd.into(),
+    ctx.write_gpr(
+        decoded.rd,
         <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_imm(v),
     );
     Ok(pc.wrapping_add(
@@ -152,8 +152,8 @@ pub(crate) fn execute_lbu<P: remu_state::StatePolicy, C: crate::ExecuteContext<P
             .read_8_slow_err(addr.to_usize())
             .map_err(StateError::from)?,
     };
-    state.reg.gpr.raw_write(
-        decoded.rd.into(),
+    ctx.write_gpr(
+        decoded.rd,
         <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(v as u64),
     );
     Ok(pc.wrapping_add(
@@ -178,8 +178,8 @@ pub(crate) fn execute_lhu<P: remu_state::StatePolicy, C: crate::ExecuteContext<P
             .read_16_slow_err(addr.to_usize())
             .map_err(StateError::from)?,
     };
-    state.reg.gpr.raw_write(
-        decoded.rd.into(),
+    ctx.write_gpr(
+        decoded.rd,
         <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(v as u64),
     );
     Ok(pc.wrapping_add(
@@ -205,8 +205,8 @@ pub(crate) fn execute_ld<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>
             .read_64_slow_err(addr.to_usize())
             .map_err(StateError::from)?,
     };
-    state.reg.gpr.raw_write(
-        decoded.rd.into(),
+    ctx.write_gpr(
+        decoded.rd,
         <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(v),
     );
     Ok(pc.wrapping_add(
@@ -232,8 +232,8 @@ pub(crate) fn execute_lwu<P: remu_state::StatePolicy, C: crate::ExecuteContext<P
             .read_32_slow_err(addr.to_usize())
             .map_err(StateError::from)?,
     };
-    state.reg.gpr.raw_write(
-        decoded.rd.into(),
+    ctx.write_gpr(
+        decoded.rd,
         <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(v as u64),
     );
     Ok(pc.wrapping_add(

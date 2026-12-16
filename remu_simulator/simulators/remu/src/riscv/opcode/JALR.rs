@@ -27,9 +27,13 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
 ) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
     let state = ctx.state_mut();
     let rs1_val = state.reg.gpr.raw_read(decoded.rs1.into());
-    state
-        .reg
-        .gpr
-        .raw_write(decoded.rd.into(), pc.wrapping_add(<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(4)));
-    Ok(rs1_val.wrapping_add(<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_imm(decoded.imm)) & !<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(1))
+    ctx.write_gpr(
+        decoded.rd,
+        pc.wrapping_add(
+            <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(4),
+        ),
+    );
+    Ok(rs1_val.wrapping_add(
+        <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_imm(decoded.imm),
+    ) & !<<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(1))
 }

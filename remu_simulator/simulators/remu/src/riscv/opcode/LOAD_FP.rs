@@ -156,7 +156,7 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     if P::ISA::VLENB > 0 {
         let state = ctx.state_mut();
         if state.reg.csr.mstatus_vs_off() {
-            return Ok(UNKNOWN::trap_illegal_instruction(state, pc));
+            return Ok(UNKNOWN::trap_illegal_instruction(ctx, pc));
         }
     }
 

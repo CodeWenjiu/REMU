@@ -19,7 +19,7 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
 
     let state = ctx.state_mut();
     if state.reg.csr.mstatus_vs_off() {
-        return Ok(UNKNOWN::trap_illegal_instruction(state, pc));
+        return Ok(UNKNOWN::trap_illegal_instruction(ctx, pc));
     }
 
     // Only `vmv.x.s` / `vfirst.m` read vector state and write GPR; they do not update VS to Dirty.

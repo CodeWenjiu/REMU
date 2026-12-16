@@ -1,3 +1,7 @@
+use remu_isa::isa::{
+    IsaDef,
+    reg::{IntoAllUsize, RegAccess},
+};
 use std::collections::HashMap;
 
 use remu_state::reg::riscv::RiscvReg;
@@ -5,8 +9,8 @@ use remu_state::{State, StateCmd, StateError};
 use remu_types::{DifftestGroup, DifftestMismatchItem, DifftestRegGroup, TracerDyn};
 
 use remu_simulator::{
-    BreakpointErrorKind, CpuOption, SimulatorCore, SimulatorDut, SimulatorInnerError,
-    SimulatorPolicy, SimulatorRef, from_state_error,
+    BreakpointErrorKind, CpuOption, FpTrace, Retirement, SimulatorCore, SimulatorDut,
+    SimulatorInnerError, SimulatorPolicy, SimulatorRef, from_state_error,
 };
 
 use crate::icache::Icache;
@@ -29,11 +33,59 @@ pub(crate) enum BreakpointState {
     Active,
 }
 
+pub(crate) trait Observer {
+    const NEEDS_WORD: bool = false;
+    fn instruction(&mut self, _pc: u32, _inst: u32) {}
+    fn trap(&mut self, _cause: u32) {}
+    fn gpr(&mut self, _rd: u8, _value: u32) {}
+    fn fp(&mut self, _trace: FpTrace) {}
+}
+
+impl Observer for () {}
+
+#[derive(Default)]
+struct Count {
+    trapped: bool,
+}
+
+impl Observer for Count {
+    fn trap(&mut self, _: u32) {
+        self.trapped = true;
+    }
+}
+
+impl Observer for Retirement {
+    const NEEDS_WORD: bool = true;
+    fn instruction(&mut self, pc: u32, inst: u32) {
+        self.pc = pc;
+        self.inst = inst;
+    }
+    fn trap(&mut self, cause: u32) {
+        self.trap = Some(cause);
+    }
+    fn gpr(&mut self, rd: u8, value: u32) {
+        if rd != 0 {
+            self.gpr = Some((rd, value));
+        }
+    }
+    fn fp(&mut self, trace: FpTrace) {
+        self.fp = Some(trace);
+    }
+}
+
 /// Execution context for decode+execute: provides state, icache flush, and the
 /// `ebreak` hook that lets the instruction layer report it without knowing the
 /// simulator's breakpoint policy.
 pub(crate) trait ExecuteContext<P: StatePolicy> {
     fn state_mut(&mut self) -> &mut State<P>;
+    fn observer(&mut self) -> &mut impl Observer;
+
+    #[inline(always)]
+    fn write_gpr(&mut self, rd: u8, value: <P::ISA as IsaDef>::XLEN) {
+        self.state_mut().reg.gpr.raw_write(rd.into(), value);
+        self.observer().gpr(rd, value.to_u32());
+    }
+
     #[inline]
     fn flush_icache(&mut self) {}
 
@@ -57,12 +109,22 @@ pub struct SimulatorRemu<P: SimulatorPolicy, const IS_DUT: bool> {
     breakpoint_state: BreakpointState,
 }
 
-impl<P: SimulatorPolicy, const IS_DUT: bool> ExecuteContext<P> for SimulatorRemu<P, IS_DUT> {
+struct Execution<'a, P: SimulatorPolicy, const IS_DUT: bool, O> {
+    sim: &'a mut SimulatorRemu<P, IS_DUT>,
+    observer: O,
+}
+
+impl<P: SimulatorPolicy, const IS_DUT: bool, O: Observer> ExecuteContext<P>
+    for Execution<'_, P, IS_DUT, O>
+{
     fn state_mut(&mut self) -> &mut State<P> {
-        SimulatorCore::state_mut(self)
+        &mut self.sim.state
+    }
+    fn observer(&mut self) -> &mut impl Observer {
+        &mut self.observer
     }
     fn flush_icache(&mut self) {
-        self.icache.flush();
+        self.sim.icache.flush();
     }
     fn on_ebreak(
         &mut self,
@@ -71,16 +133,17 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> ExecuteContext<P> for SimulatorRemu
         if !IS_DUT {
             return Err(StateError::BreakpointHit(pc.to_u32()));
         }
-        match self.breakpoint_state {
+        match self.sim.breakpoint_state {
             BreakpointState::Idle => {
-                self.breakpoint_state = BreakpointState::Active;
+                self.sim.breakpoint_state = BreakpointState::Active;
                 Err(StateError::BreakpointHit(pc.to_u32()))
             }
             BreakpointState::Active => {
-                let orig = self.breakpoints.get(&pc.to_u32()).copied().unwrap();
+                let orig = self.sim.breakpoints.get(&pc.to_u32()).copied().unwrap();
+                self.observer.instruction(pc.to_u32(), orig);
                 let decoded = decode::<P>(orig);
-                let new_pc = self.execute_inst(&decoded, pc)?;
-                self.breakpoint_state = BreakpointState::Idle;
+                let new_pc = crate::riscv::execute(self, &decoded, pc)?;
+                self.sim.breakpoint_state = BreakpointState::Idle;
                 Ok(new_pc)
             }
         }
@@ -88,17 +151,6 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> ExecuteContext<P> for SimulatorRemu
 }
 
 impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorRemu<P, IS_DUT> {
-    /// Execute `decoded` and return the new PC. `pc` is the instruction's
-    /// address; `state.reg.pc` is only synced at `step_once` exit.
-    #[inline(always)]
-    fn execute_inst(
-        &mut self,
-        decoded: &crate::riscv::DecodedInst,
-        pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
-    ) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, StateError> {
-        crate::riscv::execute(self, decoded, pc)
-    }
-
     /// Ask the devices which lines they assert, latch the answer, and take a
     /// pending interrupt, if any, at the current instruction boundary. Returns
     /// whether a trap was entered.
@@ -122,7 +174,9 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorRemu<P, IS_DUT> {
             None => false,
         }
     }
+}
 
+impl<P: SimulatorPolicy, const IS_DUT: bool, O: Observer> Execution<'_, P, IS_DUT, O> {
     /// Execute one instruction at `pc`, returning the next PC without touching
     /// `state.reg.pc` (the caller decides when to sync). `data_ptr` is the
     /// I-cache backing pointer, taken once by the caller so LLVM can keep it
@@ -137,45 +191,64 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorRemu<P, IS_DUT> {
         // The `decoded` reference passed to execution aliases the cache line
         // directly, avoiding a stack copy of `DecodedInst` on every hit.
         // Safety: the I-cache is never moved or dropped while `self` is alive;
-        // `execute_inst` only re-borrows `&mut self` and never writes the
+        // `execute` only re-borrows `&mut self` and never writes the
         // cache line (the cache is separate from `state`, so no aliasing).
         let pc_u32 = pc.to_u32();
         let entry_ptr = unsafe { data_ptr.add((pc.to_usize() as usize) & (ICACHE_SIZE - 1)) };
         let entry = unsafe { &mut *entry_ptr };
-        if entry.addr == pc_u32 {
+        if !O::NEEDS_WORD && entry.addr == pc_u32 {
             let decoded: &DecodedInst = unsafe { &(*entry_ptr).decoded };
-            let new_pc = self.execute_inst(decoded, pc).map_err(from_state_error)?;
+            let new_pc = crate::riscv::execute(self, decoded, pc).map_err(from_state_error)?;
             if TraceFlags::instruction(TRACE) && IS_DUT {
-                let inst = if let Some(&orig) = self.breakpoints.get(&pc_u32) {
+                let inst = if let Some(&orig) = self.sim.breakpoints.get(&pc_u32) {
                     orig
                 } else {
-                    self.state
+                    self.sim
+                        .state
                         .bus
                         .read_32(pc.to_usize())
                         .map_err(|e| from_state_error(StateError::from(e)))
                         .unwrap()
                 };
-                self.tracer.borrow().disasm(pc.to_u64(), inst);
+                self.sim.tracer.borrow().disasm(pc.to_u64(), inst);
             }
             return Ok(new_pc);
         }
         let inst = self
+            .sim
             .state
             .bus
             .read_32(pc.to_usize())
             .map_err(|e| from_state_error(StateError::from(e)))?;
         if TraceFlags::instruction(TRACE) && IS_DUT {
-            let trace_inst = if let Some(&orig) = self.breakpoints.get(&pc_u32) {
+            let trace_inst = if let Some(&orig) = self.sim.breakpoints.get(&pc_u32) {
                 orig
             } else {
                 inst
             };
-            self.tracer.borrow().disasm(pc.to_u64(), trace_inst);
+            self.sim.tracer.borrow().disasm(pc.to_u64(), trace_inst);
         }
+        self.observer.instruction(pc_u32, inst);
         let d = decode::<P>(inst);
-        entry.addr = pc_u32;
-        entry.decoded = d;
-        self.execute_inst(&d, pc).map_err(from_state_error)
+        if !O::NEEDS_WORD {
+            entry.addr = pc_u32;
+            entry.decoded = d;
+        }
+        crate::riscv::execute(self, &d, pc).map_err(from_state_error)
+    }
+
+    #[inline(always)]
+    fn step_with<const TRACE: u64>(&mut self) -> Result<(), SimulatorInnerError> {
+        if self.sim.poll_irq() {
+            let csr = &self.sim.state.reg.csr;
+            self.observer.instruction(csr.mepc, 0);
+            self.observer.trap(csr.mcause);
+            return Ok(());
+        }
+        let pc = *self.sim.state.reg.pc;
+        let data_ptr = self.sim.icache.as_mut_ptr();
+        *self.sim.state.reg.pc = self.step_once_at::<TRACE>(pc, data_ptr)?;
+        Ok(())
     }
 }
 
@@ -214,26 +287,34 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorCore<P> for SimulatorRemu<
 
     #[inline(always)]
     fn step_once<const TRACE: u64>(&mut self) -> Result<(), SimulatorInnerError> {
-        self.step_observed::<TRACE>().1
+        Execution {
+            sim: self,
+            observer: (),
+        }
+        .step_with::<TRACE>()
     }
 
-    #[inline(always)]
     fn step_observed<const TRACE: u64>(&mut self) -> (bool, Result<(), SimulatorInnerError>) {
-        // Trap entry retires nothing; a reference model's `step` returns the
-        // same way, so both sides stay on the handler's first instruction.
-        if self.poll_irq() {
-            return (false, Ok(()));
-        }
-        let pc = *self.state.reg.pc;
-        // Safety: the I-cache is never moved or dropped while `self` is alive.
-        let data_ptr = unsafe { (*&raw mut self.icache).as_mut_ptr() };
-        match self.step_once_at::<TRACE>(pc, data_ptr) {
-            Ok(new_pc) => {
-                *self.state.reg.pc = new_pc;
-                (true, Ok(()))
-            }
-            Err(e) => (matches!(e, SimulatorInnerError::ProgramExit(_)), Err(e)),
-        }
+        let mut exec = Execution {
+            sim: self,
+            observer: Count::default(),
+        };
+        let result = exec.step_with::<TRACE>();
+        let retired = !exec.observer.trapped
+            && matches!(result, Ok(()) | Err(SimulatorInnerError::ProgramExit(_)));
+        (retired, result)
+    }
+
+    fn step_recorded<const TRACE: u64>(&mut self) -> (Retirement, Result<(), SimulatorInnerError>) {
+        let mut exec = Execution {
+            sim: self,
+            observer: Retirement::default(),
+        };
+        let result = exec.step_with::<TRACE>();
+        let mut record = exec.observer;
+        record.retired = record.trap.is_none()
+            && matches!(result, Ok(()) | Err(SimulatorInnerError::ProgramExit(_)));
+        (record, result)
     }
 
     /// Batch loop without ref/difftest: keep the PC in a register across the
@@ -243,9 +324,13 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorCore<P> for SimulatorRemu<
         // Safety: the I-cache is never moved or dropped while `self` is alive.
         let data_ptr = unsafe { (*&raw mut self.icache).as_mut_ptr() };
         let mut pc = *self.state.reg.pc;
+        let mut exec = Execution {
+            sim: self,
+            observer: (),
+        };
         let mut i = 0usize;
         while i < max {
-            pc = self.step_once_at::<TRACE>(pc, data_ptr)?;
+            pc = exec.step_once_at::<TRACE>(pc, data_ptr)?;
             i += 1;
         }
         *self.state.reg.pc = pc;
@@ -271,6 +356,17 @@ impl<P: SimulatorPolicy, const IS_DUT: bool> SimulatorCore<P> for SimulatorRemu<
         use remu_isa::isa::reg::{GprState, PcState, RegDiff};
         let mut out = Vec::new();
         let (r, d) = (&self.state.reg, dut_reg);
+        if P::ISA::HAS_F {
+            let fs = |v: u32| (v >> 13) & 3;
+            if fs(r.csr.mstatus) != fs(d.csr.mstatus) {
+                out.push(DifftestMismatchItem {
+                    group: DifftestGroup::Reg(DifftestRegGroup::Csr),
+                    name: "mstatus.fs".into(),
+                    ref_val: fs(r.csr.mstatus).into_all(),
+                    dut_val: fs(d.csr.mstatus).into_all(),
+                });
+            }
+        }
         for (name, ref_val, dut_val) in
             PcState::<<P::ISA as remu_isa::isa::IsaDef>::XLEN>::diff(&r.pc, &d.pc)
         {
@@ -410,10 +506,14 @@ mod tests {
     type P = remu_state::StateFastProfile<RV32IM_zve32x_zvl128b>;
 
     struct TestCtx {
+        observer: (),
         state: remu_state::State<P>,
     }
 
     impl ExecuteContext<P> for TestCtx {
+        fn observer(&mut self) -> &mut impl super::Observer {
+            &mut self.observer
+        }
         fn state_mut(&mut self) -> &mut remu_state::State<P> {
             &mut self.state
         }
@@ -454,6 +554,7 @@ mod tests {
     fn ctx() -> TestCtx {
         let tracer: remu_types::TracerDyn = Rc::new(RefCell::new(NoTracer));
         TestCtx {
+            observer: (),
             state: remu_state::State::new(
                 remu_state::StateOption {
                     bus: remu_state::bus::BusOption {
@@ -529,11 +630,10 @@ mod tests {
         assert_eq!(state.reg.csr.mepc, 0x8000_0200);
     }
 
-    fn sim_with_pending_irq() -> super::SimulatorRemu<P, true> {
+    fn test_sim<Q: remu_simulator::SimulatorPolicy>() -> super::SimulatorRemu<Q, true> {
         use std::sync::Arc;
         use std::sync::atomic::AtomicBool;
 
-        use remu_isa::isa::reg::irq;
         use remu_simulator::SimulatorCore;
 
         let tracer: remu_types::TracerDyn = Rc::new(RefCell::new(NoTracer));
@@ -558,8 +658,75 @@ mod tests {
             },
             ..Default::default()
         };
-        let mut sim =
-            super::SimulatorRemu::<P, true>::new(opt, tracer, Arc::new(AtomicBool::new(false)));
+        super::SimulatorRemu::<Q, true>::new(opt, tracer, Arc::new(AtomicBool::new(false)))
+    }
+
+    #[test]
+    fn recorded_step_follows_actual_writes_and_breakpoint_resume() {
+        use remu_isa::isa::RV32IMF;
+        use remu_simulator::{FpTrace, SimulatorCore, SimulatorDut, SimulatorInnerError};
+
+        let mut sim = test_sim::<remu_state::StateFastProfile<RV32IMF>>();
+        let pc = 0x8000_0000;
+        sim.state.reg.csr.set_mstatus_fs_dirty();
+        for (index, word) in [0x02a00293, 0xf0028053, 0xe0000353, 0x13, 0x73]
+            .into_iter()
+            .enumerate()
+        {
+            sim.state
+                .bus
+                .write_32(pc as usize + 4 * index, word)
+                .unwrap();
+        }
+        sim.run_batch::<0>(1).unwrap();
+        sim.set_breakpoint(pc + 4).unwrap();
+        let (stop, result) = sim.step_recorded::<0>();
+        assert!(matches!(result, Err(SimulatorInnerError::BreakpointHit(_))));
+        assert!(!stop.retired);
+        let (write, result) = sim.step_recorded::<0>();
+        result.unwrap();
+        assert!(write.retired);
+        assert_eq!((write.pc, write.inst), (pc + 4, 0xf0028053));
+        assert_eq!(
+            write.fp,
+            Some(FpTrace {
+                write: Some((0, 42)),
+                dirty: true
+            })
+        );
+        assert_eq!(write.gpr, None);
+        let (read, result) = sim.step_recorded::<0>();
+        result.unwrap();
+        assert_eq!(read.gpr, Some((6, 42)));
+        assert_eq!(read.fp.unwrap().write, None);
+        let (nop, result) = sim.step_recorded::<0>();
+        result.unwrap();
+        assert!(nop.retired);
+        assert_eq!((nop.gpr, nop.fp), (None, None));
+        let (trap, result) = sim.step_recorded::<0>();
+        result.unwrap();
+        assert!(!trap.retired);
+        assert_eq!(trap.trap, Some(11));
+        assert_eq!(trap.inst, 0x73);
+    }
+
+    #[test]
+    fn count_only_excludes_synchronous_traps_without_f() {
+        use remu_simulator::SimulatorCore;
+        let mut sim = test_sim::<P>();
+        sim.state.bus.write_32(0x8000_0000, 0x13).unwrap();
+        sim.state.bus.write_32(0x8000_0004, 0x73).unwrap();
+        for expected in [true, false] {
+            let (retired, result) = sim.step_observed::<0>();
+            result.unwrap();
+            assert_eq!(retired, expected);
+        }
+    }
+
+    fn sim_with_pending_irq() -> super::SimulatorRemu<P, true> {
+        use remu_isa::isa::reg::irq;
+        use remu_simulator::SimulatorCore;
+        let mut sim = test_sim::<P>();
 
         {
             let state = SimulatorCore::state_mut(&mut sim);

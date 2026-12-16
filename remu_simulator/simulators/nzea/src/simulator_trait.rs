@@ -26,7 +26,8 @@ use crate::{NzeaBuild, ensure_nzea_loaded, get_nzea_fns};
 use remu_isa::WordOps;
 use remu_isa::Xlen;
 use remu_isa::isa::IsaDef;
-use remu_isa::isa::reg::{Csr as CsrKind, RegAccess};
+use remu_isa::isa::reg::{Csr as CsrKind, FpState, RegAccess};
+use remu_simulator::{FpTrace, Retirement};
 
 /// True after the first time wavetrace is enabled in this process; then we do not open trace.fst again,
 /// so a later run with wavetrace off does not overwrite the file.
@@ -129,6 +130,13 @@ fn apply_queued_trap<P: StatePolicy>(
     *state.reg.pc = trap.target;
 }
 
+#[derive(Default)]
+struct FpRecord {
+    last: Retirement,
+    fcsr: u8,
+    fs: u32,
+}
+
 pub struct SimulatorNzea<P, const IS_DUT: bool>
 where
     P: SimulatorPolicy + 'static,
@@ -142,6 +150,8 @@ where
     fns: &'static Container<NzeaApi>,
     tracer: TracerDyn,
     /// Commits streamed from the RTL, typed by the ISA word (`u32`/`u64`).
+    fp_record: Option<FpRecord>,
+    last: Retirement,
     commit_buffer: Vec<CommitMsg<<P::ISA as IsaDef>::XLEN>>,
     /// Latest device interrupt lines reported by the RTL (`irq_lines` DPI).
     live_irq: u32,
@@ -245,6 +255,8 @@ where
             model_c,
             fns,
             tracer,
+            fp_record: None,
+            last: Retirement::default(),
             commit_buffer: Vec::new(),
             live_irq: 0,
             trap_csrs: None,
@@ -272,6 +284,10 @@ where
                 self.fns.set_clock(self.sim_ptr, model_ptr, 0);
                 self.fns.eval(self.sim_ptr, model_ptr);
                 self.fns.set_clock(self.sim_ptr, model_ptr, 1);
+                self.fns.eval(self.sim_ptr, model_ptr);
+            }
+            if P::ISA::HAS_F {
+                self.fns.set_clock(self.sim_ptr, model_ptr, 0);
                 self.fns.eval(self.sim_ptr, model_ptr);
             }
             self.fns.set_reset(self.sim_ptr, model_ptr, 0);
@@ -310,6 +326,13 @@ where
         // non-retiring boundary for the ref. Applying it here (without
         // advancing the RTL) keeps both sides on the same instruction.
         if let Some(trap) = self.queued_trap.take() {
+            if P::ISA::HAS_F {
+                self.last = Retirement {
+                    pc: trap.csrs.mepc,
+                    trap: Some(trap.csrs.mcause),
+                    ..Default::default()
+                };
+            }
             apply_queued_trap(&mut self.state, trap);
             self.last_commit_is_mmio = false;
             return Ok(());
@@ -342,6 +365,18 @@ where
                 return Err(from_state_error(StateError::BusError(e)));
             }
             self.cycle::<TRACE>();
+            if P::ISA::HAS_F && self.commit_buffer.is_empty() && self.fp_record.is_some() {
+                self.last_commit_is_mmio = false;
+                if let Some(csrs) = self.trap_csrs.take() {
+                    let target =
+                        <P::ISA as IsaDef>::XLEN::from_u64(self.state.reg.csr.mtvec_base().into());
+                    apply_queued_trap(&mut self.state, QueuedTrap { target, csrs });
+                    self.apply_fp_record(None, Some(csrs.mcause));
+                } else {
+                    self.apply_fp_record(None, None);
+                }
+                return Ok(());
+            }
             cycle_count += 1;
             if cycle_count.is_multiple_of(1024)
                 && let Some(err) = self.take_stop()
@@ -397,7 +432,22 @@ where
         let result = self.step_once::<TRACE>();
         let committed_exit = matches!(result, Err(SimulatorInnerError::ProgramExit(_)))
             && !self.commit_buffer.is_empty();
-        (instruction && (result.is_ok() || committed_exit), result)
+        let retired = result.is_ok() && (!P::ISA::HAS_F || self.last.retired);
+        (instruction && (retired || committed_exit), result)
+    }
+
+    fn step_recorded<const TRACE: u64>(&mut self) -> (Retirement, Result<(), SimulatorInnerError>) {
+        self.last = Retirement::default();
+        let (retired, result) = self.step_observed::<TRACE>();
+        let mut record = self.last;
+        if retired
+            && result.is_err()
+            && let Some(fp) = &self.fp_record
+        {
+            record = fp.last;
+        }
+        record.retired = retired;
+        (record, result)
     }
 
     /// Keep the batch's contract (retired instructions, not boundaries): a
@@ -414,9 +464,9 @@ where
         }
         let mut retired = 0;
         while retired < max {
-            let boundary = self.queued_trap.is_some();
-            self.step_once::<TRACE>()?;
-            if !boundary {
+            let (committed, result) = self.step_observed::<TRACE>();
+            result?;
+            if committed {
                 retired += 1;
             }
         }
@@ -504,8 +554,10 @@ where
         self.cycle_count += 1;
         let model_ptr = self.model_c.as_ptr();
         unsafe {
-            self.fns.set_clock(self.sim_ptr, model_ptr, 0);
-            self.fns.eval(self.sim_ptr, model_ptr);
+            if !P::ISA::HAS_F {
+                self.fns.set_clock(self.sim_ptr, model_ptr, 0);
+                self.fns.eval(self.sim_ptr, model_ptr);
+            }
             if TraceFlags::waveform(TRACE_CYCLE) && IS_DUT {
                 self.fns.trace_dump(self.sim_ptr);
             }
@@ -513,6 +565,10 @@ where
             self.fns.eval(self.sim_ptr, model_ptr);
             if TraceFlags::waveform(TRACE_CYCLE) && IS_DUT {
                 self.fns.trace_dump(self.sim_ptr);
+            }
+            if P::ISA::HAS_F {
+                self.fns.set_clock(self.sim_ptr, model_ptr, 0);
+                self.fns.eval(self.sim_ptr, model_ptr);
             }
         }
     }
@@ -540,6 +596,46 @@ where
             .unwrap_or_else(|| std::path::PathBuf::from("trace.fst"))
     }
 
+    pub(crate) fn note_fp_trace(&mut self, pc: u32, inst: u32, meta: u32, data: u32) {
+        let fp = (meta & 1 != 0).then_some(FpTrace {
+            write: (meta & 2 != 0).then_some((((meta >> 3) & 31) as u8, data)),
+            dirty: meta & 4 != 0,
+        });
+        self.fp_record = Some(FpRecord {
+            last: Retirement {
+                pc,
+                inst,
+                fp,
+                ..Default::default()
+            },
+            fcsr: (meta >> 8) as u8,
+            fs: (meta >> 16) & 3,
+        });
+    }
+
+    fn apply_fp_record(&mut self, writeback: Option<(u8, u32)>, trap: Option<u32>) {
+        let Some(FpRecord { mut last, fcsr, fs }) = self.fp_record.take() else {
+            self.last = Retirement::default();
+            return;
+        };
+        last.retired = writeback.is_some();
+        last.gpr = writeback.filter(|(rd, _)| *rd != 0);
+        last.trap = trap;
+        let reg = &mut self.state.reg;
+        reg.csr.mstatus = (reg.csr.mstatus & !0x6000) | (fs << 13);
+        reg.csr.mstatus_refresh_sd();
+        let bank = reg.fpr.bank_mut();
+        self.last = last;
+        if last.retired
+            && let Some(trace) = last.fp
+        {
+            bank.fcsr = fcsr;
+            if let Some((idx, data)) = trace.write {
+                bank.raw_write(idx.into(), data);
+            }
+        }
+    }
+
     /// Apply a commit to state (for difftest).
     fn apply_commit(
         &mut self,
@@ -549,6 +645,9 @@ where
     ) {
         self.last_commit_is_mmio = msg.is_mmio;
         self.queued_trap = apply_commit_to_state(&mut self.state, &msg, trap, mret_mstatus);
+        if P::ISA::HAS_F {
+            self.apply_fp_record(Some((msg.gpr_addr, msg.gpr_data.to_u32())), None);
+        }
     }
 
     /// Read every `stat_*` signal the RTL exposes — assembled value plus actual

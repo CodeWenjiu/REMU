@@ -74,6 +74,7 @@ pub(crate) enum Inst {
     Sh,
     Sw,
     Sd,
+    Fp,
     LoadFp(LOAD_FP::LoadFpInst),
     StoreFp(STORE_FP::StoreFpInst),
     MiscMem(MISC_MEM::MiscMemInst),
@@ -118,6 +119,20 @@ pub(crate) const fn rv64<P: StatePolicy>() -> bool {
 #[inline(always)]
 pub(crate) fn decode<P: StatePolicy>(inst: u32) -> DecodedInst {
     let op = opcode(inst);
+    if P::ISA::HAS_F
+        && match op {
+            7 | 0x27 => funct3(inst) == 2,
+            0x43 | 0x47 | 0x4b | 0x4f | 0x53 => true,
+            0x73 => matches!(inst >> 20, 1..=3) && funct3(inst) & 3 != 0,
+            _ => false,
+        }
+    {
+        return DecodedInst {
+            inst: Inst::Fp,
+            imm: inst,
+            ..Default::default()
+        };
+    }
     match op {
         LUI::OPCODE => LUI::decode::<P>(inst),
         AUIPC::OPCODE => AUIPC::decode::<P>(inst),
@@ -217,6 +232,7 @@ pub(crate) fn execute<P: StatePolicy, C: crate::ExecuteContext<P>>(
         Inst::Sh => STORE::execute_sh(ctx, decoded, pc),
         Inst::Sw => STORE::execute_sw(ctx, decoded, pc),
         Inst::Sd if rv64::<P>() => STORE::execute_sd(ctx, decoded, pc),
+        Inst::Fp if P::ISA::HAS_F => opcode::FP::execute(ctx, decoded.imm, pc),
         Inst::LoadFp(..) => LOAD_FP::execute(ctx, decoded, pc),
         Inst::StoreFp(..) => STORE_FP::execute(ctx, decoded, pc),
         Inst::MiscMem(..) => MISC_MEM::execute(ctx, decoded, pc),

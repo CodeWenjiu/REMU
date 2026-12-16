@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use remu_isa::isa::{RV32I, RV32I_zve32x_zvl128b, RV32IM, RV32IM_zve32x_zvl128b, RV64I, RV64IM};
+use remu_isa::isa::{
+    RV32I, RV32I_zve32x_zvl128b, RV32IM, RV32IM_zve32x_zvl128b, RV32IMF, RV64I, RV64IM,
+};
 use remu_simulator_nzea::{NzeaAction, NzeaIsaKind};
 use remu_types::{DifftestRef, Platform, TracerDyn};
 
@@ -22,6 +24,15 @@ impl DebuggerOption {
                 "multiple nzea processors are not supported yet: the DPI channel is process-global"
                     .into(),
             );
+        }
+        for cpu in &cpus {
+            if cpu.isa.base == remu_isa::isa::IsaBase::Rv32Imf
+                && (!matches!(cpu.platform, Platform::Remu | Platform::Nzea)
+                    || cpu.difftest == Some(DifftestRef::Spike)
+                    || cpu.isa.extensions != remu_isa::isa::ExtensionSpec::None)
+            {
+                return Err("RV32IMF supports difftest=remu and no vector extensions".into());
+            }
         }
         self.run.validate(&cpus)?;
         if let [cpu] = cpus.as_slice()
@@ -63,6 +74,7 @@ impl Debugger {
                 match RemuIsaKind::from_isa_spec_or_panic(&cpu.isa) {
                     RemuIsaKind::Rv32I => start!($config, RV32I),
                     RemuIsaKind::Rv32Im => start!($config, RV32IM),
+                    RemuIsaKind::Rv32Imf => start!($config, RV32IMF),
                     RemuIsaKind::Rv32IZve32xZvl128b => start!($config, RV32I_zve32x_zvl128b),
                     RemuIsaKind::Rv32ImZve32xZvl128b => start!($config, RV32IM_zve32x_zvl128b),
                     RemuIsaKind::Rv64I => start!($config, RV64I),
@@ -75,6 +87,7 @@ impl Debugger {
                 match NzeaIsaKind::from_isa_spec_or_panic(&cpu.isa) {
                     NzeaIsaKind::Rv32I => start!($config, RV32I),
                     NzeaIsaKind::Rv32Im => start!($config, RV32IM),
+                    NzeaIsaKind::Rv32Imf => start!($config, RV32IMF),
                     NzeaIsaKind::Rv64I => start!($config, RV64I),
                     NzeaIsaKind::Rv64Im => start!($config, RV64IM),
                 }
@@ -106,6 +119,7 @@ mod tests {
                 "DPI channel",
             ),
             (vec!["--node", "platform=nzea,sim-opt=action=flash"], "ELF"),
+            (vec!["--node", "isa=riscv32imf,difftest=spike"], "RV32IMF"),
             (vec!["--node", "--max-cycles", "10"], "requires nzea"),
         ] {
             let options =

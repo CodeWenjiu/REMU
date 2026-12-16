@@ -1,7 +1,9 @@
 remu_macro::mod_prv!(isa);
 remu_macro::mod_pub!(reg, v);
 
-pub use isa::{Isa, RV32I, RV32I_zve32x_zvl128b, RV32IM, RV32IM_zve32x_zvl128b, RV64I, RV64IM};
+pub use isa::{
+    Isa, RV32I, RV32I_zve32x_zvl128b, RV32IM, RV32IM_zve32x_zvl128b, RV32IMF, RV64I, RV64IM,
+};
 
 use std::str::FromStr;
 
@@ -10,12 +12,7 @@ use crate::Xlen;
 pub trait IsaDef: 'static + Copy {
     type XLEN: Xlen;
 
-    type FprState: Default
-        + Copy
-        + PartialEq
-        + std::fmt::Debug
-        + crate::isa::reg::RegAccess<Item = u32>
-        + crate::isa::reg::RegDiff;
+    type FprState: reg::FpState;
 
     /// V extension options. Use [`NoV`](crate::isa::v::NoV) when disabled.
     type VConfig: crate::isa::v::VConfig;
@@ -32,7 +29,7 @@ pub trait IsaDef: 'static + Copy {
     const ISA_STR: &'static str;
     /// Spike's ISA spelling (e.g. `rv32im`).
     const SPIKE_ISA_STR: &'static str;
-    const HAS_F: bool = false;
+    const HAS_F: bool = <Self::FprState as reg::FpState>::ENABLED;
 }
 
 /// Extension suffix (parsed from the part after the first `_` in the ISA string).
@@ -72,6 +69,7 @@ pub enum IsaBase {
     Rv32I,
     /// riscv32im
     Rv32Im,
+    Rv32Imf,
     /// riscv64i
     Rv64I,
     /// riscv64im
@@ -83,7 +81,7 @@ impl IsaBase {
     #[inline]
     pub const fn xlen(self) -> u8 {
         match self {
-            Self::Rv32I | Self::Rv32Im => 32,
+            Self::Rv32I | Self::Rv32Im | Self::Rv32Imf => 32,
             Self::Rv64I | Self::Rv64Im => 64,
         }
     }
@@ -116,11 +114,12 @@ impl FromStr for IsaSpec {
         let base = match arch.to_ascii_lowercase().as_str() {
             "riscv32i" => IsaBase::Rv32I,
             "riscv32im" => IsaBase::Rv32Im,
+            "riscv32imf" => IsaBase::Rv32Imf,
             "riscv64i" => IsaBase::Rv64I,
             "riscv64im" => IsaBase::Rv64Im,
             other => {
                 return Err(format!(
-                    "unsupported base ISA '{other}'; supported: riscv32i, riscv32im, riscv64i, riscv64im"
+                    "unsupported base ISA '{other}'; supported: riscv32i, riscv32im, riscv32imf, riscv64i, riscv64im"
                 ));
             }
         };
@@ -141,6 +140,7 @@ mod tests {
 
     #[test]
     fn parses_rv32_bases() {
+        assert_eq!(parsed("riscv32imf-unknown-none-elf").base, IsaBase::Rv32Imf);
         assert_eq!(parsed("riscv32i").base, IsaBase::Rv32I);
         assert_eq!(parsed("riscv32im").base, IsaBase::Rv32Im);
     }

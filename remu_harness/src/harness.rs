@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::monitor::RunMonitor;
 use crate::{MonitorOptions, RunSnapshot};
 use remu_isa::WordOps;
+use remu_isa::isa::IsaDef;
+use remu_simulator::Retirement;
 use remu_simulator::{DifftestMismatchList, SimulatorError, SimulatorInnerError, TraceCmd};
+use remu_state::StatePolicy;
 use remu_state::bus::ObserverEvent;
 use remu_types::{StatGroup, TraceKind, TracerDyn};
 
@@ -53,7 +56,10 @@ impl<C: PlatformConfig> Harness<C> {
     }
 
     pub fn configure_run(&mut self, options: MonitorOptions) {
-        self.monitor = Some(Box::new(RunMonitor::new(options)));
+        let mut monitor = RunMonitor::new(options);
+        monitor.snapshot.fp_difftest =
+            <C::Policy as StatePolicy>::ISA::HAS_F && <C::Ref as SimulatorRef<C::Policy>>::ENABLE;
+        self.monitor = Some(Box::new(monitor));
     }
 
     pub fn run_snapshot(&self) -> Option<RunSnapshot> {
@@ -78,16 +84,24 @@ impl<C: PlatformConfig> Harness<C> {
         self.dut_model.state().bus.set_console(console);
     }
 
+    const RECORD_DIFF: bool =
+        <C::Policy as StatePolicy>::ISA::HAS_F && <C::Ref as SimulatorRef<C::Policy>>::ENABLE;
+
     #[inline(always)]
     fn step_once<const TRACE: u64>(&mut self) -> Result<(), SimulatorError> {
+        if Self::RECORD_DIFF {
+            let (record, result) = self.dut_model.step_recorded::<TRACE>();
+            result.map_err(SimulatorError::Dut)?;
+            return self.compare(false, Some(record));
+        }
         self.dut_model
             .step_once::<TRACE>()
             .map_err(SimulatorError::Dut)?;
-        self.compare(false)
+        self.compare(false, None)
     }
 
     #[inline(always)]
-    fn compare(&mut self, count: bool) -> Result<(), SimulatorError> {
+    fn compare(&mut self, count: bool, record: Option<Retirement>) -> Result<(), SimulatorError> {
         if <C::Ref as SimulatorRef<C::Policy>>::ENABLE {
             // Interrupts are external inputs: the DUT owns the device pending
             // bits, the ref only observes them. Push the sampled bitmap before
@@ -102,17 +116,33 @@ impl<C: PlatformConfig> Harness<C> {
             if need_sync {
                 if count && let Some(m) = &mut self.monitor {
                     m.snapshot.mmio_syncs += 1;
+                    if let Some(last) = m.snapshot.history.back_mut() {
+                        last.comparison = "mmio_sync";
+                    }
                 }
                 self.ref_model.sync_regs_from(&self.dut_model.state().reg);
                 return Ok(());
             }
-            self.ref_model
-                .step_once::<0>()
-                .map_err(SimulatorError::Ref)?;
+            let records = if let Some(actual) = record {
+                let (expected, result) = self.ref_model.step_recorded::<0>();
+                result.map_err(SimulatorError::Ref)?;
+                Some((expected, actual))
+            } else {
+                self.ref_model
+                    .step_once::<0>()
+                    .map_err(SimulatorError::Ref)?;
+                None
+            };
             if count && let Some(m) = &mut self.monitor {
                 m.snapshot.compared += 1;
+                if let Some(last) = m.snapshot.history.back_mut() {
+                    last.comparison = "compared";
+                }
             }
-            let diff = self.ref_model.regs_diff(&self.dut_model.state().reg);
+            let mut diff = self.ref_model.regs_diff(&self.dut_model.state().reg);
+            if let Some((expected, actual)) = records {
+                expected.diff(&actual, &mut diff);
+            }
             if !diff.is_empty() {
                 return Err(SimulatorError::Difftest(DifftestMismatchList(diff)));
             }
@@ -229,9 +259,15 @@ impl<C: PlatformConfig> Harness<C> {
         &mut self,
         max_steps: Option<usize>,
     ) -> Result<RunOutcome, HarnessError> {
-        if self.monitor.is_some() {
+        if let Some(monitor) = &self.monitor {
             let start = std::time::Instant::now();
-            let result = self.run_monitored::<TRACE>(max_steps, start);
+            let result = if Self::RECORD_DIFF
+                || (<C::Policy as StatePolicy>::ISA::HAS_F && monitor.options.capture)
+            {
+                self.run_monitored::<TRACE, true>(max_steps, start)
+            } else {
+                self.run_monitored::<TRACE, false>(max_steps, start)
+            };
             let m = self.monitor.as_mut().unwrap();
             m.snapshot.elapsed += start.elapsed();
             if m.options.capture {
@@ -278,6 +314,7 @@ impl<C: PlatformConfig> Harness<C> {
         {
             m.mismatch = Some(serde_json::json!({
                 "commits": m.commits, "cycle": m.cycles, "last_pc": m.last_pc,
+                "pc": m.boundary_pc, "instruction":m.instruction,
                 "fields": diff.0.iter().map(|item| serde_json::json!({
                     "group": item.group.to_string(), "name": item.name,
                     "expected": item.ref_val.to_string(), "actual": item.dut_val.to_string(),
@@ -303,7 +340,7 @@ impl<C: PlatformConfig> Harness<C> {
         }
     }
 
-    fn run_monitored<const TRACE: u64>(
+    fn run_monitored<const TRACE: u64, const RECORD: bool>(
         &mut self,
         max_steps: Option<usize>,
         start: std::time::Instant,
@@ -322,14 +359,30 @@ impl<C: PlatformConfig> Harness<C> {
                 return self.stop_reason(SimulatorError::Dut(SimulatorInnerError::Interrupted));
             }
             let pc = self.dut_model.state().reg.pc.to_u64();
-            let (retired, result) = self.dut_model.step_observed::<TRACE>();
+            let (retired, result, record) = if RECORD {
+                let (record, result) = self.dut_model.step_recorded::<TRACE>();
+                (record.retired, result, Some(record))
+            } else {
+                let (retired, result) = self.dut_model.step_observed::<TRACE>();
+                (retired, result, None)
+            };
             m.snapshot.cycles = self.dut_model.cycle_count();
+            m.snapshot.boundary_pc = Some(pc);
+            if let Some(last) = record {
+                m.snapshot.instruction =
+                    (last.trap.is_none_or(|cause| cause >> 31 == 0)).then_some(last.inst);
+            }
             if retired {
                 m.record(pc);
+                if matches!(result, Err(SimulatorInnerError::ProgramExit(_)))
+                    && let Some(last) = m.snapshot.history.back_mut()
+                {
+                    last.comparison = "program_exit";
+                }
             }
             if let Err(e) = result
                 .map_err(SimulatorError::Dut)
-                .and_then(|_| self.compare(retired))
+                .and_then(|_| self.compare(retired, record))
             {
                 return self.stop_reason(e);
             }

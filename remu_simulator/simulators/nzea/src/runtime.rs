@@ -68,6 +68,9 @@ pub fn validate_options(
         .get("target")
         .unwrap_or("core")
         .parse()?;
+    if cpu.isa.base == remu_isa::isa::IsaBase::Rv32Imf && target.subject().is_some() {
+        return Err("RV32IMF requires a core or tile with fp_trace".into());
+    }
     if require_commits && target.subject().is_some() {
         return Err("--max-commits requires an instruction retirement stream".into());
     }
@@ -201,6 +204,9 @@ fn hash_nzea_sources(target: &NzeaTarget, isa: &str, args: &[String]) -> io::Res
     }
     hasher.update(include_bytes!("runtime.rs"));
     hasher.update(include_bytes!("dpi.rs"));
+    if isa == "riscv32imf" {
+        hasher.update(include_bytes!("../c_src/fp_trace.sv"));
+    }
     hasher.update(include_bytes!("nzea_ffi.rs"));
     hasher.update(fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("c_src/nzea_wrapper.cpp"),
@@ -393,6 +399,12 @@ fn build_nzea_so(
         vcmd.args(["-Wno-fatal", "--x-initial", "0"]);
     }
     vcmd.args(files);
+    if isa_str == "riscv32imf" {
+        if !fs::read_to_string(vlog.join("Middle.sv")).is_ok_and(|s| s.contains("fp_trace_valid")) {
+            return Err("RV32IMF requires nzea Middle.fp_trace".into());
+        }
+        vcmd.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("c_src/fp_trace.sv"));
+    }
 
     run_silent(&mut vcmd, &format!("verilator {t}:{isa_str}"))?;
     spinner.inc(format!("compiling wrapper {t}:{isa_str}..."));

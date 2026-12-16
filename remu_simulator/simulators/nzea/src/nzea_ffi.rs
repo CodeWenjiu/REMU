@@ -5,7 +5,7 @@ use std::ffi::{c_char, c_void};
 
 use dlopen2::wrapper::WrapperApi;
 
-use remu_isa::isa::{RV32I, RV32IM, RV64I, RV64IM};
+use remu_isa::isa::{RV32I, RV32IM, RV32IMF, RV64I, RV64IM};
 
 use crate::dpi::NzeaDpiOps;
 
@@ -79,6 +79,7 @@ pub trait NzeaIsa: remu_isa::isa::IsaDef<XLEN: crate::dpi::DpiChannel> {}
 impl NzeaIsa for RV32I {}
 
 impl NzeaIsa for RV32IM {}
+impl NzeaIsa for RV32IMF {}
 
 impl NzeaIsa for RV64I {}
 

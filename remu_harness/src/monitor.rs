@@ -7,6 +7,8 @@ pub struct Commit {
     pub sequence: u64,
     pub pc: u64,
     pub cycle: Option<u64>,
+    pub instruction: Option<u32>,
+    pub comparison: &'static str,
 }
 
 #[derive(Clone, Default)]
@@ -16,6 +18,9 @@ pub struct RunSnapshot {
     pub last_pc: Option<u64>,
     pub elapsed: Duration,
     pub compared: u64,
+    pub boundary_pc: Option<u64>,
+    pub instruction: Option<u32>,
+    pub fp_difftest: bool,
     pub mmio_syncs: u64,
     pub model_id: Option<String>,
     pub stats: Option<serde_json::Value>,
@@ -50,6 +55,8 @@ impl RunMonitor {
                 sequence: self.snapshot.commits,
                 pc,
                 cycle: self.snapshot.cycles,
+                instruction: self.snapshot.instruction,
+                comparison: "unchecked",
             });
         }
     }

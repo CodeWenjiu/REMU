@@ -68,8 +68,7 @@ fn finish<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
     value: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
 ) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
-    let state = ctx.state_mut();
-    state.reg.gpr.raw_write(decoded.rd.into(), value);
+    ctx.write_gpr(decoded.rd, value);
     Ok(pc.wrapping_add(
         <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(4),
     ))

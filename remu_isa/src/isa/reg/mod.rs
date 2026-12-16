@@ -1,6 +1,7 @@
-remu_macro::mod_prv!(gpr, fpr, vr);
+remu_macro::mod_prv!(gpr, fpr, fp, vr);
 remu_macro::mod_pub!(csr);
 pub use csr::*;
+pub use fp::{FpRegs, FpState};
 pub use fpr::Fpr;
 pub use gpr::Gpr;
 pub use vr::VrState;

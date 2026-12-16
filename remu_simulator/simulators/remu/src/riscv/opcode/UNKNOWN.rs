@@ -1,6 +1,7 @@
+use crate::simulator_trait::Observer;
 use remu_isa::isa::reg::{Mcause, PrivMode};
 use remu_isa::{WordOps, Xlen};
-use remu_state::{State, StatePolicy};
+use remu_state::StatePolicy;
 
 use crate::riscv::{DecodedInst, Inst};
 
@@ -8,10 +9,12 @@ use crate::riscv::{DecodedInst, Inst};
 /// trap-entry transition, and return the (direct-mode) `mtvec` PC.
 #[inline(always)]
 pub(crate) fn trap<P: StatePolicy>(
-    state: &mut State<P>,
+    ctx: &mut impl crate::ExecuteContext<P>,
     pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
     cause: Mcause,
 ) -> <P::ISA as remu_isa::isa::IsaDef>::XLEN {
+    ctx.observer().trap(cause.to_u32());
+    let state = ctx.state_mut();
     state.reg.csr.mepc = pc.to_u32();
     state.reg.csr.mcause = cause.to_u32();
     state.reg.csr.mtval = 0;
@@ -26,10 +29,12 @@ pub(crate) fn trap<P: StatePolicy>(
 /// and return the (direct-mode) `stvec` PC.
 #[inline(always)]
 pub(crate) fn trap_s<P: StatePolicy>(
-    state: &mut State<P>,
+    ctx: &mut impl crate::ExecuteContext<P>,
     pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
     cause: Mcause,
 ) -> <P::ISA as remu_isa::isa::IsaDef>::XLEN {
+    ctx.observer().trap(cause.to_u32());
+    let state = ctx.state_mut();
     state.reg.csr.sepc = pc.to_u32();
     state.reg.csr.scause = cause.to_u32();
     state.reg.csr.stval = 0;
@@ -47,10 +52,10 @@ pub(crate) fn trap_s<P: StatePolicy>(
 /// Illegal-instruction trap (M-mode); shared by [`execute`] and vector `mstatus.VS` checks.
 #[inline(always)]
 pub(crate) fn trap_illegal_instruction<P: StatePolicy>(
-    state: &mut State<P>,
+    ctx: &mut impl crate::ExecuteContext<P>,
     pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
 ) -> <P::ISA as remu_isa::isa::IsaDef>::XLEN {
-    trap(state, pc, Mcause::IllegalInstruction)
+    trap(ctx, pc, Mcause::IllegalInstruction)
 }
 
 #[allow(dead_code)]
@@ -75,5 +80,5 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     _decoded: &DecodedInst,
     pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
 ) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
-    Ok(trap_illegal_instruction(ctx.state_mut(), pc))
+    Ok(trap_illegal_instruction(ctx, pc))
 }

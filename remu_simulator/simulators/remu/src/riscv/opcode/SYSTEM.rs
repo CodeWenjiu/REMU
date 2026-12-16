@@ -114,22 +114,22 @@ fn cause_guest_write<P: remu_state::StatePolicy>(k: CsrKind, value: u64) -> u32 
 
 #[inline(always)]
 fn do_csr<P: remu_state::StatePolicy>(
-    state: &mut remu_state::State<P>,
+    ctx: &mut impl crate::ExecuteContext<P>,
     decoded: &DecodedInst,
     k: CsrKind,
     old_val: u32,
     new_val: u32,
     pc: <P::ISA as remu_isa::isa::IsaDef>::XLEN,
 ) -> Result<<P::ISA as remu_isa::isa::IsaDef>::XLEN, remu_state::StateError> {
-    state.reg.csr.write(k, new_val);
-    state.reg.gpr.raw_write(
-        decoded.rd.into(),
+    ctx.state_mut().reg.csr.write(k, new_val);
+    ctx.write_gpr(
+        decoded.rd,
         <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(
             cause_guest_read::<P>(k, old_val),
         ),
     );
     if csr_write_dirties_vector_state(k, old_val, new_val) {
-        state.reg.csr.set_mstatus_vs_dirty();
+        ctx.state_mut().reg.csr.set_mstatus_vs_dirty();
     }
     Ok(pc.wrapping_add(
         <<P as remu_state::StatePolicy>::ISA as remu_isa::isa::IsaDef>::XLEN::from_u64(4),
@@ -153,13 +153,13 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
             let state = ctx.state_mut();
             match state.reg.csr.priv_mode() {
                 PrivMode::User => {
-                    return Ok(UNKNOWN::trap_s(state, pc, Mcause::EnvCallFromU));
+                    return Ok(UNKNOWN::trap_s(ctx, pc, Mcause::EnvCallFromU));
                 }
                 PrivMode::Supervisor => {
-                    return Ok(UNKNOWN::trap(state, pc, Mcause::EnvCallFromS));
+                    return Ok(UNKNOWN::trap(ctx, pc, Mcause::EnvCallFromS));
                 }
                 PrivMode::Machine => {
-                    return Ok(UNKNOWN::trap(state, pc, Mcause::EnvCallFromM));
+                    return Ok(UNKNOWN::trap(ctx, pc, Mcause::EnvCallFromM));
                 }
             }
         }
@@ -199,7 +199,7 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
         }
     };
     if k.illegal_when_vs_off() && state.reg.csr.mstatus_vs_off() {
-        return Ok(UNKNOWN::trap_illegal_instruction(state, pc));
+        return Ok(UNKNOWN::trap_illegal_instruction(ctx, pc));
     }
     let old = state.reg.read_csr(k);
     let rs1_raw = state.reg.gpr.raw_read(decoded.rs1.into()).to_u64();
@@ -214,5 +214,5 @@ pub(crate) fn execute<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
             unreachable!()
         }
     };
-    do_csr(state, decoded, k, old, new_val, pc)
+    do_csr(ctx, decoded, k, old, new_val, pc)
 }

@@ -9,6 +9,7 @@ use remu_isa::isa::{ExtensionSpec, IsaBase, IsaSpec};
 pub enum RemuIsaKind {
     Rv32I,
     Rv32Im,
+    Rv32Imf,
     Rv32IZve32xZvl128b,
     Rv32ImZve32xZvl128b,
     Rv64I,
@@ -20,6 +21,7 @@ impl RemuIsaKind {
         use IsaBase::*;
         match (spec.base, spec.extensions) {
             (Rv32I, ExtensionSpec::None) => Self::Rv32I,
+            (Rv32Imf, ExtensionSpec::None) => Self::Rv32Imf,
             (Rv32Im, ExtensionSpec::None) => Self::Rv32Im,
             (Rv32I, ExtensionSpec::Zve32xZvl128b) => Self::Rv32IZve32xZvl128b,
             (Rv32Im, ExtensionSpec::Zve32xZvl128b) => Self::Rv32ImZve32xZvl128b,

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+softfloat-sys = { version = "0.1.4", default-features = false, features = ["riscv"] }
 remu_simulator = { path = "../.." }
 remu_isa = { path = "../../../remu_isa" }
 remu_macro = { path = "../../../remu_macro" }

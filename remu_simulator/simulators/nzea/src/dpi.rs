@@ -36,6 +36,7 @@ pub trait NzeaDpi<W: BusWord> {
     fn dpi_read(&mut self, addr: usize) -> W;
     /// Masked write of one XLEN-wide bus word; `wstrb` bit i enables byte i.
     fn dpi_write(&mut self, addr: usize, data: W, wstrb: u32);
+    fn dpi_fp_trace(&mut self, pc: u32, inst: u32, meta: u32, data: u32);
     fn dpi_commit_trace(&mut self, msg: CommitMsg<W>);
     /// Level bitmap of the device-driven interrupt lines as the RTL sees them.
     fn dpi_irq_lines(&mut self, bits: u32);
@@ -78,6 +79,10 @@ where
 
     fn dpi_commit_trace(&mut self, msg: CommitMsg<W>) {
         self.push_commit_impl(msg);
+    }
+
+    fn dpi_fp_trace(&mut self, pc: u32, inst: u32, meta: u32, data: u32) {
+        self.note_fp_trace(pc, inst, meta, data);
     }
 
     fn dpi_irq_lines(&mut self, bits: u32) {
@@ -193,6 +198,7 @@ pub(crate) struct NzeaDpiOps {
     ),
     pub(crate) irq_lines: extern "C" fn(bits: u32),
     pub(crate) trap32: extern "C" fn(mepc: u32, mcause: u32, mstatus: u32, is_mret: u8),
+    pub(crate) fp_trace: extern "C" fn(u32, u32, u32, u32),
     pub(crate) trap64: extern "C" fn(mepc: u64, mcause: u64, mstatus: u64, is_mret: u8),
 }
 
@@ -205,6 +211,7 @@ pub(crate) static NZEA_DPI_OPS: NzeaDpiOps = NzeaDpiOps {
     commit64: dpi_commit64,
     irq_lines: dpi_irq_lines,
     trap32: dpi_trap32,
+    fp_trace: dpi_fp_trace,
     trap64: dpi_trap64,
 };
 
@@ -309,5 +316,12 @@ extern "C" fn dpi_trap32(mepc: u32, mcause: u32, mstatus: u32, is_mret: u8) {
 extern "C" fn dpi_trap64(mepc: u64, mcause: u64, mstatus: u64, is_mret: u8) {
     if let Some(p) = <u64 as DpiChannel>::get() {
         unsafe { (*p).dpi_trap_state(mepc, mcause, mstatus, is_mret != 0) };
+    }
+}
+
+extern "C" fn dpi_fp_trace(pc: u32, inst: u32, meta: u32, data: u32) {
+    if let Some(p) = <u32 as DpiChannel>::get() {
+        // Safety: the RV32 channel is registered exclusively for the current model evaluation.
+        unsafe { (*p).dpi_fp_trace(pc, inst, meta, data) };
     }
 }

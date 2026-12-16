@@ -108,8 +108,7 @@ fn op2<P: remu_state::StatePolicy, C: crate::ExecuteContext<P>>(
     let rs1_val = state.reg.gpr.raw_read(decoded.rs1.into());
     let rs2_val = state.reg.gpr.raw_read(decoded.rs2.into());
     let value = f(rs1_val, rs2_val);
-    let state = ctx.state_mut();
-    state.reg.gpr.raw_write(decoded.rd.into(), value);
+    ctx.write_gpr(decoded.rd, value);
     Ok(pc.wrapping_add(<<P as remu_state::StatePolicy>::ISA as IsaDef>::XLEN::from_u64(4)))
 }
 

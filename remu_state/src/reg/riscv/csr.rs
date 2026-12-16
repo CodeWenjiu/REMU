@@ -167,6 +167,12 @@ impl<C: VConfig> Csr<C> {
         self.priv_mode = prv;
     }
 
+    #[inline(always)]
+    pub fn set_mstatus_fs_dirty(&mut self) {
+        self.mstatus |= Self::MSTATUS_FS_MASK;
+        self.mstatus_refresh_sd();
+    }
+
     /// `mstatus.VS` field (0=Off, 1=Initial, 2=Clean, 3=Dirty).
     #[inline(always)]
     pub fn mstatus_vs(&self) -> u32 {

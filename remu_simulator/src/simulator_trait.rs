@@ -49,6 +49,13 @@ pub trait SimulatorCore<P: StatePolicy> {
         (result.is_ok(), result)
     }
 
+    /// Full RV32IMF boundary, including traps and terminating stores.
+    fn step_recorded<const TRACE: u64>(
+        &mut self,
+    ) -> (crate::Retirement, Result<(), SimulatorInnerError>) {
+        unreachable!("this backend does not support RV32IMF retirement records")
+    }
+
     /// Execute up to `max` steps in one batch. Default: loop over `step_once`.
     /// Simulators may override to hoist per-step boundary work (e.g. the PC
     /// sync) out of the inner loop. Must behave identically to `max` calls of

@@ -271,6 +271,7 @@ struct NzeaDpiOps {
                      uint8_t is_mmio);
     void (*irq_lines)(uint32_t bits);
     void (*trap32)(uint32_t mepc, uint32_t mcause, uint32_t mstatus, uint8_t is_mret);
+    void (*fp_trace)(uint32_t, uint32_t, uint32_t, uint32_t);
     void (*trap64)(uint64_t mepc, uint64_t mcause, uint64_t mstatus, uint8_t is_mret);
 };
 
@@ -284,13 +285,18 @@ static void dpi_no_commit64(uint64_t, uint8_t, uint32_t, uint64_t, uint32_t,
                             uint64_t, uint8_t) {}
 static void dpi_no_irq_lines(uint32_t) {}
 static void dpi_no_trap32(uint32_t, uint32_t, uint32_t, uint8_t) {}
+static void dpi_no_fp(uint32_t, uint32_t, uint32_t, uint32_t) {}
 static void dpi_no_trap64(uint64_t, uint64_t, uint64_t, uint8_t) {}
 
 static NzeaDpiOps g_dpi = {
     dpi_no_read32, dpi_no_write32, dpi_no_commit32,
     dpi_no_read64, dpi_no_write64, dpi_no_commit64,
-    dpi_no_irq_lines, dpi_no_trap32, dpi_no_trap64,
+    dpi_no_irq_lines, dpi_no_trap32, dpi_no_fp, dpi_no_trap64,
 };
+
+extern "C" void remu_fp_trace(int pc, int inst, int meta, int data) {
+    g_dpi.fp_trace(pc, inst, meta, data);
+}
 
 extern "C" void nzea_set_dpi_ops(const NzeaDpiOps* ops) {
     if (ops) {

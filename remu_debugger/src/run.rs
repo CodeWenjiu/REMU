@@ -112,6 +112,10 @@ impl RunOptions {
                 "cycles": m.and_then(|m| m.cycles),
                 "last_pc": m.and_then(|m| m.last_pc),
                 "simulation_ms": m.map(|m| m.elapsed.as_secs_f64() * 1000.0),
+                "rv32imf_checks": m.filter(|m|m.fp_difftest).map(|_|serde_json::json!({
+                    "checked":["pc","instruction","next_pc","gpr","trap","fp_trace","fpr","frm","fflags","mstatus.fs"],
+                    "unchecked":["memory_address","byte_mask","store_data","mmio"],
+                })),
                 "compared_commits": m.map(|m| m.compared),
                 "mmio_syncs": m.map(|m| m.mmio_syncs),
             }));
