@@ -35,6 +35,21 @@ pub trait SimulatorCore<P: StatePolicy> {
         Ok(())
     }
 
+    fn configure_capture(
+        &mut self,
+        _events: Option<Vec<crate::replay::Event>>,
+        _wave: Option<crate::replay::WaveWindow>,
+    ) {
+    }
+
+    fn finish_capture(&mut self) -> crate::replay::Capture {
+        Default::default()
+    }
+
+    fn replay_error(&self) -> Option<&str> {
+        None
+    }
+
     fn model_id(&self) -> Option<&str> {
         None
     }

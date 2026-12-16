@@ -9,4 +9,9 @@ pub struct MonitorOptions {
     pub progress: Option<Duration>,
     pub history: Option<usize>,
     pub capture: bool,
+    pub reset: bool,
+    pub wave: Option<remu_simulator::replay::WaveWindow>,
+    pub expected_model: Option<String>,
+    pub events: Option<Vec<remu_simulator::replay::Event>>,
+    pub digests: Option<Vec<u64>>,
 }

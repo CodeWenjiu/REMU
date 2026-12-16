@@ -28,12 +28,17 @@ pub struct RunSnapshot {
     pub stats: Option<serde_json::Value>,
     pub stats_error: Option<String>,
     pub mismatch: Option<serde_json::Value>,
+    pub capture: remu_simulator::replay::Capture,
+    pub digests: Vec<u64>,
+    pub digest_truncated: bool,
+    pub samples: Vec<(u64, u64, u64)>,
     pub history: std::collections::VecDeque<Commit>,
 }
 
 pub(super) struct RunMonitor {
     pub(super) options: MonitorOptions,
     pub(super) snapshot: RunSnapshot,
+    digest: std::hash::DefaultHasher,
     window: (Duration, u64, u64),
 }
 
@@ -42,6 +47,7 @@ impl RunMonitor {
         Self {
             options,
             snapshot: RunSnapshot::default(),
+            digest: Default::default(),
             window: Default::default(),
         }
     }
@@ -53,7 +59,7 @@ impl RunMonitor {
             if self.snapshot.history.len() == self.options.history.unwrap_or(64) {
                 self.snapshot.history.pop_front();
             }
-            self.snapshot.history.push_back(Commit {
+            let commit = Commit {
                 sequence: self.snapshot.commits,
                 pc,
                 cycle: self.snapshot.cycles,
@@ -61,8 +67,32 @@ impl RunMonitor {
                 gpr: record.and_then(|r| r.gpr),
                 fpr: record.and_then(|r| r.fp?.write),
                 comparison: "unchecked",
-            });
+            };
+            if self.options.reset {
+                use std::hash::{Hash, Hasher};
+                (pc, commit.cycle, commit.instruction, commit.gpr, commit.fpr)
+                    .hash(&mut self.digest);
+                if commit.sequence.is_multiple_of(256) {
+                    if self.snapshot.digests.len() < 1_048_576 {
+                        self.snapshot.digests.push(self.digest.finish());
+                    } else {
+                        self.snapshot.digest_truncated = true;
+                    }
+                }
+                if let (Some(w), Some(cycle)) = (&self.options.wave, commit.cycle)
+                    && (w.first..=w.last).contains(&cycle)
+                {
+                    self.snapshot
+                        .samples
+                        .push((commit.sequence, cycle, cycle - w.first));
+                }
+            }
+            self.snapshot.history.push_back(commit);
         }
+    }
+
+    pub(super) fn final_digest(&self) -> u64 {
+        std::hash::Hasher::finish(&self.digest)
     }
 
     pub(super) fn budget(&mut self, start: Instant) -> Option<&'static str> {

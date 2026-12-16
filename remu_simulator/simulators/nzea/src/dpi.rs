@@ -9,6 +9,7 @@
 //! 64-bit value and vice versa.
 
 use remu_isa::isa::IsaDef;
+use remu_simulator::replay::Input;
 use remu_simulator::{SimulatorCore, SimulatorPolicy};
 use remu_state::StatePolicy;
 use remu_state::bus::{BusError, BusWord};
@@ -53,8 +54,26 @@ where
 {
     #[inline(always)]
     fn dpi_read(&mut self, addr: usize) -> W {
+        let device = self.events.is_some() && self.state_mut().bus.is_device(addr);
+        if device
+            && let Some(log) = &mut self.events
+            && log.replaying()
+        {
+            return W::from_u64(log.observe(self.cycle_count, Input::Read { addr, data: 0 }));
+        }
         match self.state_mut().bus.read_word::<W>(addr) {
-            Ok(v) => v,
+            Ok(v) => {
+                if device && let Some(log) = &mut self.events {
+                    log.observe(
+                        self.cycle_count,
+                        Input::Read {
+                            addr,
+                            data: v.to_u64(),
+                        },
+                    );
+                }
+                v
+            }
             Err(e) => {
                 // A read the bus rejects (unmapped, unsupported width) must fail
                 // the run instead of reading as zero; `step_once` reports it.

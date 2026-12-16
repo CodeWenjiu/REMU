@@ -60,6 +60,25 @@ failure, and platform statistics when available. Use an existing parent director
 Any of these options enables strict completion checks. Plain batch mode keeps
 its debugging behavior.
 
+### Failure artifacts and reset replay
+
+Batch nzea difftest saves failures under `target/runs/<id>/`. Use `--artifacts DIR`
+for a fresh directory on every outcome and `--history N` to change the default
+64 retirements. The manifest indexes statistics, commit history and the first
+mismatch. A replay of a failure returns failure too. Check `replay_match`.
+
+For a single nzea core or tile with an ELF and `--startup continue` or
+`continue all`, repeat the original command with the same executable, node,
+inputs and model, adding `--replay DIR/manifest.json --artifacts NEW_DIR`.
+Optionally add `--wave-window 100..200` for inclusive cycles after reset.
+Run the manifest's Pulse query from NEW_DIR. For sample i the RTL retirement
+signals are stable at tick 2*i, immediately before rising tick 2*i+1.
+
+Replay supplies DPI device read data and verifies RTL interrupt transitions,
+retirement digests every 256 commits and the stop boundary. Check `replayable`.
+A truncated log, concurrent nodes, other startup scripts, host side effects
+and inputs outside DPI are outside the replay guarantee.
+
 ### Platforms
 
 remu supports multiple execution platforms for embedded apps:

@@ -17,7 +17,7 @@ pub use isa_dispatch::RemuIsaKind;
 pub use monitor::{Commit, RunSnapshot};
 pub use remu_simulator::{
     BackendArgKv, CpuOption, FuncCmd, PlatformConfig, SimulatorCore, SimulatorDut, SimulatorRef,
-    StatArgs, StatCmd, StatOutput,
+    StatArgs, StatCmd, StatOutput, replay,
 };
 pub use remu_simulator_nzea::SimulatorNzea;
 pub use remu_simulator_remu::SimulatorRemu;

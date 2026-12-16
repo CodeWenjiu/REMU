@@ -281,6 +281,10 @@ impl<I: IsaDef, O: BusObserver> Bus<I, O> {
         None
     }
 
+    pub fn is_device(&mut self, addr: usize) -> bool {
+        self.find_device_at(addr).is_some()
+    }
+
     /// Device whose window contains `addr` (the first byte of an access). Unlike
     /// [`find_device_mut`](Self::find_device_mut) this does not require the whole
     /// access to fit: an XLEN-wide access may start inside a narrower device

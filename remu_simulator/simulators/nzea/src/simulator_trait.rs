@@ -10,6 +10,7 @@ use dlopen2::wrapper::Container;
 use remu_state::{State, StateCmd, StateError, StatePolicy};
 use remu_types::{ExitCode, TraceFlags, TraceKind, TracerDyn};
 
+use remu_simulator::replay::{Capture, Event, EventLog, Input, WaveWindow};
 use remu_simulator::{
     BreakpointErrorKind, CpuOption, SimulatorCore, SimulatorDut, SimulatorInnerError,
     SimulatorPolicy, StatCmd, StatEntry, StatGroup, from_state_error,
@@ -177,7 +178,9 @@ where
     /// MMIO, unsupported width); consumed by step_once and reported, never dropped.
     pending_bus_error: Option<Box<BusError>>,
     /// Total clock cycles executed (each cycle() = one clock).
-    cycle_count: u64,
+    pub(crate) cycle_count: u64,
+    pub(crate) events: Option<Box<EventLog>>,
+    wave: Option<WaveWindow>,
     /// A design that streams no commits — an external subject — is stepped by
     /// the clock: one `step` is one cycle, and the watchdog feeds on cycles
     /// instead of on retired instructions.
@@ -271,6 +274,8 @@ where
             pending_bus_error: None,
             free_running: target.subject().is_some(),
             cycle_count: 0,
+            events: None,
+            wave: None,
             schema,
         }
     }
@@ -314,6 +319,27 @@ where
 
     fn step_once<const TRACE: u64>(&mut self) -> Result<(), SimulatorInnerError> {
         self.step_inner::<TRACE, false>()
+    }
+
+    fn configure_capture(&mut self, events: Option<Vec<Event>>, wave: Option<WaveWindow>) {
+        self.events = Some(Box::new(EventLog::new(events)));
+        self.wave = wave;
+    }
+
+    fn finish_capture(&mut self) -> Capture {
+        if self.wave.is_some() {
+            unsafe {
+                self.fns.trace_close(self.sim_ptr);
+            }
+        }
+        self.events
+            .as_ref()
+            .map(|log| log.captured.clone())
+            .unwrap_or_default()
+    }
+
+    fn replay_error(&self) -> Option<&str> {
+        self.events.as_ref()?.captured.error.as_deref()
     }
 
     fn model_id(&self) -> Option<&str> {
@@ -529,6 +555,11 @@ where
 
     /// Latch the device interrupt lines reported by the RTL.
     pub(crate) fn note_irq_lines(&mut self, bits: u32) {
+        if bits != self.live_irq
+            && let Some(log) = &mut self.events
+        {
+            log.observe(self.cycle_count, Input::Irq(bits));
+        }
         self.live_irq = bits;
     }
 
@@ -573,23 +604,47 @@ where
     /// Run one clock cycle (low + high phase). TRACE_CYCLE const selects whether to dump; trace_dump is DCE'd when false.
     fn cycle<const TRACE_CYCLE: u64>(&mut self) {
         self.cycle_count += 1;
+        let dump = TraceFlags::waveform(TRACE_CYCLE)
+            && IS_DUT
+            && self
+                .wave
+                .as_ref()
+                .is_none_or(|w| (w.first..=w.last).contains(&self.cycle_count));
+        if dump
+            && let Some(w) = &self.wave
+            && self.cycle_count == w.first
+        {
+            let path = CString::new(w.path.as_os_str().as_encoded_bytes()).unwrap();
+            unsafe {
+                self.fns
+                    .trace_open(self.sim_ptr, self.model_c.as_ptr(), path.as_ptr());
+            }
+        }
         let model_ptr = self.model_c.as_ptr();
         unsafe {
             if !P::ISA::HAS_F {
                 self.fns.set_clock(self.sim_ptr, model_ptr, 0);
                 self.fns.eval(self.sim_ptr, model_ptr);
             }
-            if TraceFlags::waveform(TRACE_CYCLE) && IS_DUT {
+            if dump {
                 self.fns.trace_dump(self.sim_ptr);
             }
             self.fns.set_clock(self.sim_ptr, model_ptr, 1);
             self.fns.eval(self.sim_ptr, model_ptr);
-            if TraceFlags::waveform(TRACE_CYCLE) && IS_DUT {
+            if dump {
                 self.fns.trace_dump(self.sim_ptr);
             }
             if P::ISA::HAS_F {
                 self.fns.set_clock(self.sim_ptr, model_ptr, 0);
                 self.fns.eval(self.sim_ptr, model_ptr);
+            }
+        }
+        if let Some(log) = &mut self.events
+            && log.replaying()
+        {
+            log.check(self.cycle_count);
+            if log.captured.error.is_some() {
+                self.interrupt.store(true, Ordering::Relaxed);
             }
         }
     }

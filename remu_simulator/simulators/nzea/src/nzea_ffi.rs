@@ -57,6 +57,8 @@ pub(crate) struct NzeaApi {
     #[dlopen2_name = "nzea_trace_open"]
     trace_open: unsafe extern "C" fn(sim: *mut c_void, model: *const i8, filename: *const i8),
 
+    #[dlopen2_name = "nzea_trace_close"]
+    trace_close: unsafe extern "C" fn(sim: *mut c_void),
     #[dlopen2_name = "nzea_trace_dump"]
     trace_dump: unsafe extern "C" fn(sim: *mut c_void),
 

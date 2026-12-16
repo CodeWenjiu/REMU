@@ -56,6 +56,22 @@ pub struct RunOptions {
     /// Number of recent retirements to retain (default 64).
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     pub history: Option<u32>,
+    /// Verify a single nzea execution from reset against a saved manifest.
+    #[arg(long, value_name = "MANIFEST")]
+    pub replay: Option<PathBuf>,
+    /// Capture an inclusive range of nzea cycles, numbered from 1.
+    #[arg(long, value_name="FIRST..LAST", value_parser=parse_window)]
+    pub wave_window: Option<(u64, u64)>,
+}
+
+fn parse_window(raw: &str) -> Result<(u64, u64), String> {
+    let (a, b) = raw.split_once("..").ok_or("expected FIRST..LAST")?;
+    let first = a.parse::<u64>().map_err(|_| "invalid first cycle")?;
+    let last = b.parse::<u64>().map_err(|_| "invalid last cycle")?;
+    if first == 0 || last < first {
+        return Err("expected 1 <= FIRST <= LAST".into());
+    }
+    Ok((first, last))
 }
 
 impl RunOptions {
@@ -71,24 +87,27 @@ impl RunOptions {
     }
 
     pub fn configure(&self, debuggers: &mut [Debugger]) -> Result<(), DebuggerError> {
-        self.configure_batch(debuggers, false)
+        self.configure_batch(debuggers, false, Default::default())
     }
 
     pub(crate) fn configure_batch(
         &self,
         debuggers: &mut [Debugger],
         capture: bool,
+        mut monitor: MonitorOptions,
     ) -> Result<(), DebuggerError> {
         if capture || self != &Self::default() {
             for (node, debugger) in debuggers.iter_mut().enumerate() {
+                let extra = std::mem::take(&mut monitor);
                 debugger.configure_run(MonitorOptions {
                     node,
-                    max_commits: self.max_commits,
-                    max_cycles: self.max_cycles,
+                    max_commits: self.max_commits.into_iter().chain(extra.max_commits).min(),
+                    max_cycles: self.max_cycles.into_iter().chain(extra.max_cycles).min(),
                     max_wall: self.max_wall_ms.map(Duration::from_millis),
                     progress: self.progress_ms.map(Duration::from_millis),
                     capture: capture || self.run_report.is_some() || self.history.is_some(),
                     history: self.history.map(|n| n as usize),
+                    ..extra
                 })?;
             }
         }

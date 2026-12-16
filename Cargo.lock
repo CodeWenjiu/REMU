@@ -4842,6 +4842,7 @@ dependencies = [
  "remu_macro",
  "remu_state",
  "remu_types",
+ "serde",
  "thiserror 2.0.21",
 ]
 

@@ -9,6 +9,7 @@ remu_macro = { path = "../remu_macro" }
 remu_types = { path = "../remu_types" }
 remu_state = { path = "../remu_state" }
 
+serde.workspace = true
 thiserror.workspace = true
 
 clap = { workspace = true, features = [ "derive", "color" ] }

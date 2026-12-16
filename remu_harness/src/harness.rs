@@ -55,16 +55,35 @@ impl<C: PlatformConfig> Harness<C> {
         self.run_state
     }
 
-    pub fn configure_run(&mut self, options: MonitorOptions) {
+    pub fn configure_run(&mut self, mut options: MonitorOptions) -> Result<(), HarnessError> {
+        if let Some(expected) = &options.expected_model
+            && self.dut_model.model_id() != Some(expected.as_str())
+        {
+            return Err(HarnessError::Stat(format!(
+                "replay model mismatch: expected {expected}, got {:?}",
+                self.dut_model.model_id()
+            )));
+        }
+        if options.reset {
+            self.dut_model
+                .configure_capture(options.events.take(), options.wave.clone());
+        }
         let mut monitor = RunMonitor::new(options);
         monitor.snapshot.fp_difftest =
             <C::Policy as StatePolicy>::ISA::HAS_F && <C::Ref as SimulatorRef<C::Policy>>::ENABLE;
         self.monitor = Some(Box::new(monitor));
+        Ok(())
     }
 
-    pub fn run_snapshot(&self) -> Option<RunSnapshot> {
+    pub fn run_snapshot(&mut self) -> Option<RunSnapshot> {
         let monitor = self.monitor.as_deref()?;
         let mut snapshot = monitor.snapshot.clone();
+        if monitor.options.reset {
+            snapshot.capture = self.dut_model.finish_capture();
+            if !snapshot.commits.is_multiple_of(256) {
+                snapshot.digests.push(monitor.final_digest());
+            }
+        }
         if monitor.options.capture && self.run_state != RunState::Idle {
             snapshot.model_id = self.dut_model.model_id().map(str::to_owned);
             match self
@@ -231,7 +250,14 @@ impl<C: PlatformConfig> Harness<C> {
             return Ok(RunOutcome::ProgramExit(code));
         }
         self.run_state = RunState::Running;
-        let trace = self.func.trace.flags.bits();
+        let mut trace = self.func.trace.flags.bits();
+        if self
+            .monitor
+            .as_ref()
+            .is_some_and(|m| m.options.wave.is_some())
+        {
+            trace |= TraceKind::Wavetrace.bit();
+        }
         let result = match trace {
             0 => self.run_steps_impl::<0>(max_steps),
             1 => self.run_steps_impl::<1>(max_steps),
@@ -366,12 +392,26 @@ impl<C: PlatformConfig> Harness<C> {
             };
             m.snapshot.cycles = self.dut_model.cycle_count();
             m.snapshot.boundary_pc = Some(pc);
+            if m.options.expected_model.is_some()
+                && let Some(e) = self.dut_model.replay_error()
+            {
+                return Err(HarnessError::Stat(e.to_owned()));
+            }
             if let Some(last) = record {
                 m.snapshot.instruction =
                     (last.trap.is_none_or(|cause| cause >> 31 == 0)).then_some(last.inst);
             }
             if retired {
                 m.record(pc, record);
+                if let Some(expected) = &m.options.digests
+                    && m.snapshot.commits.is_multiple_of(256)
+                    && expected.get(m.snapshot.digests.len() - 1) != m.snapshot.digests.last()
+                {
+                    return Err(HarnessError::Stat(format!(
+                        "replay digest diverged at commit {}, PC {pc:#x}",
+                        m.snapshot.commits
+                    )));
+                }
                 if matches!(result, Err(SimulatorInnerError::ProgramExit(_)))
                     && let Some(last) = m.snapshot.history.back_mut()
                 {

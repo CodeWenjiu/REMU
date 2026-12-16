@@ -1,6 +1,13 @@
 remu_macro::mod_pub!(crate, flow);
-remu_macro::mod_prv!(simulator_trait, error, func, stat, platform_config, retirement);
-remu_macro::mod_pub!(prelude);
+remu_macro::mod_prv!(
+    simulator_trait,
+    error,
+    func,
+    stat,
+    platform_config,
+    retirement
+);
+remu_macro::mod_pub!(prelude, replay);
 
 pub use error::{
     BreakpointErrorKind, DifftestMismatchList, RefErrorKind, SimulatorError, SimulatorInnerError,

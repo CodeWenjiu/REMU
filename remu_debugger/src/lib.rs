@@ -64,8 +64,7 @@ impl Debugger {
                 while let Ok(request) = rx.recv() {
                     let result = match request {
                         Request::Configure(options) => {
-                            harness.configure_run(options);
-                            Ok(RunOutcome::Done)
+                            harness.configure_run(options).map(|()| RunOutcome::Done)
                         }
                         Request::Snapshot(reply) => {
                             let _ = reply.send(harness.run_snapshot());
