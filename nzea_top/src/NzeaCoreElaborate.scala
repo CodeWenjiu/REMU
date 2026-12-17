@@ -46,4 +46,21 @@ object NzeaCoreElaborate:
             "--clockHz",
             parameter.clockHz.toString
         ) ++ parameter.bpu.toSeq.flatMap(bpu => Seq("--bpu", bpu.name))
-            ++ Seq("--lsqDepth", parameter.lsqDepth.toString)
+            ++ Seq(
+                "--lsqDepth",
+                parameter.lsqDepth.toString,
+                "--exec",
+                parameter.exec.name,
+                "--power",
+                parameter.power.name,
+                "--csrPath",
+                parameter.csrPath.name,
+                "--mem",
+                parameter.mem.name,
+                "--fpu",
+                parameter.fpu.name,
+                "--front",
+                parameter.front.name,
+                "--issue",
+                parameter.issue.name
+            )

@@ -4,7 +4,11 @@ import mainargs.TokensReader
 import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_cache.config.{CacheConfig, CacheStorageKind}
-import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig}
+import nzea_core.back.fp.FpuStyle
+import nzea_core.back.int.ExecPolicy
+import nzea_core.back.mem.MemPolicy
+import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig, CoreProfile, CsrPath, IssuePolicy, PowerPolicy}
+import nzea_core.front.FrontPolicy
 import nzea_core.isa.Isa
 import nzea_rtl.RtlFlow
 import nzea_rtl.stat.StatScope
@@ -29,7 +33,14 @@ case class NzeaTileParameter(
     dcache: Option[CacheConfig],
     tcm: Boolean,
     stats: StatScope,
-    externals: Seq[ExternalSpec]
+    externals: Seq[ExternalSpec],
+    exec: ExecPolicy,
+    power: PowerPolicy,
+    csrPath: CsrPath,
+    mem: MemPolicy,
+    fpu: FpuStyle,
+    front: FrontPolicy,
+    issue: IssuePolicy
 ) extends Parameter:
 
     /** What this tile builds: the flow's hardware minus the windows the level above answers. A name is a window's
@@ -68,18 +79,32 @@ object NzeaTileParameter:
       * rate a bridge-flow build ignores (no device hardware is built there), and no external windows — a level that
       * answers none is a level with nothing above it yet.
       */
-    def default: NzeaTileParameter = NzeaTileParameter(
-        config = CoreConfig(Isa("riscv32i"), 0x80000000L),
-        flow = RtlFlow.Verilator,
-        clockHz = 50000000,
-        bypass = BypassLevel.Execute,
-        bpu = Some(BpuConfig.baseline),
-        lsqDepth = 4,
-        icache = Some(CacheConfig.baseline(CacheStorageKind.Registers)),
-        dcache = Some(CacheConfig.baseline(CacheStorageKind.Registers)),
-        tcm = false,
-        stats = StatScope.root,
-        externals = Seq.empty
-    )
+    def forProfile(profile: CoreProfile): NzeaTileParameter =
+        val knobs = profile.resolve
+        val dcacheConfig = profile match
+            case CoreProfile.Baseline | CoreProfile.Area => CacheConfig.baseline(CacheStorageKind.Registers)
+            case _                                       => CacheConfig.writeBack(CacheStorageKind.Registers)
+        NzeaTileParameter(
+            config = CoreConfig(Isa("riscv32i"), 0x80000000L),
+            flow = RtlFlow.Verilator,
+            clockHz = 50000000,
+            bypass = knobs.bypass,
+            bpu = knobs.bpu,
+            lsqDepth = knobs.lsqDepth,
+            icache = Some(CacheConfig.baseline(CacheStorageKind.Registers)),
+            dcache = Some(dcacheConfig),
+            tcm = false,
+            stats = StatScope.root,
+            externals = Seq.empty,
+            exec = knobs.exec,
+            power = knobs.power,
+            csrPath = knobs.csrPath,
+            mem = knobs.mem,
+            fpu = knobs.fpu,
+            front = knobs.front,
+            issue = knobs.issue
+        )
+
+    def default: NzeaTileParameter = forProfile(CoreProfile.Baseline)
 
     given upickle.default.ReadWriter[NzeaTileParameter] = upickle.default.macroRW

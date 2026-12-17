@@ -1,4 +1,6 @@
-module Fp32Probe (
+module Fp32Probe #(
+    parameter PIPELINE = 0
+) (
     input clock, resetN, kill,
     input request,
     output ready,
@@ -13,7 +15,7 @@ module Fp32Probe (
     localparam ADD = 4, SUB = 5, MUL = 6, DIV = 7, SQRT = 8,
                EQ = 9, LT = 10, LE = 11, W = 12, WU = 13, FROM_W = 14, FROM_WU = 15;
     localparam IDLE = 0, RECODE = 1, EXEC = 2, MAC = 3, POST = 4,
-               DIVIDE = 5, ROUND = 6, PACK = 7, HOLD = 8;
+               DIVIDE = 5, ROUND = 6, PACK = 7, HOLD = 8, PREMUL = 9;
     localparam TININESS_AFTER = 1'b1;
     reg [3:0] state, op;
     reg [2:0] rm;
@@ -37,6 +39,7 @@ module Fp32Probe (
     wire [25:0] upper;
     mulAddRecFNToRaw_preMul #(8, 24) pre(TININESS_AFTER, signOp, ra, rb, rc, rm,
         ma, mb, mc, compact, exponent, distance, upper);
+    reg [23:0] savedMa, savedMb;
     reg [35:0] productLow, productHigh;
     reg [47:0] mulC;
     reg [48:0] sum;
@@ -120,13 +123,26 @@ module Fp32Probe (
                     state <= PACK;
                 end
                 default: begin
-                    productLow <= ma * mb[11:0];
-                    productHigh <= ma * mb[23:12];
-                    mulC <= mc;
-                    {savedCompact, savedExponent, savedDistance, savedUpper} <= {compact, exponent, distance, upper};
-                    state <= MAC;
+                    if (PIPELINE != 0) begin
+                        savedMa <= ma;
+                        savedMb <= mb;
+                        mulC <= mc;
+                        {savedCompact, savedExponent, savedDistance, savedUpper} <= {compact, exponent, distance, upper};
+                        state <= PREMUL;
+                    end else begin
+                        productLow <= ma * mb[11:0];
+                        productHigh <= ma * mb[23:12];
+                        mulC <= mc;
+                        {savedCompact, savedExponent, savedDistance, savedUpper} <= {compact, exponent, distance, upper};
+                        state <= MAC;
+                    end
                 end
             endcase
+            PREMUL: begin
+                productLow <= savedMa * savedMb[11:0];
+                productHigh <= savedMa * savedMb[23:12];
+                state <= MAC;
+            end
             MAC: begin
                 sum <= {13'b0, productLow} + {1'b0, productHigh, 12'b0} + {1'b0, mulC};
                 state <= POST;

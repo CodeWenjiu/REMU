@@ -1,6 +1,7 @@
 package nzea_core.middle
 
-import nzea_core.config.CoreConfig
+import nzea_core.back.fp.FpuStyle
+import nzea_core.config.{CoreConfig, CsrPath}
 import nzea_core.back.{BpUpdate, OpWindow}
 import nzea_core.isa.{Backend, CsrType, Gpr, Isa, Srcs}
 import nzea_core.middle.rf.{Arf, ArfParameter}
@@ -19,7 +20,15 @@ object MiddleTest extends TestSuite:
     private val config = CoreConfig(Isa("riscv32i"), 0x80000000L)
 
     private val module = Middle.moduleName(
-        MiddleParameter(Isa("riscv32i"), 0x80000000L, RtlFlow.Yosys, 0, StatScope.root)
+        MiddleParameter(
+            Isa("riscv32i"),
+            0x80000000L,
+            RtlFlow.Yosys,
+            0,
+            StatScope.root,
+            CsrPath.PerEntry,
+            FpuStyle.Serial
+        )
     )
 
     private def lower(): String =
@@ -39,7 +48,11 @@ object MiddleTest extends TestSuite:
                         "--lsqDepth",
                         "0",
                         "--stats",
-                        "root"
+                        "root",
+                        "--csrPath",
+                        CsrPath.PerEntry.name,
+                        "--fpu",
+                        FpuStyle.Serial.name
                     )
                 ),
             cfg => Middle.main(Array("design", cfg.toString))
@@ -55,12 +68,10 @@ object MiddleTest extends TestSuite:
         "moved_ready" -> 1,
         "moved_bits_pc" -> width,
         "moved_bits_next_pc" -> width,
-        "moved_bits_fall_through" -> width,
         "moved_bits_pht_count" -> BpUpdate.phtCountBits,
         "moved_bits_src_0" -> width,
         "moved_bits_src_1" -> width,
         "moved_bits_src_2" -> width,
-        "moved_bits_src_3" -> width,
         "moved_bits_backend" -> Backend.width,
         "moved_bits_op" -> OpWindow.width(config),
         "moved_bits_rd_index" -> Gpr.indexWidth,
@@ -121,7 +132,6 @@ object MiddleTest extends TestSuite:
                     "decoded_ready" -> 1,
                     "decoded_bits_pc" -> width,
                     "decoded_bits_next_pc" -> width,
-                    "decoded_bits_fall_through" -> width,
                     "decoded_bits_pht_count" -> BpUpdate.phtCountBits,
                     "decoded_bits_imm" -> width,
                     "decoded_bits_rd_index" -> Gpr.indexWidth,

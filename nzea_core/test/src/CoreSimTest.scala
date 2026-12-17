@@ -1,9 +1,11 @@
 package nzea_core
 
-import nzea_core.back.int.{DivOp, IntOp, MulOp}
+import nzea_core.back.fp.FpuStyle
+import nzea_core.back.int.{DivOp, ExecPolicy, IntOp, MulOp}
 import nzea_core.back.CorePlan
-import nzea_core.back.mem.{DbusUser, LsuOp, MemOp}
-import nzea_core.config.{BpuConfig, BpuStrategy, BypassLevel, Predecode, RasConfig}
+import nzea_core.back.mem.{DbusUser, LsuOp, MemOp, MemPolicy}
+import nzea_core.config.{BpuConfig, BpuStrategy, BypassLevel, CsrPath, IssuePolicy, PowerPolicy, Predecode, RasConfig}
+import nzea_core.front.FrontPolicy
 import nzea_core.front.ifu.IbusUser
 import nzea_core.isa.{Backend, Isa}
 import nzea_rtl.{DumpRegistry, Elaborate, Lowering, RtlFlow}
@@ -328,7 +330,14 @@ object CoreSimTest extends TestSuite:
                     bypass,
                     bpu,
                     depth,
-                    StatScope.root
+                    StatScope.root,
+                    ExecPolicy.baseline,
+                    PowerPolicy.baseline,
+                    CsrPath.PerEntry,
+                    MemPolicy.baseline,
+                    FpuStyle.Serial,
+                    FrontPolicy.baseline,
+                    IssuePolicy.Single
                 )
                 simulate(p, words, dir)
         finally os.remove.all(scratch)

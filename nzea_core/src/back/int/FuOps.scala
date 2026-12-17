@@ -3,10 +3,10 @@ package nzea_core.back.int
 import nzea_core.isa.{Isa, Xlen}
 import nzea_rtl.stdlib.*
 
-/** Op encodings of the integer path's FUs. Decode places one in the uop's shared `op` field, the backend slices it
-  * back out with `Encoding.take`, and the FU dispatches with `mux1H` over the raw field — the one-hot encodings below
-  * are load bearing. Each set answers with the configuration ([set]): the members an ISA adds are declared after the
-  * ones it shares, so a member keeps its code whether or not it exists and the field only widens.
+/** Op encodings of the integer path's FUs. Decode places one in the uop's shared `op` field, the backend slices it back
+  * out with `Encoding.take`, and the FU dispatches with `mux1H` over the raw field — the one-hot encodings below are
+  * load bearing. Each set answers with the configuration ([set]): the members an ISA adds are declared after the ones
+  * it shares, so a member keeps its code whether or not it exists and the field only widens.
   */
 
 /** ALU op: one-hot in declaration order, the RV64 word forms last — the same ops on the low word, sign-extended. */
@@ -38,8 +38,7 @@ object AluOp:
     private val base = Seq(Add, Sub, And, Or, Xor, Sll, Srl, Sra, Slt, Sltu)
     private val word = Seq(Addw, Subw, Sllw, Srlw, Sraw)
 
-    /** Where the word block starts: the bits the base ops occupy, and the distance from a base group to its word
-      * twin.
+    /** Where the word block starts: the bits the base ops occupy, and the distance from a base group to its word twin.
       */
     val baseWidth: Int = Encoding.width(base)
 
@@ -47,8 +46,8 @@ object AluOp:
 
 /** BRU op: one-hot, in the order the branch unit's `mux1H` reads it. */
 enum BruOp extends Encoding.OneHot:
-    case JAL
     case JALR
+    case JAL
     case BEQ
     case BNE
     case BLT
@@ -59,8 +58,8 @@ enum BruOp extends Encoding.OneHot:
 object BruOp:
     val width: Int = Encoding.width(values)
 
-/** MUL FU op: MUL, MULH, MULHSU, MULHU, then MULW, RV64's word form. Without M the set is empty: the unit is not
-  * built, so neither are its codes.
+/** MUL FU op: MUL, MULH, MULHSU, MULHU, then MULW, RV64's word form. Without M the set is empty: the unit is not built,
+  * so neither are its codes.
   */
 enum MulOp extends Encoding.OneHot:
     case Mul

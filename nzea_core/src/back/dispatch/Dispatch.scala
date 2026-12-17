@@ -8,11 +8,12 @@ import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.config.CoreConfig
-import nzea_core.isa.{Backend, Isa}
+import nzea_core.config.{CoreConfig, PowerPolicy}
+import nzea_core.isa.{Backend, Isa, Srcs}
+import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-case class DispatchParameter(isa: Isa, defaultPc: Long) extends Parameter:
+case class DispatchParameter(isa: Isa, defaultPc: Long, power: PowerPolicy) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
 
 given upickle.default.ReadWriter[DispatchParameter] = upickle.default.macroRW
@@ -62,12 +63,18 @@ object Dispatch extends Generator[DispatchParameter, DispatchLayers, DispatchIO,
         val uopFirst = io.issue.first
         val isMem = io.issue.bits.backend === Backend.MEM.lit.U(Backend.width)
 
-        io.int.issue.valid := uopValid & !isMem
+        val intActive = uopValid & !isMem
+        val memActive = uopValid & isMem
+        io.int.issue.valid := intActive
         io.int.issue.first := uopFirst & !isMem
         io.int.issue.bits :<= io.issue.bits
-        io.mem.issue.valid := uopValid & isMem
+        io.mem.issue.valid := memActive
         io.mem.issue.first := uopFirst & isMem
         io.mem.issue.bits :<= io.issue.bits
+        if parameter.power.operandIsolation then
+            io.mem.issue.bits.src.ref(0) := isMem ? (io.issue.bits.src.ref(0), 0.U(width))
+            io.mem.issue.bits.src.ref(1) := isMem ? (io.issue.bits.src.ref(1), 0.U(width))
+            io.mem.issue.bits.src.ref(2) := isMem ? (io.issue.bits.src.ref(2), 0.U(width))
 
         val complete = (io.int.done & !isMem) | (io.mem.done & isMem)
         val release = (io.int.done & !isMem) | (io.mem.slotRelease & isMem)

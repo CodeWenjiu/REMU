@@ -34,6 +34,7 @@ class BruInput(width: Int) extends Bundle:
     val rs2 = Aligned(UInt(width))
     val predNextPc = Aligned(UInt(width))
     val fallThrough = Aligned(UInt(width))
+    val jalrSum = Aligned(UInt(width))
 
 object BruInput:
 
@@ -50,13 +51,15 @@ object BruInput:
             TypeImpl
         ): Wire[BruInput] =
             val in = Wire(new BruInput(config.width))
-            in.op := Encoding.take(IntOp.set(config.isa).payload(u.op), BruOp.width)
-            in.base := u.src.ref(0)
+            val bruOp = Encoding.take(IntOp.set(config.isa).payload(u.op), BruOp.width)
+            in.op := bruOp
+            in.base := u.pc
             in.offset := u.src.ref(1)
-            in.rs1 := u.src.ref(2)
-            in.rs2 := u.src.ref(3)
+            in.rs1 := u.src.ref(0)
+            in.rs2 := u.src.ref(2)
             in.predNextPc := u.next_pc
-            in.fallThrough := u.fall_through
+            in.fallThrough := ExecSlot.fallThrough(u, config)
+            in.jalrSum := 0.U(config.width)
             in
 
 class BruIO(parameter: BruParameter) extends HWBundle(parameter):
@@ -87,9 +90,11 @@ object Bru extends Generator[BruParameter, BruLayers, BruIO, BruProbe]:
         val rs1Bits: Node[Bits] = Node(io.in.rs1.asBits)
         val rs2Bits: Node[Bits] = Node(io.in.rs2.asBits)
 
-        // JALR clears bit zero after addition. All PC-relative branch offsets are already even.
-        val sum = prefixAdder(io.in.base, io.in.offset, false.B, width)
-        val target = (Node(sum.asBits).bits(width - 1, 1) ## 0.B(1)).asUInt
+        // JALR clears bit zero after addition; its rs1+imm sum arrives in parallel from the ALU adder.
+        val isJalr = Node(op.asBits).bit(BruOp.JALR.ordinal)
+        val pcSum = prefixAdder(io.in.base, io.in.offset, false.B, width)
+        val rawTarget: Referable[UInt] = isJalr ? (io.in.jalrSum, pcSum)
+        val target = (Node(rawTarget.asBits).bits(width - 1, 1) ## 0.B(1)).asUInt
         val lessU = lessThan(io.in.rs1, io.in.rs2, width)
         val signDiff: Referable[Bool] = rs1Bits.bit(width - 1) ^ rs2Bits.bit(width - 1)
         val equal: Referable[Bool] = io.in.rs1 === io.in.rs2
@@ -104,7 +109,9 @@ object Bru extends Generator[BruParameter, BruLayers, BruIO, BruProbe]:
         io.nextPc := taken ? (target, io.in.fallThrough)
 
         val predicted = io.in.predNextPc
-        val tgtMismatch = Node(predicted.asBits).bit(0) | !sumMatches(io.in.base, io.in.offset, predicted, width, 1)
+        val pcMismatch = !sumMatches(io.in.base, io.in.offset, predicted, width, 1)
+        val jalrMismatch = !sumMatches(io.in.rs1, io.in.offset, predicted, width, 1)
+        val tgtMismatch = Node(predicted.asBits).bit(0) | (isJalr ? (jalrMismatch, pcMismatch))
         val fallMismatch: Referable[Bool] = io.in.fallThrough =/= io.in.predNextPc
         val mispredict: Referable[Bool] = taken ? (tgtMismatch, fallMismatch)
         io.mispredict := mispredict

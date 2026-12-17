@@ -17,11 +17,11 @@ module long_result #(
         .clock(clock), .resetN(resetN), .memDrained(1'b1),
         .path_issue_valid(valid), .path_issue_first(valid),
         .path_issue_bits_pc(XLEN'(0)), .path_issue_bits_next_pc(XLEN'(0)),
-        .path_issue_bits_fall_through(XLEN'(0)), .path_issue_bits_pht_count(2'b0),
+        .path_issue_bits_pht_count(2'b0),
         .path_issue_bits_backend(1'b0), .path_issue_bits_op(op),
         .path_issue_bits_rd_index(5'b0), .path_issue_bits_csr_type(3'b0),
         .path_issue_bits_src_0(a), .path_issue_bits_src_1(b),
-        .path_issue_bits_src_2(XLEN'(0)), .path_issue_bits_src_3(XLEN'(0)),
+        .path_issue_bits_src_2(XLEN'(0)),
         .path_done(done), .long_ready(ready), .long_tag(tag), .long_kill(kill),
         .long_accepted(accepted), .long_result_valid(result_valid),
         .long_result_bits_tag(result_tag), .long_result_bits_data(result_data)

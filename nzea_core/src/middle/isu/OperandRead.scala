@@ -7,7 +7,7 @@ import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.config.CoreConfig
+import nzea_core.config.{CoreConfig, CsrPath}
 import nzea_core.back.{ForwardBus, ForwardParameter}
 import nzea_core.front.idu.IduOut
 import nzea_core.isa.{CsrType, Gpr, Isa, Operand, Srcs}
@@ -15,7 +15,7 @@ import nzea_core.middle.rf.CsrPort
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-case class OperandReadParameter(isa: Isa, defaultPc: Long, lsqDepth: Int) extends Parameter:
+case class OperandReadParameter(isa: Isa, defaultPc: Long, lsqDepth: Int, csrPath: CsrPath) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
 
     val offerCount: Int = ForwardParameter.offerCount(lsqDepth)
@@ -46,7 +46,6 @@ class OperandReadIO(parameter: OperandReadParameter) extends HWBundle(parameter)
     val src_a = Aligned(UInt(width))
     val src_b = Aligned(UInt(width))
     val src_c = Aligned(UInt(width))
-    val src_d = Aligned(UInt(width))
 
     /** The CSR read's resolution: the code the payload's address names — none unless the form names the CSR, so the
       * code rides only where it means something.
@@ -101,7 +100,7 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
 
         /** Whether any of the payload's slots reads the given register — what the network's wait term is gated by. */
         def readsRegister(target: Operand): Referable[Bool] =
-            readsSlot(_.a, target) | readsSlot(_.b, target) | readsSlot(_.c, target) | readsSlot(_.d, target)
+            readsSlot(_.a, target) | readsSlot(_.b, target) | readsSlot(_.c, target)
 
         /** One read's answer, resolved against the column: the first armed offer that names the register wins — the
           * column's own order is the priority, no comparison — and the port's value is the last resort behind it.
@@ -145,21 +144,18 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
                 val csrBusy = (0 until parameter.offerCount)
                     .map { i =>
                         val csr = io.forward.csr_offers.ref(i)
-                        csr.valid & (csr.index === csrCode)
+                        parameter.csrPath match
+                            case CsrPath.PerEntry => csr.valid & (csr.index === csrCode)
+                            case CsrPath.Sideband => csr.valid
                     }
                     .reduce(_ | _)
                 readsCsr & csrBusy
 
-        def placeOperands(): (Referable[UInt], Referable[UInt], Referable[UInt], Referable[UInt]) =
+        def placeOperands(): (Referable[UInt], Referable[UInt], Referable[UInt]) =
             val dec = io.decoded
             io.rs1_index := dec.rs1_index
             io.rs2_index := dec.rs2_index
-            // The file's answer feeds the form resolve; the network's does not — a slot whose form reads Rs1/Rs2
-            // takes it straight. The hit terms are the forms that read that register in that slot: one OR of form bits
-            // each, off the decode's register, so the forwarding path is [offer, one mux] and the resolve stays off
-            // it. Which read a slot takes is the form's own answer — the form decides where each register goes — so
-            // the wake follows the operand the slot names, never a fixed slot.
-            val (srcA, srcB, srcC, srcD) = Srcs.resolve(
+            val (srcA, srcB, srcC) = Srcs.resolve(
                 dec.srcs,
                 Seq[(Operand, Referable[UInt])](
                     Operand.Rs1 -> io.rs1_data,
@@ -172,9 +168,6 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
                 width
             )
 
-            /** One slot placed: the file's answer, or the wake of the register the form names for that slot. A slot
-              * names one source, so the tests are exclusive and the muxes are one select.
-              */
             def placeSlot(pick: Srcs => Operand, src: Referable[UInt]): Referable[UInt] =
                 val fromRs1 = readsSlot(pick, Operand.Rs1) & wake1.from_net
                 val fromRs2 = readsSlot(pick, Operand.Rs2) & wake2.from_net
@@ -182,21 +175,17 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
                     if parameter.lsqDepth == 0 then readsSlot(pick, Operand.Csr) & csrWake.from_net else false.B
                 fromRs1 ? (wake1.value, fromRs2 ? (wake2.value, fromCsr ? (csrWake.value, src)))
 
-            (placeSlot(_.a, srcA), placeSlot(_.b, srcB), placeSlot(_.c, srcC), placeSlot(_.d, srcD))
+            (placeSlot(_.a, srcA), placeSlot(_.b, srcB), placeSlot(_.c, srcC))
 
-        /** The read is placeable when nothing it reads is held back — the operand form is the only gate: a slot no
-          * register or CSR feeds owes no wait.
-          */
         def operandsReady(): Referable[Bool] =
             val reads1 = readsRegister(Operand.Rs1)
             val reads2 = readsRegister(Operand.Rs2)
             !(reads1 & !wake1.ready) & !(reads2 & !wake2.ready) & !(readsCsr & !csrWake.ready)
 
-        val (srcA, srcB, srcC, srcD) = placeOperands()
+        val (srcA, srcB, srcC) = placeOperands()
         io.src_a := srcA
         io.src_b := srcB
         io.src_c := srcC
-        io.src_d := srcD
         io.csr_read.addr := io.decoded.csr_addr
         io.csr_type := readsCsr ? (csrCode, CsrType.None.lit.U(CsrType.width))
         io.ready := operandsReady() & !csrDestinationBusy

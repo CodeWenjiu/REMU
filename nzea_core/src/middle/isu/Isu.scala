@@ -8,9 +8,9 @@ import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.back.fp.{FpIssue, FpIssueParameter}
+import nzea_core.back.fp.{FpIssue, FpIssueParameter, FpuStyle}
 import nzea_sideband.FpTrace
-import nzea_core.config.CoreConfig
+import nzea_core.config.{CoreConfig, CsrPath}
 import nzea_core.front.idu.IduOut
 import nzea_core.isa.{Gpr, Isa}
 import nzea_core.back.{ExecSlot, ForwardBus, ForwardParameter}
@@ -26,7 +26,9 @@ case class IsuParameter(
     defaultPc: Long,
     flow: RtlFlow,
     lsqDepth: Int,
-    stats: StatScope
+    stats: StatScope,
+    csrPath: CsrPath,
+    fpu: FpuStyle
 ) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
 
@@ -80,7 +82,9 @@ object Isu extends Generator[IsuParameter, IsuLayers, IsuIO, IsuProbe]:
         given ResetScope = ResetScope.syncActiveLow(io.resetN)
 
         val read =
-            OperandRead.instantiate(OperandReadParameter(parameter.isa, parameter.defaultPc, parameter.lsqDepth))
+            OperandRead.instantiate(
+                OperandReadParameter(parameter.isa, parameter.defaultPc, parameter.lsqDepth, parameter.csrPath)
+            )
 
         read.io.clock := io.clock
         read.io.resetN := io.resetN
@@ -98,23 +102,28 @@ object Isu extends Generator[IsuParameter, IsuLayers, IsuIO, IsuProbe]:
         val dec = io.decoded.bits
         io.moved.bits.pc := dec.pc
         io.moved.bits.next_pc := dec.next_pc
-        io.moved.bits.fall_through := dec.fall_through
+        io.moved.bits.is_rvc.zip(dec.is_rvc).foreach((o, i) => o := i)
         io.moved.bits.pht_count := dec.pht_count
         val permitted: Referable[Bool] = if parameter.isa.hasF then
             nzea_rtl.DumpRegistry.onEmit("fp32")(FpIssue.emit)
-            val fp = FpIssue.instantiate(FpIssueParameter())
-            val width = log2Ceil(parameter.lsqDepth + 4)
+            val fp = FpIssue.instantiate(FpIssueParameter(parameter.fpu))
+            val width = 5
             val outstanding = RegInit(0.U(width))
             val commit = io.commit.get
             val issued = io.moved.fire
             when(issued & !commit) { outstanding := constAdder(outstanding, 1, width) }
             when(commit & !issued) { outstanding := subWrap(outstanding, 1.U(width), width) }
             when(io.flush.get) { outstanding := 0.U(width) }
+            val csrBusy = (0 until parameter.offerCount)
+                .map(i => io.forward.csr_offers.ref(i).valid)
+                .foldLeft(false.B: Referable[Bool])(_ | _)
             fp.io.clock := io.clock
             fp.io.resetN := io.resetN
             fp.io.flush := io.flush.get
             fp.io.valid := io.decoded.valid
             fp.io.drained := outstanding === 0.U(width)
+            fp.io.csrBusy := csrBusy
+            fp.io.outstanding := outstanding
             fp.io.issue := issued
             fp.io.commit := commit
             fp.io.enabled := io.fp_enabled.get
@@ -140,7 +149,6 @@ object Isu extends Generator[IsuParameter, IsuLayers, IsuIO, IsuProbe]:
             io.moved.bits.src.ref(1) := read.io.src_b
             io.moved.bits.src.ref(2) := read.io.src_c
             true.B
-        io.moved.bits.src.ref(3) := read.io.src_d
         io.moved.bits.backend := dec.backend
         io.moved.bits.op := dec.op
         io.moved.bits.rd_index := dec.rd_index

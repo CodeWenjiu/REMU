@@ -6,7 +6,11 @@ import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig}
+import nzea_core.back.fp.FpuStyle
+import nzea_core.back.int.ExecPolicy
+import nzea_core.back.mem.MemPolicy
+import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig, CsrPath, IssuePolicy, PowerPolicy}
+import nzea_core.front.FrontPolicy
 import nzea_core.isa.Isa
 import nzea_device.devices.{FinisherPins, UartPins}
 import nzea_fpga.boards.lxb_artix7.{BoardClock, BoardXdc}
@@ -108,7 +112,14 @@ object Top extends Generator[TopParameter, TopLayers, TopIO, TopProbe]:
         dcache = None,
         tcm = false,
         stats = StatScope.root,
-        externals = externals
+        externals = externals,
+        exec = ExecPolicy.baseline,
+        power = PowerPolicy.baseline,
+        csrPath = CsrPath.PerEntry,
+        mem = MemPolicy.baseline,
+        fpu = FpuStyle.Serial,
+        front = FrontPolicy.baseline,
+        issue = IssuePolicy.Single
     )
 
     private val windowMap = NzeaTile.fabricMap(tileParameter)

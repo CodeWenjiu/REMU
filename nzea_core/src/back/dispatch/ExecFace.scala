@@ -5,7 +5,7 @@ import me.jiuyang.stdlib.default.given
 import me.jiuyang.zaozi.{ConstructorApi, TypeImpl}
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.back.mem.{DbusUser, LsuData, QueueResponse}
+import nzea_core.back.mem.{DbusUser, LsuData, MemPolicy, QueueResponse}
 import nzea_core.config.CoreConfig
 import nzea_core.isa.CsrType
 
@@ -52,13 +52,16 @@ class LongPort(width: Int, tagWidth: Int) extends Bundle:
     val accepted = Aligned(Bool())
     val result = Aligned(ValidIO(new TaggedResult(width, tagWidth)))
 
-/** The queue's face, between the memory path and the completion path. */
-class QueueFace(config: CoreConfig) extends Bundle:
+class QueueFace(config: CoreConfig, mem: MemPolicy, lsqDepth: Int) extends Bundle:
     val reqTag = Flipped(UInt(DbusUser.tagWidth))
-    val offset = Flipped(UInt(LsuData.offsetWidth(config.width)))
+    val offset = Option.when(!mem.lsuFormatInLsu)(Flipped(UInt(LsuData.offsetWidth(config.width))))
 
     val resp = Flipped(ValidIO(new QueueResponse(config.width)))
 
     val canAccept = Aligned(Bool())
     val flushRisk = Aligned(Bool())
     val irrevocable = Aligned(Bool())
+
+    val storePush = Option.when(mem.storeBufferDepth > 0)(Flipped(Bool()))
+    val commitStore = Option.when(mem.storeBufferDepth > 0)(Aligned(Bool()))
+    val flush = Option.when(mem.storeBufferDepth > 0 || (mem.lsuFormatInLsu && lsqDepth > 0))(Aligned(Bool()))

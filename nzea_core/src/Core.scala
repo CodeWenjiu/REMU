@@ -8,11 +8,13 @@ import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig}
+import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig, CsrPath, IssuePolicy, PowerPolicy}
 import nzea_core.stats.Regions
-import nzea_core.back.{Back, BackParameter, CompletionPlan}
-import nzea_core.back.mem.MemPath
-import nzea_core.front.{Front, FrontParameter}
+import nzea_core.back.{Back, BackParameter, CompletionPlan, CorePlan}
+import nzea_core.back.fp.FpuStyle
+import nzea_core.back.int.ExecPolicy
+import nzea_core.back.mem.{MemPath, MemPolicy}
+import nzea_core.front.{Front, FrontParameter, FrontPolicy}
 import nzea_core.front.ifu.Ifu
 import nzea_core.isa.{CsrType, Gpr, Isa}
 import nzea_core.middle.{Middle, MiddleParameter}
@@ -31,10 +33,18 @@ case class CoreParameter(
     bypass: BypassLevel,
     bpu: Option[BpuConfig],
     lsqDepth: Int,
-    stats: StatScope
+    stats: StatScope,
+    exec: ExecPolicy,
+    power: PowerPolicy,
+    csrPath: CsrPath,
+    mem: MemPolicy,
+    fpu: FpuStyle,
+    front: FrontPolicy,
+    issue: IssuePolicy
 ) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
     val completion = CompletionPlan(lsqDepth)
+    val plan: CorePlan = CorePlan(config, exec, mem, fpu, issue)
 
 given upickle.default.ReadWriter[CoreParameter] = upickle.default.macroRW
 
@@ -73,7 +83,7 @@ object Core extends Generator[CoreParameter, CoreLayers, CoreIO, CoreProbe]:
         given ResetScope = ResetScope.syncActiveLow(io.resetN)
 
         val c = parameter.config
-        val front = Front.instantiate(FrontParameter(c.isa, c.defaultPc, parameter.bpu))
+        val front = Front.instantiate(FrontParameter(c.isa, c.defaultPc, parameter.bpu, parameter.front))
         val middle =
             Middle.instantiate(
                 MiddleParameter(
@@ -81,7 +91,9 @@ object Core extends Generator[CoreParameter, CoreLayers, CoreIO, CoreProbe]:
                     c.defaultPc,
                     parameter.flow,
                     parameter.lsqDepth,
-                    parameter.stats
+                    parameter.stats,
+                    parameter.csrPath,
+                    parameter.fpu
                 )
             )
         val back =
@@ -94,7 +106,11 @@ object Core extends Generator[CoreParameter, CoreLayers, CoreIO, CoreProbe]:
                     parameter.bpu,
                     parameter.lsqDepth,
                     parameter.mmioRanges,
-                    parameter.stats
+                    parameter.stats,
+                    parameter.exec,
+                    parameter.power,
+                    parameter.csrPath,
+                    parameter.mem
                 )
             )
 

@@ -12,7 +12,7 @@ import nzea_core.isa.Isa
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-case class AluParameter(isa: Isa, defaultPc: Long) extends Parameter:
+case class AluParameter(isa: Isa, defaultPc: Long, style: AluStyle) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
 
 given upickle.default.ReadWriter[AluParameter] = upickle.default.macroRW
@@ -48,6 +48,7 @@ object AluInput:
 class AluIO(parameter: AluParameter) extends HWBundle(parameter):
     val in = Flipped(new AluInput(parameter.config))
     val data = Aligned(UInt(parameter.config.width))
+    val sum = Aligned(UInt(parameter.config.width))
 
 class AluProbe(parameter: AluParameter) extends DVBundle[AluParameter, AluLayers](parameter)
 
@@ -93,39 +94,87 @@ object Alu extends Generator[AluParameter, AluLayers, AluIO, AluProbe]:
         val signFill: Node[Bits] = fill(width, aBitsFull.bit(width - 1))
         val wordFill: Node[Bits] = fill(wordWidth, aBitsFull.bit(wordWidth - 1))
 
-        // Tree shifters, not barrel shifters: selecting a constant shift is free rewiring, so only the select network is
-        // left. Arithmetic right shift rides on the logical one: a signed constant shift folds back into a logical shift
-        // (the sign is dropped), so the fill is explicit, as a tree of constant masks.
-        val sll: Node[UInt] =
-            muxTree(shamt, (0 until width).map(i => (aBits.asUInt << i).asBits.bits(width - 1, 0).asUInt))
-        val srl: Node[UInt] =
-            muxTree(shamt, (0 until width).map(i => (aBits.asUInt >> i).asBits.pad(width).asUInt))
-        val sra: Node[UInt] = muxTree(
-            shamt,
-            (0 until width).map: i =>
-                val fullMask = if i == 0 then BigInt(0) else ((BigInt(1) << i) - 1) << (width - i)
-                val fill =
-                    if hasWord then
-                        val wordMask =
-                            if i == 0 || i >= wordWidth then BigInt(0) else ((BigInt(1) << i) - 1) << (wordWidth - i)
-                        wordSel ? ((wordMask.U(width).asBits & wordFill), (fullMask.U(width).asBits & signFill))
-                    else (fullMask.U(width).asBits & signFill)
-                ((aBits.asUInt >> i).asBits.pad(width) | fill).asUInt
-        )
+        val signDiff: Referable[Bool] = aBitsFull.bit(width - 1) ^ bBits.bit(width - 1)
 
-        val add = prefixAdder(io.in.opA, io.in.opB, false.B, width)
-        val sub = prefixAdder(io.in.opA, (~bBits).asUInt, true.B, width)
-        // The compares are borrow scans, not the `<` primitive: left to synthesis the primitive serializes into a one-gate-
-        // per-bit borrow ripple (see `lessThan`), which is what put the execute loop's longest cone on this class. The
-        // one-bit answer is zero-extended by concatenation: `? (1, 0)` would spend two more gates on the cone for a value
-        // that is a wire.
-        val sltu = Node(BigInt(0).B(width - 1) ## lessThan(io.in.opA, io.in.opB, width).asBits)
-        // Signed: when the signs differ the negative side is the smaller; otherwise the words order like unsigned.
-        val signDiff: Referable[Bool] = aBits.bit(width - 1) ^ bBits.bit(width - 1)
-        val slt = Node(
-            BigInt(0)
-                .B(width - 1) ## (signDiff ? (aBits.bit(width - 1), lessThan(aBits.asUInt, bBits.asUInt, width))).asBits
-        )
+        val (add, sub, sll, srl, sra, slt, sltu): (
+            Node[UInt],
+            Node[UInt],
+            Node[UInt],
+            Node[UInt],
+            Node[UInt],
+            Node[Bits],
+            Node[Bits]
+        ) = parameter.style match
+            case AluStyle.Fast =>
+                val sllF: Node[UInt] =
+                    muxTree(shamt, (0 until width).map(i => (aBits.asUInt << i).asBits.bits(width - 1, 0).asUInt))
+                val srlF: Node[UInt] =
+                    muxTree(shamt, (0 until width).map(i => (aBits.asUInt >> i).asBits.pad(width).asUInt))
+                val sraF: Node[UInt] = muxTree(
+                    shamt,
+                    (0 until width).map: i =>
+                        val fullMask = if i == 0 then BigInt(0) else ((BigInt(1) << i) - 1) << (width - i)
+                        val fillMask =
+                            if hasWord then
+                                val wordMask =
+                                    if i == 0 || i >= wordWidth then BigInt(0)
+                                    else ((BigInt(1) << i) - 1) << (wordWidth - i)
+                                wordSel ? ((wordMask.U(width).asBits & wordFill), (fullMask.U(width).asBits & signFill))
+                            else (fullMask.U(width).asBits & signFill)
+                        ((aBits.asUInt >> i).asBits.pad(width) | fillMask).asUInt
+                )
+                val addF = prefixAdder(io.in.opA, io.in.opB, false.B, width)
+                val subF = prefixAdder(io.in.opA, (~bBits).asUInt, true.B, width)
+                val sltuF = Node(BigInt(0).B(width - 1) ## lessThan(io.in.opA, io.in.opB, width).asBits)
+                val sltF = Node(
+                    BigInt(0)
+                        .B(width - 1) ## (signDiff ? (
+                        aBits.bit(width - 1),
+                        lessThan(aBits.asUInt, bBits.asUInt, width)
+                    )).asBits
+                )
+                (addF, subF, sllF, srlF, sraF, sltF, sltuF)
+
+            case AluStyle.Compact =>
+                def reverseBits(x: Node[Bits]): Node[Bits] =
+                    (0 until width).map(i => x.bit(i).asBits).reduce(_ ## _)
+
+                val isSll: Referable[Bool] =
+                    opBits.bit(AluOp.Sll.ordinal) | (if hasWord then opBits.bit(AluOp.Sllw.ordinal) else false.B)
+                val isSra: Referable[Bool] =
+                    opBits.bit(AluOp.Sra.ordinal) | (if hasWord then opBits.bit(AluOp.Sraw.ordinal) else false.B)
+                val shiftSign: Referable[Bool] =
+                    if hasWord then wordSel ? (aBitsFull.bit(wordWidth - 1), aBitsFull.bit(width - 1))
+                    else aBitsFull.bit(width - 1)
+                val fillBit: Node[Bool] = Node(!isSll & isSra & shiftSign)
+                val shiftRightSrc: Node[Bits] =
+                    if hasWord then
+                        wordSel ? (
+                            (fill(width - wordWidth, isSra & aBitsFull.bit(wordWidth - 1)) ##
+                                aBitsFull.bits(wordWidth - 1, 0)),
+                            aBitsFull
+                        )
+                    else aBitsFull
+                val shiftIn: Node[Bits] = isSll ? (reverseBits(aBits), shiftRightSrc)
+                val shamtBits: Node[Bits] = Node(shamt.asBits)
+                val shiftedRight: Node[Bits] = (0 until log2Ceil(width)).foldLeft(shiftIn) { (cur, stage) =>
+                    val dist = 1 << stage
+                    val next: Node[Bits] = Node(fill(dist, fillBit) ## cur.bits(width - 1, dist))
+                    shamtBits.bit(stage) ? (next, cur)
+                }
+                val sllC: Node[UInt] = reverseBits(shiftedRight).asUInt
+                val srC: Node[UInt] = shiftedRight.asUInt
+
+                val isSub: Referable[Bool] =
+                    opBits.bit(AluOp.Sub.ordinal) | (if hasWord then opBits.bit(AluOp.Subw.ordinal) else false.B)
+                val isCmp: Referable[Bool] = opBits.bit(AluOp.Slt.ordinal) | opBits.bit(AluOp.Sltu.ordinal)
+                val doSub: Node[Bool] = Node(isSub | isCmp)
+                val bEff: Node[UInt] = doSub ? (Node(~bBits).asUInt, io.in.opB)
+                val (addSub, carryOut) = prefixAdderCarry(io.in.opA, bEff, doSub, width)
+                val unsignedLt: Node[Bool] = Node(!carryOut)
+                val sltuC = Node(BigInt(0).B(width - 1) ## unsignedLt.asBits)
+                val sltC = Node(BigInt(0).B(width - 1) ## (signDiff ? (aBitsFull.bit(width - 1), unsignedLt)).asBits)
+                (addSub, addSub, sllC, srC, srC, sltC, sltuC)
 
         // The result: one flat one-hot select. No group/class decode sits between the values and the select — every
         // value is built and gated by its own bit, and the gates are ORed as one balanced tree: one selection cone
@@ -155,4 +204,5 @@ object Alu extends Generator[AluParameter, AluLayers, AluIO, AluProbe]:
             ops.variants.zipWithIndex.forall { case (v, i) => v.ordinal == i },
             "the flat select reads the op field positionally; a gated set must only drop a trailing block"
         )
+        io.sum := add
         io.data := mux1H(opBits.asUInt, values, width).asUInt

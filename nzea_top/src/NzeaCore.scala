@@ -46,6 +46,7 @@ class NzeaCoreIO(parameter: NzeaCoreParameter) extends HWBundle(parameter):
         Option.when(!parameter.flow.bridges)(Aligned(MemPath.dbusType(parameter.config.core)))
 
     val fp_trace = Option.when(parameter.config.core.isa.hasF)(Aligned(ValidIO(new nzea_sideband.FpTrace)))
+
     val commit_msg: Option[BundleField[ValidIO[CommitTrace]]] =
         Option.when(!parameter.flow.bridges)(
             Aligned(ValidIO(new CommitTrace(width, Gpr.indexWidth, CsrType.addrWidth)))
@@ -84,7 +85,14 @@ object NzeaCore extends Generator[NzeaCoreParameter, NzeaCoreLayers, NzeaCoreIO,
                     parameter.bypass,
                     parameter.bpu,
                     parameter.lsqDepth,
-                    parameter.stats.child(Core.Source)
+                    parameter.stats.child(Core.Source),
+                    parameter.exec,
+                    parameter.power,
+                    parameter.csrPath,
+                    parameter.mem,
+                    parameter.fpu,
+                    parameter.front,
+                    parameter.issue
                 )
             )
         io.fp_trace.zip(core.io.fp_trace).foreach((out, trace) => out :<= trace)

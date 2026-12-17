@@ -38,8 +38,8 @@ class ICacheProbe(parameter: CacheParameter) extends DVBundle[CacheParameter, IC
 
 /** The instruction cache: a [[CacheBank]] behind the fetch's own hit path, and nothing else. What is this cache's own
   * is the port it answers on: a read-only top (the type says it never writes, so no store rides along), a load-only
-  * answer, and the boundary that keeps the fabric's ready out of the pipeline. A request outside the cacheable windows is
-  * a miss the bank serves with a single beat and installs nothing of.
+  * answer, and the boundary that keeps the fabric's ready out of the pipeline. A request outside the cacheable windows
+  * is a miss the bank serves with a single beat and installs nothing of.
   */
 @generator
 object ICache extends Generator[CacheParameter, ICacheLayers, ICacheIO, ICacheProbe]:
@@ -85,6 +85,7 @@ object ICache extends Generator[CacheParameter, ICacheLayers, ICacheIO, ICachePr
         bank.io.hitWay := stage.way
         bank.io.engineFree := true.B
         bank.io.wrValid := false.B
+        bank.io.wrDirty := false.B
         bank.io.wrSet := 0.U(idxBits)
         bank.io.wrWay := 0.U(wayBits)
         bank.io.wrData := 0.U(rowWidth)

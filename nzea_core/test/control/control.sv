@@ -3,7 +3,7 @@ module control;
     always #5 clock = !clock;
     logic [31:0] mem [0:16383];
     logic [31:0] iData, dData;
-    logic [101:0] iUser;
+    logic [3:0] iUser;
     logic [5:0] dUser;
     logic iValid, dValid, iId, dId;
     wire iReady = !iValid || dut.ibus_resp_ready;
@@ -148,7 +148,7 @@ module control;
         cycle++;
 `ifndef BASELINE
         if (dut.front.ifu.out_valid && dut.front.ifu.out_ready &&
-            dut.front.ifu.out_bits_next_pc != dut.front.ifu.ibus_resp_bits_user[35:4]) corrections++;
+            dut.front.ifu.out_bits_next_pc != (dut.front.ifu.out_bits_pc + 32'd4)) corrections++;
 `endif
         if (cycle > 250000 || dut.trap_report_valid) $fatal(1, "timeout or trap at %h", pc);
         if (dut.back.isexValid && dut.back.view_first)

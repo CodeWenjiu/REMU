@@ -9,7 +9,7 @@ import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.config.{BpuConfig, CoreConfig}
-import nzea_core.back.{viewOf, BpUpdate, CompletionPlan, CorePlan, FuTiming, FuView, IntFace, LongPort}
+import nzea_core.back.{viewOf, BpUpdate, CompletionPlan, CorePlan, ExecSlot, FuTiming, FuView, IntFace, LongPort}
 import nzea_core.isa.{CsrType, Gpr, Isa}
 import nzea_core.stats.Regions
 import nzea_rtl.RtlFlow
@@ -23,7 +23,8 @@ case class IntPathParameter(
     flow: RtlFlow,
     stats: StatScope,
     bpu: Option[BpuConfig],
-    lsqDepth: Int
+    lsqDepth: Int,
+    exec: ExecPolicy
 ) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
     val completion = CompletionPlan(lsqDepth)
@@ -90,10 +91,7 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
         val isBru = selects(IntOp.bru)
         val isSysu = selects(IntOp.sysu)
 
-        // The branch path's fall-through: the instruction's own `pc + 4`, carried from the fetch beside the prediction —
-        // the lookup that answered the prediction made it too, so nothing here rebuilds that adder. It is the not-taken
-        // continuation and the link value.
-        val fallThrough: Referable[UInt] = u.fall_through
+        val fallThrough: Referable[UInt] = ExecSlot.fallThrough(u, parameter.config)
 
         /** The cycle a branch resolves: a per-instruction event on the uop's first cycle — the combinational unit holds
           * its uop for the whole residence, so counting the level would count one branch once per cycle it is held. A
@@ -112,11 +110,12 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
         val push = (jal | jalr) & linkDest
         val pop = jalr & u.jalr_pop
 
-        val alu = Alu.instantiate(AluParameter(parameter.config.isa, parameter.config.defaultPc))
+        val alu = Alu.instantiate(AluParameter(parameter.config.isa, parameter.config.defaultPc, parameter.exec.alu))
         alu.io.in :<= aluIn
 
         val bru = Bru.instantiate(BruParameter(width, parameter.bpu))
         bru.io.in :<= bruIn
+        bru.io.in.jalrSum := alu.io.sum
 
         val sysu = Sysu.instantiate(SysuParameter(width, parameter.isa.hasF))
         sysu.io.in :<= sysuIn
@@ -128,8 +127,8 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
             val idle = (false.B, 0.U(width), 0.U(width))
             if !parameter.isa.hasM then idle
             else
-                val m = Mul.instantiate(MulParameter(parameter.isa, parameter.defaultPc))
-                val d = Div.instantiate(DivParameter(parameter.isa, parameter.defaultPc))
+                val m = Mul.instantiate(MulParameter(parameter.isa, parameter.defaultPc, parameter.exec.mul))
+                val d = Div.instantiate(DivParameter(parameter.isa, parameter.defaultPc, parameter.exec.div))
                 m.io.clock := io.clock
                 m.io.resetN := io.resetN
                 m.io.in :<= u.viewOf[MulInput](parameter.config)
@@ -151,7 +150,25 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
                         val divPending = RegInit(false.B)
                         val divTag = Reg(UInt(tagWidth))
                         val launch = port.ready & !port.kill & io.resetN.asBool
-                        val startMul = mul & launch
+                        val (startMul, mulTag): (Referable[Bool], Referable[UInt]) =
+                            if parameter.exec.mul.pipelined then
+                                val tag = (0 until parameter.exec.mul.stages).foldLeft(port.tag: Referable[UInt]) {
+                                    (prev, _) =>
+                                        val r = Reg(UInt(tagWidth))
+                                        r := prev
+                                        r
+                                }
+                                (mul & launch, tag)
+                            else
+                                val mulBusy = RegInit(false.B)
+                                val savedTag = Reg(UInt(tagWidth))
+                                val fire = mul & launch & !mulBusy
+                                when(fire) {
+                                    mulBusy := true.B
+                                    savedTag := port.tag
+                                }
+                                when(m.io.done | port.kill) { mulBusy := false.B }
+                                (fire, savedTag)
                         val startDiv = div & launch & !divBusy
                         m.io.start := startMul
                         d.io.start := startDiv
@@ -159,11 +176,6 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
                         d.io.kill := port.kill
                         port.accepted := startMul | startDiv
 
-                        val mulTag = (0 until FuTiming.mulStages).foldLeft(port.tag: Referable[UInt]) { (prev, _) =>
-                            val tag = Reg(UInt(tagWidth))
-                            tag := prev
-                            tag
-                        }
                         // The divider holds its result registers until the next start. A collision delays that start,
                         // not the non-stallable multiply pipeline; a full queue eventually stops new multiplies.
                         val divReady = d.io.done | divPending

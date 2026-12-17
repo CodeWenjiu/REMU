@@ -15,9 +15,6 @@ import nzea_rtl.bus.LiteBusRW
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-/** One `base:size` window, hex, of the platform's device map (e.g. `0x10000000:0x1000`): an address the platform
-  * answers outside memory, which commit traces mark as MMIO.
-  */
 object MmioWindow:
 
     def blocks(base: BigInt, size: BigInt): Seq[(BigInt, Int)] =
@@ -33,9 +30,16 @@ object MmioWindow:
             case Array(base, size) => (hex(base), hex(size))
             case _                 => throw new IllegalArgumentException(s"expected a base:size window, got '$range'")
 
-case class MemPathParameter(isa: Isa, defaultPc: Long, mmioRanges: Seq[String]) extends Parameter:
+case class MemPathParameter(
+    isa: Isa,
+    defaultPc: Long,
+    mmioRanges: Seq[String],
+    mem: MemPolicy,
+    lsqDepth: Int
+) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
     val windows: Seq[(BigInt, BigInt)] = mmioRanges.map(MmioWindow.parse)
+    require(mem.storeBufferDepth == 0 || lsqDepth > 0, "store buffer requires a completion queue")
 
 given upickle.default.ReadWriter[MemPathParameter] = upickle.default.macroRW
 
@@ -51,7 +55,6 @@ class LsuInput(config: CoreConfig) extends Bundle:
 
 object LsuInput:
 
-    /** The pool's first three slots — the form places the address base, its offset and the store data there. */
     given FuView[LsuInput] with
 
         def view(u: Referable[ExecSlot], config: CoreConfig)(using
@@ -78,7 +81,7 @@ class MemPathIO(parameter: MemPathParameter) extends HWBundle(parameter):
     val resetN = Flipped(Reset())
 
     val path = Flipped(new MemFace(parameter.config))
-    val queue = Flipped(new QueueFace(parameter.config))
+    val queue = Flipped(new QueueFace(parameter.config, parameter.mem, parameter.lsqDepth))
 
     val dbus = Aligned(MemPath.dbusType(parameter.config))
     val drained = Aligned(Bool())
@@ -114,23 +117,18 @@ object MemPath extends Generator[MemPathParameter, MemPathLayers, MemPathIO, Mem
 
         val addr = prefixAdder(lsuIn.base, lsuIn.offset, false.B, width)
         val addrBits: Node[Bits] = Node(addr.asBits)
-        // One bus word is `lanes` bytes (four at xlen 32, eight at xlen 64), and the low address bits are the offset inside
-        // it: the request carries the word address, the path selects inside the word with the offset it holds.
         val lanes = width / 8
         val offsetWidth = log2Ceil(lanes)
         val offset: Node[UInt] = addrBits.bits(offsetWidth - 1, 0).asUInt
+        val wordAddr: Node[UInt] = (addrBits.bits(width - 1, offsetWidth) ## 0.B(offsetWidth)).asUInt
 
-        /** One op's byte strobe: a store lights the lanes it writes, everything else reads. The strobe is selected by
-          * the offset bits — a constant mask per data position, one per access size — and a wider access than a lane is
-          * aligned by the ISA, so its mask sits at the offset's own alignment.
-          */
+        val byteStrb: Referable[UInt] = muxTree(offset, (0 until lanes).map(i => (BigInt(1) << i).U(lanes)))
+        val halfStrb: Referable[UInt] = muxTree(offset, (0 until lanes).map(i => (BigInt(3) << (i & ~1)).U(lanes)))
+        val wordStrb: Referable[UInt] = muxTree(offset, (0 until lanes).map(i => (BigInt(0xf) << (i & ~3)).U(lanes)))
+        val doubleStrb: Referable[UInt] = ((BigInt(1) << lanes) - 1).U(lanes)
+        val zeroStrb: Referable[UInt] = BigInt(0).U(lanes)
+
         def writeStrobe() =
-            val byteStrb: Referable[UInt] = muxTree(offset, (0 until lanes).map(i => (BigInt(1) << i).U(lanes)))
-            val halfStrb: Referable[UInt] = muxTree(offset, (0 until lanes).map(i => (BigInt(3) << (i & ~1)).U(lanes)))
-            val wordStrb: Referable[UInt] =
-                muxTree(offset, (0 until lanes).map(i => (BigInt(0xf) << (i & ~3)).U(lanes)))
-            val doubleStrb: Referable[UInt] = ((BigInt(1) << lanes) - 1).U(lanes)
-            val zeroStrb: Referable[UInt] = BigInt(0).U(lanes)
             def strobe(v: LsuOp): Referable[UInt] = v match
                 case LsuOp.SB                                                                      => byteStrb
                 case LsuOp.SH                                                                      => halfStrb
@@ -139,7 +137,15 @@ object MemPath extends Generator[MemPathParameter, MemPathLayers, MemPathIO, Mem
                 case LsuOp.LB | LsuOp.LH | LsuOp.LW | LsuOp.LBU | LsuOp.LHU | LsuOp.LWU | LsuOp.LD => zeroStrb
             mux1H(op, lsuOps.variants.map(strobe), lanes)
 
-        /** The store data, shifted into the addressed lane by the same offset bits. */
+        def loadMask() =
+            def mask(v: LsuOp): Referable[UInt] = v match
+                case LsuOp.LB | LsuOp.LBU                      => byteStrb
+                case LsuOp.LH | LsuOp.LHU                      => halfStrb
+                case LsuOp.LW | LsuOp.LWU                      => wordStrb
+                case LsuOp.LD                                  => doubleStrb
+                case LsuOp.SB | LsuOp.SH | LsuOp.SW | LsuOp.SD => zeroStrb
+            mux1H(op, lsuOps.variants.map(mask), lanes)
+
         def storeWord() =
             val storeData: Node[Bits] = Node(lsuIn.storeData.asBits)
             muxTree(offset, (0 until lanes).map(i => (storeData << (i * 8)).bits(width - 1, 0)))
@@ -152,77 +158,283 @@ object MemPath extends Generator[MemPathParameter, MemPathLayers, MemPathIO, Mem
 
         val responseTag = DbusUser.tagOf(io.dbus.resp.bits.user)
         val isAck = Node(responseTag.asBits).bit(DbusUser.loadBits)
-        val loadResponse = io.dbus.resp.valid & !isAck
-        val storeAck = io.dbus.resp.valid & isAck
         val countWidth = log2Ceil(maxStores + 1)
         val pendingStores = RegInit(0.U(countWidth))
         val storeRoom = pendingStores < maxStores.U(countWidth)
 
-        // A squash can discard a queue entry but cannot cancel its request. Keep the tag busy until the bus replies.
         val loadTags = 1 << DbusUser.loadBits
         val outstanding = Reg(Vec(loadTags, Bool()))
         val pendingLoads = (0 until loadTags).foldLeft(false.B: Referable[Bool])((busy, i) => busy | outstanding(i))
-        io.drained := !pendingLoads & (pendingStores === 0.U(countWidth))
         val nextTag = RegInit(0.U(DbusUser.loadBits))
-        def holdRequest(wdata: Referable[UInt], wstrb: Referable[UInt]) =
-            val canIssue = io.queue.canAccept & !io.queue.flushRisk
-            val sent = RegInit(false.B)
-            val curTag = Reg(UInt(DbusUser.tagWidth))
-            val waiting = sent & !io.path.issue.first
-            val active = uopValid & !waiting & canIssue
+
+        val wstrb = writeStrobe()
+        val wdata = storeWord().asUInt
+        val lmask = loadMask()
+
+        val canIssue = io.queue.canAccept & !io.queue.flushRisk
+        val sent = RegInit(false.B)
+        val curTag = Reg(UInt(DbusUser.tagWidth))
+        val waiting = sent & !io.path.issue.first
+        val active = uopValid & !waiting & canIssue
+        val flushIn: Referable[Bool] = io.queue.flush.getOrElse(false.B)
+
+        val sbDepth = parameter.mem.storeBufferDepth
+        val (
+            sbEmpty,
+            sbPush,
+            fwdHit,
+            fwdRespValid,
+            fwdRespTag,
+            fwdRespData,
+            fwdRespOffset,
+            fwdRespOp,
+            reqTag,
+            reqFire,
+            busStoreFire,
+            busLoadAllocate,
+            tagAdvance
+        ): (
+            Referable[Bool],
+            Referable[Bool],
+            Referable[Bool],
+            Referable[Bool],
+            Referable[UInt],
+            Referable[UInt],
+            Referable[UInt],
+            Referable[UInt],
+            Node[UInt],
+            Referable[Bool],
+            Referable[Bool],
+            Referable[Bool],
+            Referable[Bool]
+        ) = if sbDepth == 0 then
             val store = active & isStore & io.queue.irrevocable & storeRoom
             val load = active & !isStore & !outstanding.ref(nextTag) & (io.queue.irrevocable | !isMmio)
             val asking = store | load
             val fire: Node[Bool] = asking & io.dbus.req.ready
             val tag = isStore ? (DbusUser.storeTag.U(DbusUser.tagWidth), nextTag.asBits.pad(DbusUser.tagWidth).asUInt)
-            val reqTag: Node[UInt] = waiting ? (curTag, tag)
+            val reqTagVal: Node[UInt] = waiting ? (curTag, tag)
             when(!uopValid | io.path.issue.first) { sent := false.B }
             when(fire) {
                 curTag := tag
                 sent := true.B
             }
             val allocate = load & io.dbus.req.ready
-            when(allocate) { nextTag := addWrap(nextTag, 1.U(DbusUser.loadBits), DbusUser.loadBits) }
-            for index <- 0 until loadTags do
-                when(loadResponse & (responseTag === index.U(DbusUser.tagWidth))) { outstanding(index) := false.B }
-                when(allocate & (nextTag === index.U(DbusUser.loadBits))) { outstanding(index) := true.B }
-                when(!io.resetN.asBool) { outstanding(index) := false.B }
-
             io.dbus.req.valid := asking
-            io.dbus.req.bits.addr := (addrBits.bits(width - 1, offsetWidth) ## 0.B(offsetWidth)).asUInt
+            io.dbus.req.bits.addr := wordAddr
             io.dbus.req.bits.wdata := wdata
             io.dbus.req.bits.wen := isStore
             io.dbus.req.bits.wstrb := wstrb
-            io.dbus.req.bits.user := DbusUser.pack(reqTag)
+            io.dbus.req.bits.user := DbusUser.pack(reqTagVal)
             io.dbus.req.bits.id := 0.U(busIdWidth)
-            (reqTag, fire, waiting, store & io.dbus.req.ready)
+            (
+                true.B,
+                false.B,
+                false.B,
+                false.B,
+                0.U(DbusUser.tagWidth),
+                0.U(width),
+                0.U(offsetWidth),
+                0.U(lsuOps.width),
+                reqTagVal,
+                fire,
+                store & io.dbus.req.ready,
+                allocate,
+                allocate
+            )
+        else
+            val sbPtrW = log2Ceil(sbDepth)
+            val sbValid = Reg(Vec(sbDepth, Bool()))
+            val sbCommitted = Reg(Vec(sbDepth, Bool()))
+            val sbAddr = Reg(Vec(sbDepth, UInt(width)))
+            val sbData = Reg(Vec(sbDepth, UInt(width)))
+            val sbStrb = Reg(Vec(sbDepth, UInt(lanes)))
+            val sbHead = RegInit(0.U(sbPtrW))
+            val sbCommit = RegInit(0.U(sbPtrW))
+            val sbTail = RegInit(0.U(sbPtrW))
 
-        val wstrb = writeStrobe()
-        val wdata = storeWord()
-        val (reqTag, reqFire, waiting, storeFire) = holdRequest(wdata.asUInt, wstrb)
-        io.dbus.resp.ready := true.B
+            val sbRespValid = RegInit(false.B)
+            val sbRespTag = Reg(UInt(DbusUser.tagWidth))
+            val sbRespData = Reg(UInt(width))
+            val sbRespOffset = Reg(UInt(offsetWidth))
+            val sbRespOp = Reg(UInt(lsuOps.width))
+
+            val empty = !(0 until sbDepth).map(i => sbValid.ref(i)).foldLeft(false.B: Referable[Bool])(_ | _)
+            val full = (0 until sbDepth).map(i => sbValid.ref(i)).foldLeft(true.B: Referable[Bool])(_ & _)
+
+            val lmaskBits: Node[Bits] = Node(lmask.asBits)
+            val ageIndices = (0 until sbDepth).map(k => addWrap(sbHead, k.U(sbPtrW), sbPtrW))
+            val overlaps = ageIndices.map { idx =>
+                val strbAnd = Node(sbStrb.ref(idx).asBits & lmaskBits).asUInt
+                sbValid.ref(idx) & (sbAddr.ref(idx) === wordAddr) & (strbAnd =/= 0.U(lanes))
+            }
+            val anyOverlap = overlaps.foldLeft(false.B: Referable[Bool])(_ | _)
+            val youngestStrb: Referable[UInt] =
+                muxCase(0.U(lanes), (sbDepth - 1 to 0 by -1).map(k => (overlaps(k), sbStrb.ref(ageIndices(k)))))
+            val youngestData: Referable[UInt] =
+                muxCase(0.U(width), (sbDepth - 1 to 0 by -1).map(k => (overlaps(k), sbData.ref(ageIndices(k)))))
+            val covered = Node(youngestStrb.asBits & lmaskBits).asUInt === lmask
+            val canForward = anyOverlap & covered
+            val forward = active & !isStore & !isMmio & !outstanding.ref(nextTag) & canForward & !flushIn
+
+            val pushStore = active & isStore & !isMmio & !full & !flushIn
+            val mmioStore = active & isStore & isMmio & io.queue.irrevocable & empty & storeRoom
+            val directLoad = active & !isStore & !outstanding.ref(nextTag) &
+                (isMmio ? (io.queue.irrevocable & empty, !anyOverlap))
+
+            val drainValid = sbValid.ref(sbHead) & sbCommitted.ref(sbHead) & storeRoom
+            val takeLoad = directLoad & !full
+            val takeMmioStore = mmioStore
+            val takeDrain = drainValid & !takeLoad & !takeMmioStore
+
+            val asking = takeLoad | takeMmioStore | takeDrain
+            val loadFire = takeLoad & io.dbus.req.ready
+            val mmioStoreFire = takeMmioStore & io.dbus.req.ready
+            val drainFire = takeDrain & io.dbus.req.ready
+            val uopBusFire = loadFire | mmioStoreFire
+
+            val loadTag = nextTag.asBits.pad(DbusUser.tagWidth).asUInt
+            val busTag = (takeDrain | takeMmioStore) ? (DbusUser.storeTag.U(DbusUser.tagWidth), loadTag)
+            val cqTag = isStore ? (DbusUser.storeTag.U(DbusUser.tagWidth), loadTag)
+            val reqTagVal: Node[UInt] = waiting ? (curTag, cqTag)
+
+            when(!uopValid | io.path.issue.first) { sent := false.B }
+            when(uopBusFire) {
+                curTag := cqTag
+                sent := true.B
+            }
+
+            io.dbus.req.valid := asking
+            io.dbus.req.bits.addr := takeDrain ? (sbAddr.ref(sbHead), wordAddr)
+            io.dbus.req.bits.wdata := takeDrain ? (sbData.ref(sbHead), wdata)
+            io.dbus.req.bits.wen := takeDrain | takeMmioStore
+            io.dbus.req.bits.wstrb := takeDrain ? (sbStrb.ref(sbHead), wstrb)
+            io.dbus.req.bits.user := DbusUser.pack(busTag)
+            io.dbus.req.bits.id := 0.U(busIdWidth)
+
+            when(drainFire) {
+                for i <- 0 until sbDepth do
+                    when(sbHead === i.U(sbPtrW)) {
+                        sbValid(i) := false.B
+                        sbCommitted(i) := false.B
+                    }
+                sbHead := addWrap(sbHead, 1.U(sbPtrW), sbPtrW)
+            }
+            when(io.queue.commitStore.get) {
+                for i <- 0 until sbDepth do when(sbCommit === i.U(sbPtrW)) { sbCommitted(i) := true.B }
+                sbCommit := addWrap(sbCommit, 1.U(sbPtrW), sbPtrW)
+            }
+            when(pushStore) {
+                for i <- 0 until sbDepth do
+                    when(sbTail === i.U(sbPtrW)) {
+                        sbValid(i) := true.B
+                        sbCommitted(i) := false.B
+                        sbAddr(i) := wordAddr
+                        sbData(i) := wdata
+                        sbStrb(i) := wstrb
+                    }
+                sbTail := addWrap(sbTail, 1.U(sbPtrW), sbPtrW)
+            }
+            sbRespValid := forward & !flushIn
+            when(forward & !flushIn) {
+                sbRespTag := loadTag
+                sbRespData := youngestData
+                sbRespOffset := offset
+                sbRespOp := op
+            }
+            when(flushIn) {
+                for i <- 0 until sbDepth do when(!sbCommitted.ref(i)) { sbValid(i) := false.B }
+                sbTail := sbCommit
+            }
+            when(!io.resetN.asBool) {
+                for i <- 0 until sbDepth do
+                    sbValid(i) := false.B
+                    sbCommitted(i) := false.B
+            }
+
+            (
+                empty & !sbRespValid,
+                pushStore,
+                forward,
+                sbRespValid,
+                sbRespTag,
+                sbRespData,
+                sbRespOffset,
+                sbRespOp,
+                reqTagVal,
+                uopBusFire,
+                mmioStoreFire | drainFire,
+                loadFire,
+                loadFire | forward
+            )
+
+        io.dbus.resp.ready := !fwdRespValid
+        val busRespFire = io.dbus.resp.valid & !fwdRespValid
+        val loadResponse = busRespFire & !isAck
+        val storeAck = busRespFire & isAck
+
+        when(tagAdvance) { nextTag := addWrap(nextTag, 1.U(DbusUser.loadBits), DbusUser.loadBits) }
+        for index <- 0 until loadTags do
+            when(loadResponse & (responseTag === index.U(DbusUser.tagWidth))) { outstanding(index) := false.B }
+            when(busLoadAllocate & (nextTag === index.U(DbusUser.loadBits))) { outstanding(index) := true.B }
+            when(!io.resetN.asBool) { outstanding(index) := false.B }
+
+        io.drained := !pendingLoads & (pendingStores === 0.U(countWidth)) & sbEmpty
+
         val one = 1.U(countWidth)
-        when(storeFire & !storeAck) { pendingStores := addWrap(pendingStores, one, countWidth) }
-        when(storeAck & !storeFire) { pendingStores := subWrap(pendingStores, one, countWidth) }
+        when(busStoreFire & !storeAck) { pendingStores := addWrap(pendingStores, one, countWidth) }
+        when(storeAck & !busStoreFire) { pendingStores := subWrap(pendingStores, one, countWidth) }
 
-        io.path.slotRelease := reqFire
+        io.path.slotRelease := reqFire | sbPush | fwdHit
         io.queue.reqTag := reqTag
-        io.queue.offset := offset
-        io.queue.resp.valid := loadResponse
-        io.queue.resp.bits.tag := responseTag
-        io.queue.resp.bits.data := io.dbus.resp.bits.data
+        io.queue.offset.foreach(_ := offset)
+        io.queue.storePush.foreach(_ := sbPush)
+        io.queue.resp.valid := fwdRespValid | loadResponse
+        io.queue.resp.bits.tag := fwdRespValid ? (fwdRespTag, responseTag)
 
-        val hit = loadResponse & uopValid & waiting & (responseTag === reqTag)
+        if parameter.mem.lsuFormatInLsu && parameter.lsqDepth > 0 then
+            val metaDepth = parameter.lsqDepth
+            val metaValid = Reg(Vec(metaDepth, Bool()))
+            val metaTag = Reg(Vec(metaDepth, UInt(DbusUser.tagWidth)))
+            val metaOffset = Reg(Vec(metaDepth, UInt(offsetWidth)))
+            val metaOp = Reg(Vec(metaDepth, UInt(lsuOps.width)))
+            val metaHits = (0 until metaDepth).map(i => metaValid.ref(i) & (metaTag.ref(i) === responseTag))
+            val busOffset: Referable[UInt] =
+                muxCase(0.U(offsetWidth), (0 until metaDepth).map(i => (metaHits(i), metaOffset.ref(i))))
+            val busOp: Referable[UInt] =
+                muxCase(0.U(lsuOps.width), (0 until metaDepth).map(i => (metaHits(i), metaOp.ref(i))))
+            val freeSlot: Referable[UInt] =
+                muxCase(
+                    0.U(log2Ceil(metaDepth)),
+                    (0 until metaDepth).map(i =>
+                        (!metaValid.ref(i) | (loadResponse & metaHits(i)), i.U(log2Ceil(metaDepth)))
+                    )
+                )
+            for i <- 0 until metaDepth do
+                when(loadResponse & metaHits(i)) { metaValid(i) := false.B }
+                when(busLoadAllocate & !flushIn & (freeSlot === i.U(log2Ceil(metaDepth)))) {
+                    metaValid(i) := true.B
+                    metaTag(i) := nextTag.asBits.pad(DbusUser.tagWidth).asUInt
+                    metaOffset(i) := offset
+                    metaOp(i) := op
+                }
+                when(flushIn | !io.resetN.asBool) { metaValid(i) := false.B }
+            val fmtWord: Referable[UInt] = fwdRespValid ? (fwdRespData, io.dbus.resp.bits.data)
+            val fmtOffset: Referable[UInt] = fwdRespValid ? (fwdRespOffset, busOffset)
+            val fmtOp: Referable[UInt] = fwdRespValid ? (fwdRespOp, busOp)
+            io.queue.resp.bits.data := LsuData.loadWord(width, fmtWord, fmtOffset, fmtOp, lsuOps).asUInt
+        else io.queue.resp.bits.data := fwdRespValid ? (fwdRespData, io.dbus.resp.bits.data)
 
-        val loadData = LsuData.loadWord(width, io.dbus.resp.bits.data, offset, op, lsuOps)
-
-        def result(): Unit =
-            io.path.done := storeFire | hit
-            io.path.result.data := (isStore ? (0.U(width), loadData.asUInt))
-            io.path.result.next_pc := lsuIn.nextPc
-            io.path.result.csr_type := CsrType.None.lit.U(CsrType.width)
-            io.path.result.csr_data := 0.U(width)
-            io.path.result.is_mmio := isMmio
-            io.path.result.is_mret := false.B
-
-        result()
+        if sbDepth > 0 then
+            io.path.done := (reqFire & isStore) | sbPush
+            io.path.result.data := 0.U(width)
+        else
+            val hit = loadResponse & uopValid & waiting & (responseTag === reqTag)
+            val loadData = LsuData.loadWord(width, io.dbus.resp.bits.data, offset, op, lsuOps)
+            io.path.done := (reqFire & isStore) | hit
+            io.path.result.data := isStore ? (0.U(width), loadData.asUInt)
+        io.path.result.next_pc := lsuIn.nextPc
+        io.path.result.csr_type := CsrType.None.lit.U(CsrType.width)
+        io.path.result.csr_data := 0.U(width)
+        io.path.result.is_mmio := isMmio
+        io.path.result.is_mret := false.B

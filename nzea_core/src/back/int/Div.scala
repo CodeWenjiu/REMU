@@ -39,7 +39,7 @@ object DivInput:
             in.op := Encoding.take(IntOp.set(config.isa).payload(u.op), DivOp.set(config.isa).width)
             in
 
-case class DivParameter(isa: Isa, defaultPc: Long) extends Parameter:
+case class DivParameter(isa: Isa, defaultPc: Long, style: DivStyle) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
 
 given upickle.default.ReadWriter[DivParameter] = upickle.default.macroRW
@@ -90,6 +90,7 @@ object Div extends Generator[DivParameter, DivLayers, DivIO, DivProbe]:
         val sIdle = 0.U(2)
         val sCalc = 1.U(2)
         val sDone = 2.U(2)
+        val sPrep = 3.U(2)
 
         def negate(x: Referable[UInt]): Node[UInt] =
             val xBits: Node[Bits] = Node(x.asBits)
@@ -153,43 +154,167 @@ object Div extends Generator[DivParameter, DivLayers, DivIO, DivProbe]:
         val specialReg = Reg(Bool())
         val specialValueReg = Reg(UInt(width))
 
-        val last = count === (width - 1).U(countWidth)
+        def clz(x: Node[Bits]): Referable[UInt] =
+            muxCase(
+                (width - 1).U(countWidth),
+                (width - 1 to 0 by -1).map(i => (x.bit(i), (width - 1 - i).U(countWidth)))
+            )
 
         def fsm(): Unit =
-            when(io.kill) {
-                state := sIdle
-            }.otherwise {
-                when(state === sIdle) {
-                    when(io.start) {
-                        divReg := divisor
-                        opReg := u.op
-                        quoNeg := signed & (aNeg ^ bNeg)
-                        remNeg := signed & aNeg
-                        specialReg := special
-                        specialValueReg := specialValue
-                        rq := (BigInt(0).B(width) ## dividend.asBits).asUInt
-                        count := 0.U(countWidth)
-                        state := special ? (sDone, sCalc)
+            parameter.style match
+                case DivStyle.Restoring1b =>
+                    val last = count === (width - 1).U(countWidth)
+                    when(io.kill) {
+                        state := sIdle
+                    }.otherwise {
+                        when(state === sIdle) {
+                            when(io.start) {
+                                divReg := divisor
+                                opReg := u.op
+                                quoNeg := signed & (aNeg ^ bNeg)
+                                remNeg := signed & aNeg
+                                specialReg := special
+                                specialValueReg := specialValue
+                                rq := (BigInt(0).B(width) ## dividend.asBits).asUInt
+                                count := 0.U(countWidth)
+                                state := special ? (sDone, sCalc)
+                            }
+                        }
+                        when(state === sCalc) {
+                            val shifted: Node[UInt] = (rq.asBits << 1).bits(2 * width - 1, 0).asUInt
+                            val remHi: Node[UInt] = Node(shifted.asBits).bits(2 * width - 1, width).asUInt
+                            val (difference, borrow) = prefixSub(remHi, divReg, width)
+                            val newRem: Node[UInt] = borrow ? (remHi, difference)
+                            val shiftedLow: Node[Bits] = Node(shifted.asBits).bits(width - 1, 1)
+                            val newRq: Node[UInt] = (newRem.asBits ## shiftedLow ## (!borrow).asBits).asUInt
+                            rq := newRq
+                            count := addWrap(count, 1.U(countWidth), countWidth)
+                            when(last) { state := sDone }
+                        }
+                        when(state === sDone) {
+                            state := sIdle
+                        }
                     }
-                }
-                when(state === sCalc) {
-                    // One borrow scan per iteration: the difference and the borrow come out of the same network.
-                    val shifted: Node[UInt] = (rq.asBits << 1).bits(2 * width - 1, 0).asUInt
-                    val remHi: Node[UInt] = Node(shifted.asBits).bits(2 * width - 1, width).asUInt
-                    val (difference, borrow) = prefixSub(remHi, divReg, width)
-                    val newRem: Node[UInt] = borrow ? (remHi, difference)
-                    val shiftedLow: Node[Bits] = Node(shifted.asBits).bits(width - 1, 1)
-                    val newRq: Node[UInt] = (newRem.asBits ## shiftedLow ## (!borrow).asBits).asUInt
-                    rq := newRq
-                    count := addWrap(count, 1.U(countWidth), countWidth)
-                    // The completion state lasts exactly one cycle — the FSM leaves it on its own — so `done` is a
-                    // pulse by construction, with nothing to clear for the next divide.
-                    when(last) { state := sDone }
-                }
-                when(state === sDone) {
-                    state := sIdle
-                }
-            }
+
+                case DivStyle.EarlyOut =>
+                    val last = count === (width - 1).U(countWidth)
+                    val curDiv: Node[UInt] = Node(rq.asBits).bits(width - 1, 0).asUInt
+                    val trivial = lessThan(curDiv, divReg, width)
+                    val shift = clz(Node(curDiv.asBits))
+                    val shiftSel = Node(shift.asBits).bits(log2Ceil(width) - 1, 0).asUInt
+                    val shiftedDividend: Node[UInt] =
+                        muxTree(shiftSel, (0 until width).map(i => (curDiv.asBits << i).bits(width - 1, 0).asUInt))
+                    when(io.kill) {
+                        state := sIdle
+                    }.otherwise {
+                        when(state === sIdle) {
+                            when(io.start) {
+                                divReg := divisor
+                                opReg := u.op
+                                quoNeg := signed & (aNeg ^ bNeg)
+                                remNeg := signed & aNeg
+                                specialReg := special
+                                specialValueReg := specialValue
+                                rq := (BigInt(0).B(width) ## dividend.asBits).asUInt
+                                count := 0.U(countWidth)
+                                state := special ? (sDone, sPrep)
+                            }
+                        }
+                        when(state === sPrep) {
+                            rq := trivial ? (
+                                (curDiv.asBits ## BigInt(0).B(width)).asUInt,
+                                (BigInt(0).B(width) ## shiftedDividend.asBits).asUInt
+                            )
+                            count := shift
+                            state := trivial ? (sDone, sCalc)
+                        }
+                        when(state === sCalc) {
+                            val shifted: Node[UInt] = (rq.asBits << 1).bits(2 * width - 1, 0).asUInt
+                            val remHi: Node[UInt] = Node(shifted.asBits).bits(2 * width - 1, width).asUInt
+                            val (difference, borrow) = prefixSub(remHi, divReg, width)
+                            val newRem: Node[UInt] = borrow ? (remHi, difference)
+                            val shiftedLow: Node[Bits] = Node(shifted.asBits).bits(width - 1, 1)
+                            val newRq: Node[UInt] = (newRem.asBits ## shiftedLow ## (!borrow).asBits).asUInt
+                            rq := newRq
+                            count := addWrap(count, 1.U(countWidth), countWidth)
+                            when(last) { state := sDone }
+                        }
+                        when(state === sDone) {
+                            state := sIdle
+                        }
+                    }
+
+                case DivStyle.Radix4 =>
+                    val steps = width / 2
+                    val last = count === (steps - 1).U(countWidth)
+                    val div3Reg = Reg(UInt(width + 2))
+                    val curDiv: Node[UInt] = Node(rq.asBits).bits(width - 1, 0).asUInt
+                    val trivial = lessThan(curDiv, divReg, width)
+                    val rawShift = clz(Node(curDiv.asBits))
+                    val shiftPairs = Node(rawShift.asBits).bits(log2Ceil(width) - 1, 1).asUInt
+                    val shiftedDividend: Node[UInt] =
+                        muxTree(
+                            shiftPairs,
+                            (0 until steps).map(i => (curDiv.asBits << (2 * i)).bits(width - 1, 0).asUInt)
+                        )
+                    val div1Prep: Node[UInt] = (0.B(2) ## divReg.asBits).asUInt
+                    val div2Prep: Node[UInt] = (0.B(1) ## divReg.asBits ## 0.B(1)).asUInt
+                    val div3Prep: Node[UInt] = prefixAdder(div1Prep, div2Prep, false.B, width + 2)
+
+                    when(io.kill) {
+                        state := sIdle
+                    }.otherwise {
+                        when(state === sIdle) {
+                            when(io.start) {
+                                divReg := divisor
+                                opReg := u.op
+                                quoNeg := signed & (aNeg ^ bNeg)
+                                remNeg := signed & aNeg
+                                specialReg := special
+                                specialValueReg := specialValue
+                                rq := (BigInt(0).B(width) ## dividend.asBits).asUInt
+                                count := 0.U(countWidth)
+                                state := special ? (sDone, sPrep)
+                            }
+                        }
+                        when(state === sPrep) {
+                            div3Reg := div3Prep
+                            rq := trivial ? (
+                                (curDiv.asBits ## BigInt(0).B(width)).asUInt,
+                                (BigInt(0).B(width) ## shiftedDividend.asBits).asUInt
+                            )
+                            count := (0.B(2) ## shiftPairs.asBits).asUInt
+                            state := trivial ? (sDone, sCalc)
+                        }
+                        when(state === sCalc) {
+                            val rqBits = Node(rq.asBits)
+                            val remExt: Node[UInt] = rqBits.bits(2 * width - 1, width - 2).asUInt
+                            val div1: Node[UInt] = (0.B(2) ## divReg.asBits).asUInt
+                            val div2: Node[UInt] = (0.B(1) ## divReg.asBits ## 0.B(1)).asUInt
+                            val (d1, b1) = prefixSub(remExt, div1, width + 2)
+                            val (d2, b2) = prefixSub(remExt, div2, width + 2)
+                            val (d3, b3) = prefixSub(remExt, div3Reg, width + 2)
+                            val newRem: Referable[UInt] = muxCase(
+                                Node(remExt.asBits).bits(width - 1, 0).asUInt,
+                                Seq(
+                                    (!b3, Node(d3.asBits).bits(width - 1, 0).asUInt),
+                                    (!b2, Node(d2.asBits).bits(width - 1, 0).asUInt),
+                                    (!b1, Node(d1.asBits).bits(width - 1, 0).asUInt)
+                                )
+                            )
+                            val qBits: Referable[UInt] = muxCase(
+                                0.U(2),
+                                Seq((!b3, 3.U(2)), (!b2, 2.U(2)), (!b1, 1.U(2)))
+                            )
+                            val lowShift: Node[Bits] = rqBits.bits(width - 3, 0)
+                            rq := (newRem.asBits ## lowShift ## qBits.asBits).asUInt
+                            count := addWrap(count, 1.U(countWidth), countWidth)
+                            when(last) { state := sDone }
+                        }
+                        when(state === sDone) {
+                            state := sIdle
+                        }
+                    }
 
         fsm()
 

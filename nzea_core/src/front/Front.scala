@@ -18,7 +18,7 @@ import nzea_core.isa.Isa
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-case class FrontParameter(isa: Isa, defaultPc: Long, bpu: Option[BpuConfig]) extends Parameter:
+case class FrontParameter(isa: Isa, defaultPc: Long, bpu: Option[BpuConfig], front: FrontPolicy) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
 
 given upickle.default.ReadWriter[FrontParameter] = upickle.default.macroRW
@@ -58,7 +58,7 @@ object Front extends Generator[FrontParameter, FrontLayers, FrontIO, FrontProbe]
         given ResetScope = ResetScope.syncActiveLow(io.resetN)
 
         val c = parameter.config
-        val ifu = Ifu.instantiate(IfuParameter(c.isa, c.defaultPc, parameter.bpu))
+        val ifu = Ifu.instantiate(IfuParameter(c.isa, c.defaultPc, parameter.bpu, parameter.front))
         val idu = Idu.instantiate(IduParameter(c.isa, c.defaultPc))
 
         ifu.io.clock := io.clock
@@ -73,5 +73,12 @@ object Front extends Generator[FrontParameter, FrontLayers, FrontIO, FrontProbe]
         ifu.io.ras_clear.zip(io.ras_clear).foreach((port, clear) => port := clear)
         if parameter.bpu.isDefined then ifu.io.bp_update.get :<>= io.bp_update.get
 
-        idu.io.in :<>= ifu.io.out
+        if parameter.front.decoupled && !c.isa.hasC then
+            val ibuf = IBuf.instantiate(IBufParameter(c.isa, c.defaultPc, parameter.front.ibufDepth))
+            ibuf.io.clock := io.clock
+            ibuf.io.resetN := io.resetN
+            ibuf.io.flush := io.flush.valid
+            ibuf.io.in :<>= ifu.io.out
+            idu.io.in :<>= ibuf.io.out
+        else idu.io.in :<>= ifu.io.out
         io.out :<>= idu.io.out

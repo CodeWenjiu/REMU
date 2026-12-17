@@ -1,6 +1,6 @@
 package nzea_cache
 
-import nzea_cache.config.{CacheConfig, CacheParameter, CacheStorageKind, Replacement}
+import nzea_cache.config.{CacheConfig, CacheParameter, CacheStorageKind, CacheWritePolicy, Replacement}
 import nzea_rtl.{Elaborate, Lowering, RtlFlow}
 import nzea_rtl.bus.AddrRange
 import nzea_rtl.stat.StatScope
@@ -13,11 +13,16 @@ object DCacheStoreAckTest extends TestSuite:
         dataWidth = 32,
         userWidth = 8,
         idWidth = 4,
-        config = CacheConfig(2, 2, 8, Replacement.Plru, CacheStorageKind.Registers),
+        config = CacheConfig(2, 2, 8, Replacement.Plru, CacheStorageKind.Registers, CacheWritePolicy.WriteThrough),
         cacheable = Seq(AddrRange(0x1000, 0x1000)),
         outstanding = 4,
         flow = RtlFlow.Yosys,
         stats = StatScope.root
+    )
+
+    private val wbParameter = parameter.copy(
+        config = CacheConfig(4, 2, 8, Replacement.Plru, CacheStorageKind.Registers, CacheWritePolicy.WriteBack),
+        outstanding = 2
     )
 
     val tests = Tests:
@@ -38,6 +43,25 @@ object DCacheStoreAckTest extends TestSuite:
                     os.proc("iverilog", "-g2012", "-s", "tb", "-o", vvp.toString, sources).call()
                     val out = os.proc("vvp", vvp.toString).call().out.text()
                     assert(out.contains("DCache: PASS"))
+            finally os.remove.all(dir)
+
+        test("write-back absorbs store hits and evicts dirty victims on replacement"):
+            val dir = os.temp.dir(prefix = "nzea-dcache-wb")
+            try
+                Elaborate.withLinked(
+                    DCache.moduleName(wbParameter),
+                    dir,
+                    cfg => os.write(cfg, upickle.default.write(wbParameter)),
+                    cfg => DCache.main(Array("design", cfg.toString))
+                ): circuit =>
+                    val rtl = dir / "rtl"
+                    Elaborate.verilogInto(circuit, rtl, Lowering.of(wbParameter.flow))
+                    os.write(dir / "tb.sv", wbTestbench)
+                    val vvp = dir / "tb.vvp"
+                    val sources = os.list(rtl).filter(_.ext == "sv").map(_.toString) :+ (dir / "tb.sv").toString
+                    os.proc("iverilog", "-g2012", "-s", "tb", "-o", vvp.toString, sources).call()
+                    val out = os.proc("vvp", vvp.toString).call().out.text()
+                    assert(out.contains("DCacheWB: PASS"))
             finally os.remove.all(dir)
 
     private val testbench: String =
@@ -210,6 +234,98 @@ object DCacheStoreAckTest extends TestSuite:
            |    while (responses < 9) @(negedge clock);
            |    repeat (8) @(negedge clock);
            |    $display("DCache: PASS");
+           |    $finish;
+           |  end
+           |endmodule
+           |""".stripMargin
+
+    private val wbTestbench: String =
+        """|`timescale 1ns/1ps
+           |module tb;
+           |  reg clock = 0, resetN = 0;
+           |  always #1 clock = ~clock;
+           |  reg top_req_valid = 0, top_req_bits_wen = 0, top_resp_ready = 1;
+           |  reg [31:0] top_req_bits_addr = 0, top_req_bits_wdata = 0;
+           |  reg [3:0] top_req_bits_wstrb = 0, top_req_bits_id = 0;
+           |  reg [7:0] top_req_bits_user = 0;
+           |  wire top_req_ready, top_resp_valid;
+           |  wire [31:0] top_resp_bits_data;
+           |  wire [7:0] top_resp_bits_user;
+           |  wire [3:0] top_resp_bits_id;
+           |  wire bottom_req_valid, bottom_req_bits_wen, bottom_resp_ready;
+           |  wire [31:0] bottom_req_bits_addr, bottom_req_bits_wdata;
+           |  wire [3:0] bottom_req_bits_wstrb, bottom_req_bits_id;
+           |  wire [7:0] bottom_req_bits_user;
+           |  reg bottom_req_ready = 1, bottom_resp_valid = 0;
+           |  reg [31:0] bottom_resp_bits_data = 0;
+           |  reg [7:0] bottom_resp_bits_user = 0;
+           |  reg [3:0] bottom_resp_bits_id = 0;
+           |  DCache dut(.*);
+           |
+           |  reg [31:0] mem [0:255];
+           |  integer bottom_writes = 0;
+           |  integer i;
+           |  always @(posedge clock) begin
+           |    if (!resetN) begin
+           |      bottom_resp_valid <= 0;
+           |    end else begin
+           |      if (bottom_resp_valid && bottom_resp_ready) bottom_resp_valid <= 0;
+           |      if (bottom_req_valid && bottom_req_ready) begin
+           |        bottom_resp_valid <= 1;
+           |        bottom_resp_bits_user <= bottom_req_bits_user;
+           |        bottom_resp_bits_id <= bottom_req_bits_id;
+           |        if (bottom_req_bits_wen) begin
+           |          bottom_writes <= bottom_writes + 1;
+           |          mem[(bottom_req_bits_addr - 32'h1000) >> 2] <= bottom_req_bits_wdata;
+           |          bottom_resp_bits_data <= 0;
+           |        end else begin
+           |          bottom_resp_bits_data <= mem[(bottom_req_bits_addr - 32'h1000) >> 2];
+           |        end
+           |      end
+           |    end
+           |  end
+           |
+           |  task issue(input [31:0] addr, input wen, input [3:0] strb, input [31:0] wdata, input [7:0] user, output [31:0] rdata);
+           |    begin
+           |      top_req_bits_addr = addr;
+           |      top_req_bits_wen = wen;
+           |      top_req_bits_wstrb = strb;
+           |      top_req_bits_wdata = wdata;
+           |      top_req_bits_user = user;
+           |      top_req_bits_id = 0;
+           |      top_req_valid = 1;
+           |      do @(posedge clock); while (!top_req_ready);
+           |      @(negedge clock);
+           |      top_req_valid = 0;
+           |      do @(posedge clock); while (!top_resp_valid);
+           |      if (top_resp_bits_user !== user) $fatal(1, "user mismatch %h != %h", top_resp_bits_user, user);
+           |      rdata = top_resp_bits_data;
+           |    end
+           |  endtask
+           |
+           |  reg [31:0] got;
+           |  initial begin
+           |    for (i = 0; i < 256; i = i + 1) mem[i] = 32'h1000_0000 + i;
+           |    repeat (4) @(posedge clock);
+           |    resetN = 1;
+           |    // Fill set 0 way 0 (0x1000) and way 1 (0x1020)
+           |    issue(32'h1000, 0, 4'h0, 0, 8'h1, got);
+           |    if (got !== 32'h1000_0000) $fatal(1, "fill A mismatch %h", got);
+           |    issue(32'h1020, 0, 4'h0, 0, 8'h2, got);
+           |    if (got !== 32'h1000_0008) $fatal(1, "fill B mismatch %h", got);
+           |    // Store hit on 0x1000: must absorb with ZERO bottom writes
+           |    issue(32'h1000, 1, 4'hf, 32'hdead_beef, 8'h3, got);
+           |    if (bottom_writes !== 0) $fatal(1, "expected 0 bottom writes on WB hit, got %0d", bottom_writes);
+           |    // Load hit on 0x1000 must see new value
+           |    issue(32'h1000, 0, 4'h0, 0, 8'h4, got);
+           |    if (got !== 32'hdead_beef) $fatal(1, "load after WB store mismatch %h", got);
+           |    // Touch 0x1020 so 0x1000 becomes PLRU victim, then load 0x1040 to evict dirty 0x1000
+           |    issue(32'h1020, 0, 4'h0, 0, 8'h5, got);
+           |    issue(32'h1040, 0, 4'h0, 0, 8'h6, got);
+           |    if (got !== 32'h1000_0010) $fatal(1, "fill C mismatch %h", got);
+           |    if (bottom_writes !== 2) $fatal(1, "expected 2 eviction beats, got %0d", bottom_writes);
+           |    if (mem[0] !== 32'hdead_beef) $fatal(1, "evicted dirty word missing from mem[0]=%h", mem[0]);
+           |    $display("DCacheWB: PASS");
            |    $finish;
            |  end
            |endmodule

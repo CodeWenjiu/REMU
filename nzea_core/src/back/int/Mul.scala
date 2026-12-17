@@ -39,7 +39,7 @@ object MulInput:
             in.op := Encoding.take(IntOp.set(config.isa).payload(u.op), MulOp.set(config.isa).width)
             in
 
-case class MulParameter(isa: Isa, defaultPc: Long) extends Parameter:
+case class MulParameter(isa: Isa, defaultPc: Long, style: MulStyle) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
 
 given upickle.default.ReadWriter[MulParameter] = upickle.default.macroRW
@@ -143,73 +143,174 @@ object Mul extends Generator[MulParameter, MulLayers, MulIO, MulProbe]:
             val carry: Node[Bits] = (a & b).bits(productWidth - 2, 0) ## BigInt(0).B(1)
             (sum, carry)
 
-        /** The compression: rows in, one sum/carry pair out — no carry propagates within the tree. */
+        def wallaceStep(rows0: Vector[Node[Bits]]): Vector[Node[Bits]] =
+            val next = scala.collection.mutable.ArrayBuffer[Node[Bits]]()
+            var i = 0
+            while i + 2 < rows0.size do
+                val (sum, carry) = wallaceFa(rows0(i), rows0(i + 1), rows0(i + 2))
+                next += sum
+                next += carry
+                i += 3
+            if i + 1 < rows0.size then
+                val (sum, carry) = wallaceHa(rows0(i), rows0(i + 1))
+                next += sum
+                next += carry
+            else if i < rows0.size then next += rows0(i)
+            next.toVector
+
         def wallaceReduce(rows0: Seq[Node[Bits]]): (Node[Bits], Node[Bits]) =
             var rows = rows0.toVector
-            while rows.size > 2 do
-                val next = scala.collection.mutable.ArrayBuffer[Node[Bits]]()
-                var i = 0
-                while i + 2 < rows.size do
-                    val (sum, carry) = wallaceFa(rows(i), rows(i + 1), rows(i + 2))
-                    next += sum
-                    next += carry
-                    i += 3
-                if i + 1 < rows.size then
-                    val (sum, carry) = wallaceHa(rows(i), rows(i + 1))
-                    next += sum
-                    next += carry
-                else if i < rows.size then next += rows(i)
-                rows = next.toVector
+            while rows.size > 2 do rows = wallaceStep(rows)
             if rows.size == 1 then (rows(0), Node(BigInt(0).B(productWidth)))
             else (rows(0), rows(1))
 
-        val (boothRowsOut, correction) = boothRows()
+        def wallaceLevels(rows0: Seq[Node[Bits]], levels: Int): Vector[Node[Bits]] =
+            var rows = rows0.toVector
+            var rem = levels
+            while rem > 0 && rows.size > 2 do
+                rows = wallaceStep(rows)
+                rem -= 1
+            rows
 
-        val rowRegs = Reg(Vec(digits + 1, UInt(productWidth)))
-        val ppOp = Reg(UInt(ops.width))
-        val scOp = Reg(UInt(ops.width))
-        val opReg = Reg(UInt(ops.width))
-        val sumReg = Reg(UInt(productWidth))
-        val carryReg = Reg(UInt(productWidth))
-        val productReg = Reg(UInt(productWidth))
+        val (prodValid, productVal, opSel): (Referable[Bool], Referable[UInt], Referable[UInt]) =
+            parameter.style match
+                case MulStyle.DeepPipe =>
+                    val (boothRowsOut, correction) = boothRows()
+                    val rowRegs = Reg(Vec(digits + 1, UInt(productWidth)))
+                    val ppOp = Reg(UInt(ops.width))
+                    val scOp = Reg(UInt(ops.width))
+                    val opReg = Reg(UInt(ops.width))
+                    val sumReg = Reg(UInt(productWidth))
+                    val carryReg = Reg(UInt(productWidth))
+                    val productReg = Reg(UInt(productWidth))
+                    val ppValid = RegInit(false.B)
+                    val scValid = RegInit(false.B)
+                    val doneReg = RegInit(false.B)
 
-        val ppValid = RegInit(false.B)
-        val scValid = RegInit(false.B)
-        val prodValid = RegInit(false.B)
+                    when(io.kill) {
+                        ppValid := false.B
+                        scValid := false.B
+                        doneReg := false.B
+                    }.otherwise {
+                        ppValid := io.start
+                        scValid := ppValid
+                        doneReg := scValid
+                    }
+                    when(io.start) {
+                        for i <- 0 until digits do rowRegs(i) := boothRowsOut(i)
+                        rowRegs(digits) := correction.asUInt
+                        ppOp := u.op
+                    }
+                    val rowRefs: Seq[Node[Bits]] = (0 until digits + 1).map(i => Node(rowRegs.ref(i).asBits))
+                    val (wallaceSum, wallaceCarry) = wallaceReduce(rowRefs)
+                    when(ppValid) {
+                        scOp := ppOp
+                        sumReg := wallaceSum.asUInt
+                        carryReg := wallaceCarry.asUInt
+                    }
+                    val product: Node[UInt] = prefixAdder(sumReg, carryReg, false.B, productWidth)
+                    when(scValid) {
+                        opReg := scOp
+                        productReg := product
+                    }
+                    (doneReg, productReg, opReg)
 
-        when(io.kill) {
-            ppValid := false.B
-            scValid := false.B
-            prodValid := false.B
-        }.otherwise {
-            ppValid := io.start
-            scValid := ppValid
-            prodValid := scValid
-        }
+                case MulStyle.Balanced =>
+                    val (boothRowsOut, correction) = boothRows()
+                    val compressed = wallaceLevels(boothRowsOut.map(r => Node(r.asBits)) :+ correction, 2)
+                    val midRegs = Reg(Vec(compressed.size, UInt(productWidth)))
+                    val ppOp = Reg(UInt(ops.width))
+                    val scOp = Reg(UInt(ops.width))
+                    val opReg = Reg(UInt(ops.width))
+                    val sumReg = Reg(UInt(productWidth))
+                    val carryReg = Reg(UInt(productWidth))
+                    val productReg = Reg(UInt(productWidth))
+                    val ppValid = RegInit(false.B)
+                    val scValid = RegInit(false.B)
+                    val doneReg = RegInit(false.B)
 
-        when(io.start) {
-            for i <- 0 until digits do rowRegs(i) := boothRowsOut(i)
-            rowRegs(digits) := correction.asUInt
-            ppOp := u.op
-        }
+                    when(io.kill) {
+                        ppValid := false.B
+                        scValid := false.B
+                        doneReg := false.B
+                    }.otherwise {
+                        ppValid := io.start
+                        scValid := ppValid
+                        doneReg := scValid
+                    }
+                    when(io.start) {
+                        for i <- compressed.indices do midRegs(i) := compressed(i).asUInt
+                        ppOp := u.op
+                    }
+                    val midRefs: Seq[Node[Bits]] = compressed.indices.map(i => Node(midRegs.ref(i).asBits))
+                    val (wallaceSum, wallaceCarry) = wallaceReduce(midRefs)
+                    when(ppValid) {
+                        scOp := ppOp
+                        sumReg := wallaceSum.asUInt
+                        carryReg := wallaceCarry.asUInt
+                    }
+                    val product: Node[UInt] = prefixAdder(sumReg, carryReg, false.B, productWidth)
+                    when(scValid) {
+                        opReg := scOp
+                        productReg := product
+                    }
+                    (doneReg, productReg, opReg)
 
-        // The Wallace stage: compress the digit rows plus the correction row into one sum/carry pair.
-        val rowRefs: Seq[Node[Bits]] = (0 until digits + 1).map(i => Node(rowRegs.ref(i).asBits))
-        val (wallaceSum, wallaceCarry) = wallaceReduce(rowRefs)
-        when(ppValid) {
-            scOp := ppOp
-            sumReg := wallaceSum.asUInt
-            carryReg := wallaceCarry.asUInt
-        }
+                case MulStyle.Iterative =>
+                    val sIdle = 0.U(2)
+                    val sCalc = 1.U(2)
+                    val sDone = 2.U(2)
+                    val countWidth = log2Ceil(digits)
+                    val state = RegInit(sIdle)
+                    val count = Reg(UInt(countWidth))
+                    val acc = Reg(UInt(productWidth))
+                    val multiplicand = Reg(UInt(productWidth))
+                    val boothShift = Reg(UInt(width + 3))
+                    val opReg = Reg(UInt(ops.width))
 
-        val product: Node[UInt] = prefixAdder(sumReg, carryReg, false.B, productWidth)
-        when(scValid) {
-            opReg := scOp
-            productReg := product
-        }
+                    val zero: Referable[UInt] = BigInt(0).U(productWidth)
+                    val bs = Node(boothShift.asBits)
+                    val b0 = bs.bit(0)
+                    val b1 = bs.bit(1)
+                    val b2 = bs.bit(2)
+                    val digit: Node[UInt] = (b2.asBits ## b1.asBits ## b0.asBits).asUInt
+                    val negate: Node[Bool] = b2 & !(b1 & b0)
+                    val twoM: Node[UInt] = (multiplicand.asBits << 1).bits(productWidth - 1, 0).asUInt
+                    val mag: Node[UInt] =
+                        muxTree(
+                            digit,
+                            Seq(zero, multiplicand, multiplicand, twoM, twoM, multiplicand, multiplicand, zero)
+                        )
+                    val term: Node[UInt] = negate ? (Node(~mag.asBits).asUInt, mag)
+                    val nextAcc: Node[UInt] = prefixAdder(acc, term, negate, productWidth)
 
-        // The result select: MULW is MUL's low word, sign-extended; the high forms are the product's high word.
-        val productBits: Node[Bits] = Node(productReg.asBits)
+                    when(io.kill) {
+                        state := sIdle
+                    }.otherwise {
+                        when(state === sIdle) {
+                            when(io.start) {
+                                acc := zero
+                                multiplicand := aExt
+                                boothShift := (bExt ## 0.B(1)).asUInt
+                                opReg := u.op
+                                count := 0.U(countWidth)
+                                state := sCalc
+                            }
+                        }
+                        when(state === sCalc) {
+                            acc := nextAcc
+                            multiplicand := (multiplicand.asBits << 2).bits(productWidth - 1, 0).asUInt
+                            boothShift := (0.B(2) ## bs.bits(width + 2, 2)).asUInt
+                            count := addWrap(count, 1.U(countWidth), countWidth)
+                            when(count === (digits - 1).U(countWidth)) { state := sDone }
+                        }
+                        when(state === sDone) {
+                            state := sIdle
+                        }
+                    }
+                    (state === sDone, acc, opReg)
+
+        val productBits: Node[Bits] = Node(productVal.asBits)
         val low: Node[Bits] = productBits.bits(width - 1, 0)
         val high: Node[Bits] = productBits.bits(productWidth - 1, width)
         val lowWord: Node[Bits] =
@@ -221,4 +322,4 @@ object Mul extends Generator[MulParameter, MulLayers, MulIO, MulProbe]:
             case MulOp.Mulw                              => lowWord
 
         io.done := prodValid & !io.kill
-        io.data := mux1H(opReg, ops.variants.map(data), width).asUInt
+        io.data := mux1H(opSel, ops.variants.map(data), width).asUInt

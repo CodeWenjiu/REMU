@@ -9,7 +9,8 @@ import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.back.{ExecSlot, ForwardBus, ForwardParameter, RetireEvent}
-import nzea_core.config.CoreConfig
+import nzea_core.back.fp.FpuStyle
+import nzea_core.config.{CoreConfig, CsrPath}
 import nzea_core.front.idu.IduOut
 import nzea_core.isa.{CsrType, Gpr, Isa}
 import nzea_core.middle.isu.{Isu, IsuParameter}
@@ -31,7 +32,9 @@ case class MiddleParameter(
     defaultPc: Long,
     flow: RtlFlow,
     lsqDepth: Int,
-    stats: StatScope
+    stats: StatScope,
+    csrPath: CsrPath,
+    fpu: FpuStyle
 ) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
 
@@ -92,7 +95,17 @@ object Middle extends Generator[MiddleParameter, MiddleLayers, MiddleIO, MiddleP
         val middleStats = parameter.stats.child(Middle.Source)
 
         val isu =
-            Isu.instantiate(IsuParameter(c.isa, c.defaultPc, parameter.flow, parameter.lsqDepth, middleStats))
+            Isu.instantiate(
+                IsuParameter(
+                    c.isa,
+                    c.defaultPc,
+                    parameter.flow,
+                    parameter.lsqDepth,
+                    middleStats,
+                    parameter.csrPath,
+                    parameter.fpu
+                )
+            )
         val wbu = Wbu.instantiate(WbuParameter(c.isa, c.defaultPc, parameter.flow, middleStats))
         val rf = Rf.instantiate(RfParameter(c.width, c.isa.hasF))
 

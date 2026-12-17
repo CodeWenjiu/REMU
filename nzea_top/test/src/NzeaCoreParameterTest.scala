@@ -1,6 +1,19 @@
 package nzea_top
 
-import nzea_core.config.{BpuConfig, BpuStrategy, BypassLevel, CoreConfig}
+import nzea_core.back.fp.FpuStyle
+import nzea_core.back.int.{AluStyle, DivStyle, ExecPolicy, MulStyle}
+import nzea_core.back.mem.MemPolicy
+import nzea_core.config.{
+    BpuConfig,
+    BpuStrategy,
+    BypassLevel,
+    CoreConfig,
+    CoreProfile,
+    CsrPath,
+    IssuePolicy,
+    PowerPolicy
+}
+import nzea_core.front.FrontPolicy
 import nzea_core.isa.Isa
 import nzea_rtl.RtlFlow
 import nzea_rtl.stat.StatScope
@@ -19,7 +32,14 @@ object NzeaCoreParameterTest extends TestSuite:
             Some(BpuConfig(BpuStrategy.Bimodal(128, 8), None)),
             4,
             StatScope.root,
-            50_000_000
+            50_000_000,
+            ExecPolicy.baseline,
+            PowerPolicy.baseline,
+            CsrPath.PerEntry,
+            MemPolicy.baseline,
+            FpuStyle.Serial,
+            FrontPolicy.baseline,
+            IssuePolicy.Single
         )
 
     val tests = Tests:
@@ -38,3 +58,13 @@ object NzeaCoreParameterTest extends TestSuite:
             // No predictor is the field's absence: it round-trips as one too.
             val none = parameter.copy(bpu = None)
             assert(upickle.default.read[NzeaCoreParameter](upickle.default.write(none)) == none)
+
+        test("profiles expand consistently and round-trip"):
+            assert(NzeaCoreParameter.forProfile(CoreProfile.Baseline) == NzeaCoreParameter.default)
+            for profile <- CoreProfile.values do
+                val expanded = NzeaCoreParameter.forProfile(profile)
+                assert(upickle.default.read[NzeaCoreParameter](upickle.default.write(expanded)) == expanded)
+            val area = NzeaCoreParameter.forProfile(CoreProfile.Area)
+            assert(area.bpu.isEmpty && area.lsqDepth == 0 && area.bypass == BypassLevel.Commit)
+            val ipc = NzeaCoreParameter.forProfile(CoreProfile.Ipc)
+            assert(ipc.lsqDepth == 8 && ipc.bpu.nonEmpty)

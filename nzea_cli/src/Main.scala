@@ -1,7 +1,11 @@
 package nzea_cli
 
 import mainargs.{arg, main, ParserForClass, TokensReader}
-import nzea_core.config.{BpuConfig, CoreConfig}
+import nzea_core.back.fp.FpuStyle
+import nzea_core.back.int.{AluStyle, DivStyle, ExecPolicy, MulStyle}
+import nzea_core.back.mem.MemPolicy
+import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig, CoreProfile, CsrPath, IssuePolicy, PowerPolicy}
+import nzea_core.front.FrontPolicy
 import nzea_device.PlatformDevices
 import nzea_fpga.{FpgaElaborate, TopParameter}
 import nzea_rtl.{DumpRegistry, Elaborate, Lowering, RtlFlow}
@@ -39,7 +43,30 @@ case class CliArgs(
     flow: RtlFlow = CliArgs.coreBaseline.flow,
     @arg(doc = "the design's clock, in Hz; the UART and CLINT derive their timing from it")
     clockHz: Int = CliArgs.tileBaseline.clockHz,
-    @arg(doc = "load/store queue depth (a power of two), 0 builds none") lsqDepth: Int = CliArgs.coreBaseline.lsqDepth,
+    @arg(doc = "core or tile optimization profile: baseline, area, ppa, freq or ipc")
+    profile: CoreProfile = CoreProfile.Baseline,
+    @arg(doc = "forwarding depth: none, commit or execute (overrides --profile)")
+    bypass: Option[BypassLevel] = None,
+    @arg(doc = "load/store queue depth (a power of two), 0 builds none (overrides --profile)")
+    lsqDepth: Option[Int] = None,
+    @arg(doc = "ALU implementation: fast or compact (overrides --profile)")
+    alu: Option[AluStyle] = None,
+    @arg(doc = "MUL implementation: deep-pipe, balanced or iterative (overrides --profile)")
+    mul: Option[MulStyle] = None,
+    @arg(doc = "DIV implementation: restoring1b, early-out or radix4 (overrides --profile)")
+    div: Option[DivStyle] = None,
+    @arg(doc = "power optimization: none or isolate (overrides --profile)")
+    power: Option[PowerPolicy] = None,
+    @arg(doc = "CSR queue storage: per-entry or sideband (overrides --profile)")
+    csrPath: Option[CsrPath] = None,
+    @arg(doc = "memory policy: sb<0|2|4>:<lsu|cq> (overrides --profile)")
+    mem: Option[MemPolicy] = None,
+    @arg(doc = "FPU implementation: serial or pipelined (overrides --profile)")
+    fpu: Option[FpuStyle] = None,
+    @arg(doc = "frontend buffer policy: ibuf<0|2|4|8> (overrides --profile)")
+    front: Option[FrontPolicy] = None,
+    @arg(doc = "issue policy: single (overrides --profile)")
+    issue: Option[IssuePolicy] = None,
     @arg(doc =
         "core or tile predictor: off, bimodal:P:B, gshare:P:B:H or tage:P:B:C:U:N/H/T[,N/H/T...][+targets:shared|split|conditional][+index:low|xor][+snapshots:N][+ways:N][+fill:direct|pipe][+restart:registered|early][+read:next|ahead][+target:full|page][+lookup:inline|staged][+train:direct|pipe][+history:resolved|spec][+ras:N][+pht:regs|ram][+btb:regs|ram][+protect:N][+returns:btb|N][+predecode:off|jal|pair|both]"
     )
@@ -60,13 +87,30 @@ case class CliArgs(
     /** The core level's design: the baseline, with what a flag named overridden. The queue depth is the parameter's own
       * spelling: a power of two, or zero for no queue.
       */
-    def coreParameter: NzeaCoreParameter = CliArgs.coreBaseline.copy(
-        config = TopConfig(core = CoreConfig(isa = config.core.isa, defaultPc = config.core.defaultPc)),
-        flow = flow,
-        lsqDepth = lsqDepth,
-        bpu = bpu.fold(CliArgs.coreBaseline.bpu)(_.config),
-        clockHz = clockHz
-    )
+    private def resolveExec(base: ExecPolicy): ExecPolicy =
+        ExecPolicy(
+            alu = alu.getOrElse(base.alu),
+            mul = mul.getOrElse(base.mul),
+            div = div.getOrElse(base.div)
+        )
+
+    def coreParameter: NzeaCoreParameter =
+        val base = NzeaCoreParameter.forProfile(profile)
+        base.copy(
+            config = TopConfig(core = CoreConfig(isa = config.core.isa, defaultPc = config.core.defaultPc)),
+            flow = flow,
+            bypass = bypass.getOrElse(base.bypass),
+            lsqDepth = lsqDepth.getOrElse(base.lsqDepth),
+            bpu = bpu.fold(base.bpu)(_.config),
+            clockHz = clockHz,
+            exec = resolveExec(base.exec),
+            power = power.getOrElse(base.power),
+            csrPath = csrPath.getOrElse(base.csrPath),
+            mem = mem.getOrElse(base.mem),
+            fpu = fpu.getOrElse(base.fpu),
+            front = front.getOrElse(base.front),
+            issue = issue.getOrElse(base.issue)
+        )
 
     /** The tile level's design: the tile's own baseline, with the ISA, flow and cache choices a flag named overridden.
       *
@@ -75,16 +119,24 @@ case class CliArgs(
       * [[NzeaTileParameter.externals]]), so a CLI dump is the baseline platform, with none.
       */
     def tileParameter: NzeaTileParameter =
-        val base = CliArgs.tileBaseline
+        val base = NzeaTileParameter.forProfile(profile)
         base.copy(
             config = CoreConfig(isa = config.core.isa, defaultPc = config.core.defaultPc),
             flow = flow,
             clockHz = clockHz,
-            lsqDepth = lsqDepth,
+            bypass = bypass.getOrElse(base.bypass),
+            lsqDepth = lsqDepth.getOrElse(base.lsqDepth),
             bpu = bpu.fold(base.bpu)(_.config),
             icache = CacheChoice.toOption(icache),
             tcm = tcm,
-            dcache = CacheChoice.toOption(dcache)
+            dcache = CacheChoice.toOption(dcache),
+            exec = resolveExec(base.exec),
+            power = power.getOrElse(base.power),
+            csrPath = csrPath.getOrElse(base.csrPath),
+            mem = mem.getOrElse(base.mem),
+            fpu = fpu.getOrElse(base.fpu),
+            front = front.getOrElse(base.front),
+            issue = issue.getOrElse(base.issue)
         )
 
 object CliArgs:
@@ -106,6 +158,14 @@ object Main:
 
     def main(args: Array[String]): Unit =
         val cli = ParserForClass[CliArgs].constructOrExit(args.toSeq)
+        require(
+            cli.profile == CoreProfile.Baseline || cli.target == "core" || cli.target == "tile",
+            "--profile requires --target core or tile"
+        )
+        require(
+            cli.bypass.isEmpty || cli.target == "core" || cli.target == "tile",
+            "--bypass requires --target core or tile"
+        )
         require(cli.bpu.isEmpty || cli.target == "core" || cli.target == "tile", "--bpu requires --target core or tile")
         require(
             cli.platform == "yosys" || cli.platform == "fpga",
@@ -136,6 +196,7 @@ object Main:
             Elaborate.verilogInto(circuit, outDir, lowering(parameter.flow))
             emitCounters(outDir, parameter.flow, NzeaCore.moduleName(parameter))
             DumpRegistry.emitAll(outDir)
+        os.write.over(outDir / "resolved-config.json", upickle.default.write(parameter, indent = 2) + "\n")
         println(s"elaborated core:${parameter.config.core.isa.name} into $outDir")
 
     private def dumpTile(parameter: NzeaTileParameter, outDir: os.Path): Unit =
@@ -143,6 +204,7 @@ object Main:
             Elaborate.verilogInto(circuit, outDir, lowering(parameter.flow))
             emitCounters(outDir, parameter.flow, NzeaTile.moduleName(parameter))
             DumpRegistry.emitAll(outDir)
+        os.write.over(outDir / "resolved-config.json", upickle.default.write(parameter, indent = 2) + "\n")
         println(s"elaborated tile:${parameter.config.isa.name} into $outDir")
 
     /** The subject level: not a design of this repository's, but the RTL every external design is measured behind

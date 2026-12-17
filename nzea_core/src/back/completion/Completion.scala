@@ -8,19 +8,23 @@ import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.config.CoreConfig
+import nzea_core.back.mem.MemPolicy
+import nzea_core.config.{CoreConfig, CsrPath}
 import nzea_core.isa.{CsrType, Gpr, Isa}
 import nzea_rtl.RtlFlow
 import nzea_rtl.stat.StatScope
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-/** The completion path's parameter: the design's, plus the queue's depth — a power of two, or zero for no queue, which
-  * is the pass-through. `stats` is the scope the queue's counters are attributed to; this module adds no segment of its
-  * own, so they land under the queue's own (`back.completion_queue`).
-  */
-case class CompletionParameter(isa: Isa, defaultPc: Long, flow: RtlFlow, lsqDepth: Int, stats: StatScope)
-    extends Parameter:
+case class CompletionParameter(
+    isa: Isa,
+    defaultPc: Long,
+    flow: RtlFlow,
+    lsqDepth: Int,
+    stats: StatScope,
+    csrPath: CsrPath,
+    mem: MemPolicy
+) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
     val completion = CompletionPlan(lsqDepth)
 
@@ -44,7 +48,7 @@ class CompletionIO(parameter: CompletionParameter) extends HWBundle(parameter):
             Flipped(new LongPort(width, parameter.completion.tagWidth))
         )
 
-    val queue = Aligned(new QueueFace(parameter.config))
+    val queue = Aligned(new QueueFace(parameter.config, parameter.mem, parameter.lsqDepth))
 
     val flush = Flipped(new FlushBus(width))
 
@@ -90,7 +94,9 @@ object Completion extends Generator[CompletionParameter, CompletionLayers, Compl
                         parameter.config.defaultPc,
                         depth,
                         parameter.flow,
-                        parameter.stats.child(CompletionQueue.Source)
+                        parameter.stats.child(CompletionQueue.Source),
+                        parameter.csrPath,
+                        parameter.mem
                     )
                 )
             completionQueue.io.clock := io.clock
@@ -98,7 +104,10 @@ object Completion extends Generator[CompletionParameter, CompletionLayers, Compl
             completionQueue.io.issue :<= io.issue
             completionQueue.io.complete :<= io.merged.complete
             completionQueue.io.reqTag := io.queue.reqTag
-            completionQueue.io.offset := io.queue.offset
+            completionQueue.io.offset.zip(io.queue.offset).foreach((dst, src) => dst := src)
+            completionQueue.io.storePush.zip(io.queue.storePush).foreach((dst, src) => dst := src)
+            io.queue.commitStore.zip(completionQueue.io.commitStore).foreach((dst, src) => dst := src)
+            io.queue.flush.foreach(_ := io.flush.valid)
             completionQueue.io.resp :<= io.queue.resp
             completionQueue.io.flush :<= io.flush
 
@@ -131,6 +140,8 @@ object Completion extends Generator[CompletionParameter, CompletionLayers, Compl
             io.queue.canAccept := true.B
             io.queue.flushRisk := false.B
             io.queue.irrevocable := true.B
+            io.queue.commitStore.foreach(_ := false.B)
+            io.queue.flush.foreach(_ := io.flush.valid)
             io.retire.valid := io.merged.complete.valid
             io.retire.bits :<= RetireEvent.of(width, io.merged.complete.bits, io.issue.bits.rd_index)
 

@@ -8,9 +8,9 @@ import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.back.int.{IntPath, IntPathParameter}
-import nzea_core.back.mem.{MemPath, MemPathParameter}
-import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig}
+import nzea_core.back.int.{ExecPolicy, IntPath, IntPathParameter}
+import nzea_core.back.mem.{MemPath, MemPathParameter, MemPolicy}
+import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig, CsrPath, PowerPolicy}
 import nzea_core.isa.Isa
 import nzea_core.stats.Regions
 import nzea_rtl.RtlFlow
@@ -26,7 +26,11 @@ case class BackParameter(
     bpu: Option[BpuConfig],
     lsqDepth: Int,
     mmioRanges: Seq[String],
-    stats: StatScope
+    stats: StatScope,
+    exec: ExecPolicy,
+    power: PowerPolicy,
+    csrPath: CsrPath,
+    mem: MemPolicy
 ) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
 
@@ -80,10 +84,18 @@ object Back extends Generator[BackParameter, BackLayers, BackIO, BackProbe]:
         val c = parameter.config
         val backStats = parameter.stats.child(Back.Source)
 
-        val dispatch = Dispatch.instantiate(DispatchParameter(c.isa, c.defaultPc))
+        val dispatch = Dispatch.instantiate(DispatchParameter(c.isa, c.defaultPc, parameter.power))
         val completion =
             Completion.instantiate(
-                CompletionParameter(c.isa, c.defaultPc, parameter.flow, parameter.lsqDepth, backStats)
+                CompletionParameter(
+                    c.isa,
+                    c.defaultPc,
+                    parameter.flow,
+                    parameter.lsqDepth,
+                    backStats,
+                    parameter.csrPath,
+                    parameter.mem
+                )
             )
         val forward =
             Forward.instantiate(ForwardParameter(c.isa, c.defaultPc, parameter.bypass, parameter.lsqDepth))
@@ -95,10 +107,13 @@ object Back extends Generator[BackParameter, BackLayers, BackIO, BackProbe]:
                     parameter.flow,
                     backStats.child(IntPath.Source),
                     parameter.bpu,
-                    parameter.lsqDepth
+                    parameter.lsqDepth,
+                    parameter.exec
                 )
             )
-        val mem = MemPath.instantiate(MemPathParameter(c.isa, c.defaultPc, parameter.mmioRanges))
+        val mem = MemPath.instantiate(
+            MemPathParameter(c.isa, c.defaultPc, parameter.mmioRanges, parameter.mem, parameter.lsqDepth)
+        )
 
         dispatch.io.clock := io.clock
         dispatch.io.resetN := io.resetN

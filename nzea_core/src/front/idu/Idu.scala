@@ -26,7 +26,7 @@ import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 class IduOut(config: CoreConfig) extends Bundle:
     val pc = Aligned(UInt(config.width))
     val next_pc = Aligned(UInt(config.width))
-    val fall_through = Aligned(UInt(config.width))
+    val is_rvc = Option.when(config.isa.hasC)(Aligned(Bool()))
     val pht_count = Aligned(UInt(BpUpdate.phtCountBits))
     val imm = Aligned(UInt(config.width))
     val rd_index = Aligned(UInt(Gpr.indexWidth))
@@ -50,7 +50,7 @@ class IduLayers(parameter: IduParameter) extends LayerInterface(parameter):
 class IduIO(parameter: IduParameter) extends HWBundle(parameter):
     val clock = Flipped(Clock())
     val resetN = Flipped(Reset())
-    val in = Flipped(Decoupled(new FetchedInst(parameter.config.width)))
+    val in = Flipped(Decoupled(new FetchedInst(parameter.config.width, parameter.config.isa.hasC)))
     val out = Aligned(Decoupled(new IduOut(parameter.config)))
 
 class IduProbe(parameter: IduParameter) extends DVBundle[IduParameter, IduLayers](parameter)
@@ -109,7 +109,7 @@ object Idu extends Generator[IduParameter, IduLayers, IduIO, IduProbe]:
         io.out.valid := io.in.valid
         io.out.bits.pc := io.in.bits.pc
         io.out.bits.next_pc := io.in.bits.next_pc
-        io.out.bits.fall_through := io.in.bits.fall_through
+        io.out.bits.is_rvc.zip(io.in.bits.is_rvc).foreach((o, i) => o := i)
         io.out.bits.pht_count := io.in.bits.pht_count
         io.out.bits.imm := imm
         io.out.bits.rd_index := rdIndex

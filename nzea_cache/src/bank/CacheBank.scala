@@ -51,24 +51,22 @@ class CacheBankIO(parameter: CacheBankParameter) extends HWBundle(parameter):
     val clock = Flipped(Clock())
     val resetN = Flipped(Reset())
 
-    /** The read port: the set the cache's head names, answered with the ways' rows and the set's valid bits. */
     val rdAddr = Flipped(UInt(parameter.addrWidth))
     val rdEn = Flipped(Bool())
     val rdRows = Aligned(Vec(c.ways, UInt(rowWidth)))
     val vdBits = Aligned(Vec(c.ways, Bool()))
+    val dtBits = Aligned(Vec(c.ways, Bool()))
 
-    /** The stage's decisions: the request it is settling (a cacheable miss to serve, a hit to touch), and the valids it
-      * captured, which the victim picks a free way from.
-      */
     val stageAddr = Flipped(UInt(parameter.addrWidth))
     val vd = Flipped(Vec(c.ways, Bool()))
     val miss = Flipped(Bool())
     val missCacheable = Flipped(Bool())
     val hit = Flipped(Bool())
     val hitWay = Flipped(UInt(wayBits))
+    val victimWay = Aligned(UInt(wayBits))
 
-    /** The cache's own write to the arrays — a store's line update; the engine's install takes priority over it. */
     val wrValid = Flipped(Bool())
+    val wrDirty = Flipped(Bool())
     val wrSet = Flipped(UInt(idxBits))
     val wrWay = Flipped(UInt(wayBits))
     val wrData = Flipped(UInt(rowWidth))
@@ -97,9 +95,9 @@ class CacheBankIO(parameter: CacheBankParameter) extends HWBundle(parameter):
 class CacheBankProbe(parameter: CacheBankParameter) extends DVBundle[CacheBankParameter, CacheBankLayers](parameter)
 
 /** The array side every cache shares: the line store, the refill engine, and the control that serves a miss from memory
-  * — the slot the stage's miss is recorded in, the install that writes the answered line back, and the replacement state
-  * that picks its way. It knows nothing of a request beyond its address, so an instruction cache ties the write port off
-  * and a data cache shares it with its stores' updates, without either of them being a mode of this module.
+  * — the slot the stage's miss is recorded in, the install that writes the answered line back, and the replacement
+  * state that picks its way. It knows nothing of a request beyond its address, so an instruction cache ties the write
+  * port off and a data cache shares it with its stores' updates, without either of them being a mode of this module.
   */
 @generator
 object CacheBank extends Generator[CacheBankParameter, CacheBankLayers, CacheBankIO, CacheBankProbe]:
@@ -165,12 +163,14 @@ object CacheBank extends Generator[CacheBankParameter, CacheBankLayers, CacheBan
         val touchSet = Reg(UInt(idxBits))
         val touchWay = Reg(UInt(wayBits))
 
-        // The stage's live view: what a settling request installs, touches and victimizes.
         val stageView = CacheLookup.addrOf(c, aw, parameter.dataWidth)(io.stageAddr)
-        val freeWay = muxCase(0.U(wayBits), (0 until c.ways).map(w => (!io.vd.ref(w), w.U(wayBits))))
-        val hasFree = (0 until c.ways).map(w => !io.vd.ref(w)).reduce(_ | _)
-        // A free way first; the replacement state only once the set is full.
+        val effectiveVd = (0 until c.ways).map { w =>
+            io.vd.ref(w) | (refill.io.busy & runCacheable & (runSet === stageView.set) & (runWay === w.U(wayBits)))
+        }
+        val freeWay = muxCase(0.U(wayBits), (0 until c.ways).map(w => (!effectiveVd(w), w.U(wayBits))))
+        val hasFree = effectiveVd.map(!_).foldLeft(false.B: Referable[Bool])(_ | _)
         val victim = hasFree ? (freeWay, repl.way(stageView.set))
+        io.victimWay := victim
 
         // The stage's request is matched against the engine's active line (the line base, or the word itself when
         // uncached) and the beat it wants; that beat's word is readable from the first response on, so a request captured
@@ -221,10 +221,8 @@ object CacheBank extends Generator[CacheBankParameter, CacheBankLayers, CacheBan
         storage.io.vdSet := rdView.set
         io.rdRows :<= storage.io.rdRows
         io.vdBits :<= storage.io.vdBits
+        io.dtBits :<= storage.io.dtBits
 
-        // They cannot collide — a miss and a store never occupy the cache's stage together — so the install only takes
-        // priority. An uncached read installs nothing: its single beat is not a line, and a line it never becomes must
-        // not evict one that is.
         val installed = Wire(new CacheLine(tagBits, lineBeats, wordBits))
         installed.tag := runTag
         installed.data :<= refill.io.line.asBits.asVec(UInt(wordBits))
@@ -238,12 +236,11 @@ object CacheBank extends Generator[CacheBankParameter, CacheBankLayers, CacheBan
         storage.io.vdWrSet := runSet
         storage.io.vdWrWay := runWay
         storage.io.vdWrVal := true.B
-        // The caches in front of this bank are write-through: a line is never dirty, so the bits stay clear.
         storage.io.dtSet := rdView.set
-        storage.io.dtWrEn := false.B
-        storage.io.dtWrSet := 0.U(idxBits)
-        storage.io.dtWrWay := 0.U(wayBits)
-        storage.io.dtWrVal := false.B
+        storage.io.dtWrEn := install | (io.wrValid & io.wrDirty)
+        storage.io.dtWrSet := install ? (runSet, io.wrSet)
+        storage.io.dtWrWay := install ? (runWay, io.wrWay)
+        storage.io.dtWrVal := !install
         when(install) { repl.touch(runSet, runWay) }
 
         // A miss of the active line rides the fill: it neither waits for the engine nor is recorded — the slot already

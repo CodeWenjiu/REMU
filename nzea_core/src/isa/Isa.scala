@@ -65,6 +65,8 @@ case class Isa(xlen: Xlen, extensions: Set[Ext]):
 
     def hasM: Boolean = has(Ext.M)
 
+    def hasC: Boolean = has(Ext.C)
+
     def name: String = s"riscv${xlen.bits}${Ext.values.filter(has).map(_.letter).mkString}"
 
     override def toString: String = name

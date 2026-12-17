@@ -9,7 +9,7 @@ import me.jiuyang.zaozi.valuetpe.*
 import nzea_rtl.FileList
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-case class FpIssueParameter() extends Parameter
+case class FpIssueParameter(style: FpuStyle) extends Parameter
 
 given upickle.default.ReadWriter[FpIssueParameter] = upickle.default.macroRW
 
@@ -22,9 +22,11 @@ class FpIssueIO(parameter: FpIssueParameter) extends HWBundle(parameter):
     val flush = Flipped(Bool())
     val valid = Flipped(Bool())
     val drained = Flipped(Bool())
+    val csrBusy = Flipped(Bool())
     val issue = Flipped(Bool())
     val commit = Flipped(Bool())
     val enabled = Flipped(Bool())
+    val outstanding = Flipped(UInt(5))
     val op = Flipped(UInt(5))
     val inst = Flipped(UInt(32))
     val rs1 = Flipped(UInt(32))
@@ -46,14 +48,16 @@ class FpIssueIO(parameter: FpIssueParameter) extends HWBundle(parameter):
 
 class FpIssueProbe(parameter: FpIssueParameter) extends DVBundle[FpIssueParameter, FpIssueLayers](parameter)
 
-case class FpIssueVerilogParameter() extends VerilogParameter
+case class FpIssueVerilogParameter(PIPELINE: Int) extends VerilogParameter
 
 @generator
 object FpIssue
     extends VerilogWrapper[FpIssueParameter, FpIssueLayers, FpIssueIO, FpIssueProbe, FpIssueVerilogParameter]:
-    override def moduleName(parameter: FpIssueParameter): String = "FpIssue"
+    override def moduleName(parameter: FpIssueParameter): String = s"FpIssue_${parameter.style.name}"
     override def verilogModuleName(parameter: FpIssueParameter): String = "FpIssue"
-    def verilogParameter(parameter: FpIssueParameter): FpIssueVerilogParameter = FpIssueVerilogParameter()
+
+    def verilogParameter(parameter: FpIssueParameter): FpIssueVerilogParameter =
+        FpIssueVerilogParameter(if parameter.style == FpuStyle.Pipelined then 1 else 0)
 
     def emit(dir: os.Path): Unit =
         val root = sys.env.get("MILL_WORKSPACE_ROOT").map(os.Path(_)).getOrElse(os.pwd)

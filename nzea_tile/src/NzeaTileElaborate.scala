@@ -40,8 +40,26 @@ object NzeaTileElaborate:
             "--stats",
             parameter.stats.name
         ) ++ parameter.bpu.toSeq.flatMap(bpu => Seq("--bpu", bpu.name))
-            ++ Seq("--lsqDepth", parameter.lsqDepth.toString)
-            ++ Seq("--tcm", parameter.tcm.toString)
+            ++ Seq(
+                "--lsqDepth",
+                parameter.lsqDepth.toString,
+                "--tcm",
+                parameter.tcm.toString,
+                "--exec",
+                parameter.exec.name,
+                "--power",
+                parameter.power.name,
+                "--csrPath",
+                parameter.csrPath.name,
+                "--mem",
+                parameter.mem.name,
+                "--fpu",
+                parameter.fpu.name,
+                "--front",
+                parameter.front.name,
+                "--issue",
+                parameter.issue.name
+            )
             ++ parameter.icache.toSeq.flatMap(icache => Seq("--icache", icache.name))
             ++ parameter.dcache.toSeq.flatMap(dcache => Seq("--dcache", dcache.name))
             ++ parameter.externals.flatMap(external => Seq("--externals", upickle.default.write(external)))

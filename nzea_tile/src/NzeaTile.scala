@@ -83,7 +83,14 @@ object NzeaTile extends Generator[NzeaTileParameter, NzeaTileLayers, NzeaTileIO,
                 parameter.bypass,
                 parameter.bpu,
                 parameter.lsqDepth,
-                parameter.stats.child(Core.Source)
+                parameter.stats.child(Core.Source),
+                parameter.exec,
+                parameter.power,
+                parameter.csrPath,
+                parameter.mem,
+                parameter.fpu,
+                parameter.front,
+                parameter.issue
             )
         )
         core.io.clock := clock
@@ -97,13 +104,14 @@ object NzeaTile extends Generator[NzeaTileParameter, NzeaTileLayers, NzeaTileIO,
         // The instruction cache, when the platform has one, sits between the fetch and the fabric; without one the
         // read-only fetch enters the read-write fabric through the adapter. The cache's refill engine is already a
         // read-write master, so a cached fetch needs no adapter.
-        parameter.icache match
+        val ibusUserW = IbusUser.userWidth(c.width)
+        val ibusRw = parameter.icache match
             case Some(config) =>
                 val icache = ICache.instantiate(
                     CacheParameter(
                         c.width,
                         c.width,
-                        IbusUser.userWidth(c.width),
+                        ibusUserW,
                         Ifu.busIdWidth,
                         config,
                         map.slaves.filter(_.kind == SlaveKind.Memory).map(_.range),
@@ -115,21 +123,21 @@ object NzeaTile extends Generator[NzeaTileParameter, NzeaTileLayers, NzeaTileIO,
                 icache.io.clock := clock
                 icache.io.resetN := resetN
                 icache.io.top :<>= core.io.ibus
-                xbar.io.in(map, "ibus") :<>= icache.io.bottom
+                icache.io.bottom
             case None =>
                 val ibus =
-                    LiteBusROToRW.instantiate(LiteBusROToRWParameter(c.width, c.width, map.userWidth, map.idWidth))
+                    LiteBusROToRW.instantiate(LiteBusROToRWParameter(c.width, c.width, ibusUserW, map.idWidth))
                 ibus.io.ro :<>= core.io.ibus
-                xbar.io.in(map, "ibus") :<>= ibus.io.rw
+                ibus.io.rw
+        if ibusUserW < map.userWidth then
+            val ibusWide = LiteBusUserWiden.instantiate(
+                LiteBusUserWidenParameter(c.width, c.width, ibusUserW, map.userWidth, map.idWidth)
+            )
+            ibusWide.io.narrow :<>= ibusRw
+            xbar.io.in(map, "ibus") :<>= ibusWide.io.wide
+        else xbar.io.in(map, "ibus") :<>= ibusRw
 
-        // The data master speaks a narrow tag payload, widened to the fabric's width by the adapter. The LSU holds its
-        // request until the fabric takes it, so the adapter needs no register to hold it off the arbitration — one
-        // would be another cycle on every load's round trip, which the in-order pipeline cannot hide. The data cache,
-        // when the platform has one, sits between the two: its memory side is the adapter's narrow shape.
-        val dbus = LiteBusUserWiden.instantiate(
-            LiteBusUserWidenParameter(c.width, c.width, DbusUser.userWidth, map.userWidth, map.idWidth)
-        )
-        parameter.dcache match
+        val dbusRw = parameter.dcache match
             case Some(config) =>
                 val dcache = DCache.instantiate(
                     CacheParameter(
@@ -147,10 +155,15 @@ object NzeaTile extends Generator[NzeaTileParameter, NzeaTileLayers, NzeaTileIO,
                 dcache.io.clock := clock
                 dcache.io.resetN := resetN
                 dcache.io.top :<>= core.io.dbus
-                dbus.io.narrow :<>= dcache.io.bottom
-            case None =>
-                dbus.io.narrow :<>= core.io.dbus
-        xbar.io.in(map, "dbus") :<>= dbus.io.wide
+                dcache.io.bottom
+            case None => core.io.dbus
+        if DbusUser.userWidth < map.userWidth then
+            val dbus = LiteBusUserWiden.instantiate(
+                LiteBusUserWidenParameter(c.width, c.width, DbusUser.userWidth, map.userWidth, map.idWidth)
+            )
+            dbus.io.narrow :<>= dbusRw
+            xbar.io.in(map, "dbus") :<>= dbus.io.wide
+        else xbar.io.in(map, "dbus") :<>= dbusRw
 
         for port <- localPorts(parameter) do
             given sourcecode.Name.Machine = sourcecode.Name.Machine(port.name)

@@ -13,7 +13,7 @@ object FrontTest extends TestSuite:
     private val width = 32
     private val bpu = Some(BpuConfig(BpuStrategy.Bimodal(64, 4), None))
 
-    private val module = Front.moduleName(FrontParameter(Isa("riscv32i"), 0x80000000L, bpu))
+    private val module = Front.moduleName(FrontParameter(Isa("riscv32i"), 0x80000000L, bpu, FrontPolicy.baseline))
 
     private lazy val sv = TestFlow.lower(
         module,
@@ -27,7 +27,9 @@ object FrontTest extends TestSuite:
                     "--defaultPc",
                     "2147483648",
                     "--bpu",
-                    "bimodal:64:4"
+                    "bimodal:64:4",
+                    "--front",
+                    FrontPolicy.baseline.name
                 )
             ),
         cfg => Front.main(Array("design", cfg.toString))
@@ -35,8 +37,12 @@ object FrontTest extends TestSuite:
 
     private lazy val ports = TestFlow.ports(sv, module)
 
-    private def front(bpu: Option[BpuConfig]): String =
-        val module = Front.moduleName(FrontParameter(Isa("riscv32i"), 0x80000000L, bpu))
+    private def front(
+        bpu: Option[BpuConfig],
+        fp: FrontPolicy = FrontPolicy.baseline,
+        isa: String = "riscv32i"
+    ): String =
+        val module = Front.moduleName(FrontParameter(Isa(isa), 0x80000000L, bpu, fp))
         TestFlow.lower(
             module,
             cfg =>
@@ -45,9 +51,11 @@ object FrontTest extends TestSuite:
                         "config",
                         cfg.toString,
                         "--isa",
-                        "riscv32i",
+                        isa,
                         "--defaultPc",
-                        "2147483648"
+                        "2147483648",
+                        "--front",
+                        fp.name
                     ) ++ bpu.toSeq.flatMap(config => Seq("--bpu", config.name))
                 ),
             cfg => Front.main(Array("design", cfg.toString))
@@ -87,7 +95,6 @@ object FrontTest extends TestSuite:
                     "out_ready" -> 1,
                     "out_bits_pc" -> width,
                     "out_bits_next_pc" -> width,
-                    "out_bits_fall_through" -> width,
                     "out_bits_pht_count" -> BpUpdate.phtCountBits,
                     "out_bits_imm" -> width,
                     "out_bits_rd_index" -> Gpr.indexWidth,
@@ -224,22 +231,21 @@ object FrontTest extends TestSuite:
             assert(predicted.contains("SyncRam_dataWidth57_depth8_ports1r1w"))
             assert(!off.contains("SyncRam_"))
 
-        test("the user field is the epoch column plus the fall-through, next-pc, pc and counter columns"):
+        test("the user field carries only the fetch epoch"):
             for addrWidth <- Seq(32, 64) do
                 val user = IbusUser.layout(addrWidth)
                 assert(user.offset("epoch") == 0)
                 assert(user.fieldWidth("epoch") == IbusUser.epochBits)
-                assert(user.offset("next_pc") == IbusUser.epochBits)
-                assert(user.fieldWidth("next_pc") == addrWidth)
-                assert(user.offset("fall_through") == IbusUser.epochBits + addrWidth)
-                assert(user.fieldWidth("fall_through") == addrWidth)
-                assert(user.offset("pc") == IbusUser.epochBits + 2 * addrWidth)
-                assert(user.fieldWidth("pc") == addrWidth)
-                assert(user.offset("pht_count") == IbusUser.epochBits + 3 * addrWidth)
-                assert(user.fieldWidth("pht_count") == BpUpdate.phtCountBits)
-                assert(user.width == 3 * addrWidth + IbusUser.epochBits + BpUpdate.phtCountBits)
+                assert(user.width == IbusUser.epochBits)
                 assert(IbusUser.userWidth(addrWidth) == user.width)
 
         test("the epoch is a generation counter, not a single bit"):
             // One bit would alias a stream switch that lands an even number of redirects after the fetch was issued.
             assert(IbusUser.epochBits > 1)
+
+        test("decoupled front instantiates IBuf and RVC builds halfword aligner"):
+            val decoupledSv = front(Some(BpuConfig.baseline), FrontPolicy(4), "riscv32i")
+            assert(decoupledSv.contains("module IBuf_depth4"))
+            val rvcSv = front(None, FrontPolicy(4), "riscv32imc")
+            assert(rvcSv.contains("module Ifu"))
+            assert(!rvcSv.contains("module IBuf_"))

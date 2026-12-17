@@ -6,9 +6,11 @@ import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.back.{CompletionPlan, CorePlan, FuTiming}
-import nzea_core.back.int.{IntOp, SysuOp}
-import nzea_core.back.mem.MemOp
-import nzea_core.isa.{Backend, Isa}
+import nzea_core.back.fp.FpuStyle
+import nzea_core.back.int.{AluStyle, DivStyle, ExecPolicy, IntOp, MulStyle, SysuOp}
+import nzea_core.back.mem.{MemOp, MemPolicy}
+import nzea_core.front.FrontPolicy
+import nzea_core.isa.{Backend, ExceptionCode, Isa}
 import nzea_rtl.TestFlow
 import nzea_rtl.stdlib.*
 import utest.*
@@ -176,3 +178,71 @@ object ConfigTest extends TestSuite:
                     "mem_op" -> MemOp.set(CoreConfig(Isa("riscv32i"), 0x80000000L).isa).payloadWidth
                 )
             )
+
+        test("every profile parses, round-trips and expands to valid knobs"):
+            val reader = summon[TokensReader[CoreProfile]]
+            for profile <- CoreProfile.values do
+                assert(CoreProfile.parseOrThrow(profile.name) == profile)
+                assert(upickle.default.read[CoreProfile](upickle.default.write(profile)) == profile)
+                assert(reader.read(Seq("--profile", profile.name)) == Right(profile))
+                val knobs = profile.resolve
+                assert(CompletionPlan(knobs.lsqDepth).entryCount >= 1)
+            assert(CoreProfile.parse("turbo").isLeft)
+            assert(
+                CoreProfile.Baseline.resolve == CoreKnobs(
+                    BypassLevel.Execute,
+                    Some(BpuConfig.baseline),
+                    4,
+                    ExecPolicy(AluStyle.Compact, MulStyle.Balanced, DivStyle.Restoring1b),
+                    PowerPolicy(true),
+                    CsrPath.Sideband,
+                    MemPolicy(0, true),
+                    FpuStyle.Serial,
+                    FrontPolicy.baseline,
+                    IssuePolicy.Single
+                )
+            )
+            assert(
+                CoreProfile.Area.resolve == CoreKnobs(
+                    BypassLevel.Commit,
+                    None,
+                    0,
+                    ExecPolicy(AluStyle.Compact, MulStyle.Iterative, DivStyle.Restoring1b),
+                    PowerPolicy(true),
+                    CsrPath.Sideband,
+                    MemPolicy(0, true),
+                    FpuStyle.Serial,
+                    FrontPolicy.baseline,
+                    IssuePolicy.Single
+                )
+            )
+            assert(
+                CoreProfile.Ppa.resolve.mem == MemPolicy(2, true) &&
+                    CoreProfile.Ppa.resolve.fpu == FpuStyle.Pipelined &&
+                    CoreProfile.Ppa.resolve.front == FrontPolicy.baseline
+            )
+            assert(CoreProfile.Freq.resolve.exec == ExecPolicy(AluStyle.Fast, MulStyle.DeepPipe, DivStyle.EarlyOut))
+            assert(
+                CoreProfile.Ipc.resolve.mem == MemPolicy(4, true) &&
+                    CoreProfile.Ipc.resolve.exec.div == DivStyle.Radix4 &&
+                    CoreProfile.Ipc.resolve.front == FrontPolicy(8)
+            )
+
+        test("declarative CorePlan derives execution units, ports and supports RVC/RV32IMFC"):
+            for isaName <- Seq("riscv32i", "riscv32im", "riscv32imc", "riscv32imf", "riscv32imfc", "riscv64imc") do
+                val c = CoreConfig(Isa(isaName), 0x80000000L)
+                val knobs = CoreProfile.Ppa.resolve
+                val plan = CorePlan(c, knobs.exec, knobs.mem, knobs.fpu, knobs.issue)
+                assert(plan.gprReadPorts == 2 && plan.gprWritePorts == 1)
+                assert(plan.fprReadPorts == (if c.isa.hasF then 3 else 0))
+                assert(plan.fprWritePorts == (if c.isa.hasF then 1 else 0))
+                assert(plan.exeUnits.exists(_.name == "alu"))
+                assert(plan.exeUnits.exists(_.name.startsWith("mul:")) == c.isa.hasM)
+                assert(plan.exeUnits.exists(_.name.startsWith("fpu:")) == c.isa.hasF)
+                assert(plan.bypassUnits.exists(_.name == "lsu") == (knobs.mem.storeBufferDepth > 0))
+                assert(plan.report.contains("issue=single"))
+            assert(FrontPolicy.parse("ibuf4") == Right(FrontPolicy(4)))
+            assert(FrontPolicy.parse("ibuf3").isLeft)
+            assert(IssuePolicy.parse("single") == Right(IssuePolicy.Single))
+            assert(IssuePolicy.parse("dual").isLeft)
+            assert(ExceptionCode.IllegalInstruction.code == 2 && ExceptionCode.EcallM.code == 11)

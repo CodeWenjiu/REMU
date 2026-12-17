@@ -1,8 +1,8 @@
 package nzea_core.back
 
-import nzea_core.config.{BpuConfig, BpuStrategy, BypassLevel, CoreConfig}
-import nzea_core.back.int.{IntPath, IntPathParameter}
-import nzea_core.back.mem.{DbusUser, LsuData, MemPath, MemPathParameter, MmioWindow}
+import nzea_core.config.{BpuConfig, BpuStrategy, BypassLevel, CoreConfig, CsrPath, PowerPolicy}
+import nzea_core.back.int.{ExecPolicy, IntPath, IntPathParameter}
+import nzea_core.back.mem.{DbusUser, LsuData, MemPath, MemPathParameter, MemPolicy, MmioWindow}
 import nzea_core.isa.{Backend, CsrType, Gpr, Isa}
 import nzea_rtl.{RtlFlow, TestFlow}
 import nzea_rtl.stat.StatScope
@@ -30,7 +30,11 @@ object BackStructuralTest extends TestSuite:
                 None,
                 depth,
                 Seq(window),
-                StatScope.root
+                StatScope.root,
+                ExecPolicy.baseline,
+                PowerPolicy.baseline,
+                CsrPath.PerEntry,
+                MemPolicy.baseline
             )
         )
 
@@ -55,7 +59,15 @@ object BackStructuralTest extends TestSuite:
                         "--lsqDepth",
                         depth.toString,
                         "--stats",
-                        "root"
+                        "root",
+                        "--exec",
+                        ExecPolicy.baseline.name,
+                        "--power",
+                        PowerPolicy.baseline.name,
+                        "--csrPath",
+                        CsrPath.PerEntry.name,
+                        "--mem",
+                        MemPolicy.baseline.name
                     )
                 ),
             cfg => Back.main(Array("design", cfg.toString))
@@ -71,12 +83,10 @@ object BackStructuralTest extends TestSuite:
         "moved_ready" -> 1,
         "moved_bits_pc" -> width,
         "moved_bits_next_pc" -> width,
-        "moved_bits_fall_through" -> width,
         "moved_bits_pht_count" -> BpUpdate.phtCountBits,
         "moved_bits_src_0" -> width,
         "moved_bits_src_1" -> width,
         "moved_bits_src_2" -> width,
-        "moved_bits_src_3" -> width,
         "moved_bits_backend" -> Backend.width,
         "moved_bits_op" -> OpWindow.width(config),
         "moved_bits_rd_index" -> Gpr.indexWidth,
@@ -135,7 +145,9 @@ object BackStructuralTest extends TestSuite:
       * elaborates a given parameter once per process.
       */
     private val memWindow = "0x20000000:0x1000"
-    private val memModule = MemPath.moduleName(MemPathParameter(Isa("riscv32i"), 0x80000000L, Seq(memWindow)))
+
+    private val memModule =
+        MemPath.moduleName(MemPathParameter(Isa("riscv32i"), 0x80000000L, Seq(memWindow), MemPolicy.baseline, 0))
 
     /** Lowerings are memoized per configuration: a generator object elaborates a given parameter once per process
       * (`elaboratedModules`), so a second lowering of the same parameters writes no module and the link would fail.
@@ -150,7 +162,8 @@ object BackStructuralTest extends TestSuite:
                 RtlFlow.Yosys,
                 StatScope(Seq("int")),
                 Some(BpuConfig(BpuStrategy.Bimodal(64, 4), None)),
-                0
+                0,
+                ExecPolicy.baseline
             )
         )
 
@@ -175,7 +188,9 @@ object BackStructuralTest extends TestSuite:
                             "--lsqDepth",
                             "0",
                             "--stats",
-                            "int"
+                            "int",
+                            "--exec",
+                            ExecPolicy.baseline.name
                         )
                     ),
                 cfg => IntPath.main(Array("design", cfg.toString))
@@ -194,7 +209,11 @@ object BackStructuralTest extends TestSuite:
                     "--defaultPc",
                     "2147483648",
                     "--mmioRanges",
-                    memWindow
+                    memWindow,
+                    "--mem",
+                    MemPolicy.baseline.name,
+                    "--lsqDepth",
+                    "0"
                 )
             ),
         cfg => MemPath.main(Array("design", cfg.toString))
@@ -206,12 +225,10 @@ object BackStructuralTest extends TestSuite:
         s"${prefix}_first" -> 1,
         s"${prefix}_bits_pc" -> width,
         s"${prefix}_bits_next_pc" -> width,
-        s"${prefix}_bits_fall_through" -> width,
         s"${prefix}_bits_pht_count" -> BpUpdate.phtCountBits,
         s"${prefix}_bits_src_0" -> width,
         s"${prefix}_bits_src_1" -> width,
         s"${prefix}_bits_src_2" -> width,
-        s"${prefix}_bits_src_3" -> width,
         s"${prefix}_bits_backend" -> Backend.width,
         s"${prefix}_bits_op" -> OpWindow.width(config),
         s"${prefix}_bits_csr_type" -> CsrType.width,
@@ -237,7 +254,17 @@ object BackStructuralTest extends TestSuite:
     )
 
     private val completionModule =
-        Completion.moduleName(CompletionParameter(Isa("riscv32i"), 0x80000000L, RtlFlow.Yosys, 0, StatScope.root))
+        Completion.moduleName(
+            CompletionParameter(
+                Isa("riscv32i"),
+                0x80000000L,
+                RtlFlow.Yosys,
+                0,
+                StatScope.root,
+                CsrPath.PerEntry,
+                MemPolicy.baseline
+            )
+        )
 
     private def completionSv(depth: Int): String =
         TestFlow.lower(
@@ -254,7 +281,11 @@ object BackStructuralTest extends TestSuite:
                         "--flow",
                         "yosys",
                         "--stats",
-                        "root"
+                        "root",
+                        "--csrPath",
+                        CsrPath.PerEntry.name,
+                        "--mem",
+                        MemPolicy.baseline.name
                     ) ++ Seq("--lsqDepth", depth.toString)
                 ),
             cfg => Completion.main(Array("design", cfg.toString))

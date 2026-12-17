@@ -2,7 +2,11 @@ package nzea_top
 
 import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig}
+import nzea_core.back.fp.FpuStyle
+import nzea_core.back.int.ExecPolicy
+import nzea_core.back.mem.MemPolicy
+import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig, CoreProfile, CsrPath, IssuePolicy, PowerPolicy}
+import nzea_core.front.FrontPolicy
 import nzea_core.isa.Isa
 import nzea_rtl.RtlFlow
 import nzea_rtl.stat.StatScope
@@ -22,25 +26,37 @@ case class NzeaCoreParameter(
     bpu: Option[BpuConfig],
     lsqDepth: Int,
     stats: StatScope,
-    /** The clock the top is driven at; the platform time base divides it. */
-    clockHz: Int
+    clockHz: Int,
+    exec: ExecPolicy,
+    power: PowerPolicy,
+    csrPath: CsrPath,
+    mem: MemPolicy,
+    fpu: FpuStyle,
+    front: FrontPolicy,
+    issue: IssuePolicy
 ) extends Parameter
 
 object NzeaCoreParameter:
 
-    /** The baseline: what a caller starts from before it overrides anything. A caller changes what it means to change
-      * (`copy(config = …)`) and leaves the rest alone, so the knobs it has no opinion on — the forwarding level, the
-      * predictor, the queue, the counter scope, the clock — are written down once, here, instead of at every
-      * construction site.
-      */
-    def default: NzeaCoreParameter = NzeaCoreParameter(
-        config = TopConfig(core = CoreConfig(isa = Isa("riscv32i"), defaultPc = 0x80000000L)),
-        flow = RtlFlow.Verilator,
-        bypass = BypassLevel.Execute,
-        bpu = Some(BpuConfig.baseline),
-        lsqDepth = 4,
-        stats = StatScope.root,
-        clockHz = 50_000_000
-    )
+    def forProfile(profile: CoreProfile): NzeaCoreParameter =
+        val knobs = profile.resolve
+        NzeaCoreParameter(
+            config = TopConfig(core = CoreConfig(isa = Isa("riscv32i"), defaultPc = 0x80000000L)),
+            flow = RtlFlow.Verilator,
+            bypass = knobs.bypass,
+            bpu = knobs.bpu,
+            lsqDepth = knobs.lsqDepth,
+            stats = StatScope.root,
+            clockHz = 50_000_000,
+            exec = knobs.exec,
+            power = knobs.power,
+            csrPath = knobs.csrPath,
+            mem = knobs.mem,
+            fpu = knobs.fpu,
+            front = knobs.front,
+            issue = knobs.issue
+        )
+
+    def default: NzeaCoreParameter = forProfile(CoreProfile.Baseline)
 
     given upickle.default.ReadWriter[NzeaCoreParameter] = upickle.default.macroRW

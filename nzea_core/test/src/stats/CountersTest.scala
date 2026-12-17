@@ -1,8 +1,11 @@
 package nzea_core.stats
 
-import nzea_core.config.BypassLevel
+import nzea_core.config.{BypassLevel, CsrPath, IssuePolicy, PowerPolicy}
 import nzea_core.{Core, CoreParameter}
-import nzea_core.back.int.{IntPath, IntPathParameter}
+import nzea_core.back.fp.FpuStyle
+import nzea_core.back.int.{ExecPolicy, IntPath, IntPathParameter}
+import nzea_core.back.mem.MemPolicy
+import nzea_core.front.FrontPolicy
 import nzea_core.isa.Isa
 import nzea_core.middle.{Middle, MiddleParameter}
 import nzea_rtl.{RtlFlow, TestFlow}
@@ -38,7 +41,11 @@ object CountersTest extends TestSuite:
                         "--lsqDepth",
                         "0",
                         "--stats",
-                        "root"
+                        "root",
+                        "--csrPath",
+                        CsrPath.PerEntry.name,
+                        "--fpu",
+                        FpuStyle.Serial.name
                     )
                 ),
             cfg => Middle.main(Array("design", cfg.toString))
@@ -62,7 +69,9 @@ object CountersTest extends TestSuite:
                         "--lsqDepth",
                         "0",
                         "--stats",
-                        "int"
+                        "int",
+                        "--exec",
+                        ExecPolicy.baseline.name
                     )
                 ),
             cfg => IntPath.main(Array("design", cfg.toString))
@@ -90,7 +99,21 @@ object CountersTest extends TestSuite:
                         "--lsqDepth",
                         "0",
                         "--stats",
-                        "core"
+                        "core",
+                        "--exec",
+                        ExecPolicy.baseline.name,
+                        "--power",
+                        PowerPolicy.baseline.name,
+                        "--csrPath",
+                        CsrPath.PerEntry.name,
+                        "--mem",
+                        MemPolicy.baseline.name,
+                        "--fpu",
+                        FpuStyle.Serial.name,
+                        "--front",
+                        FrontPolicy.baseline.name,
+                        "--issue",
+                        IssuePolicy.Single.name
                     )
                 ),
             cfg => Core.main(Array("design", cfg.toString))
@@ -104,13 +127,23 @@ object CountersTest extends TestSuite:
                 0x80000000L,
                 RtlFlow.Verilator,
                 0,
-                StatScope.root
+                StatScope.root,
+                CsrPath.PerEntry,
+                FpuStyle.Serial
             )
         )
 
     private lazy val intPath =
         IntPath.moduleName(
-            IntPathParameter(Isa("riscv32i"), 0x80000000L, RtlFlow.Verilator, StatScope(Seq("int")), None, 0)
+            IntPathParameter(
+                Isa("riscv32i"),
+                0x80000000L,
+                RtlFlow.Verilator,
+                StatScope(Seq("int")),
+                None,
+                0,
+                ExecPolicy.baseline
+            )
         )
 
     private lazy val core =
@@ -123,7 +156,14 @@ object CountersTest extends TestSuite:
                 BypassLevel.Commit,
                 None,
                 0,
-                StatScope(Seq("core"))
+                StatScope(Seq("core")),
+                ExecPolicy.baseline,
+                PowerPolicy.baseline,
+                CsrPath.PerEntry,
+                MemPolicy.baseline,
+                FpuStyle.Serial,
+                FrontPolicy.baseline,
+                IssuePolicy.Single
             )
         )
 
