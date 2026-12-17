@@ -6,7 +6,7 @@ import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.config.{BpuConfig, BpuStrategy, BypassLevel, CoreConfig}
+import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig}
 import nzea_core.isa.Isa
 import nzea_device.devices.{FinisherPins, UartPins}
 import nzea_fpga.boards.lxb_artix7.{BoardClock, BoardXdc}
@@ -102,7 +102,7 @@ object Top extends Generator[TopParameter, TopLayers, TopIO, TopProbe]:
         flow = RtlFlow.Yosys,
         clockHz = (BootDdr.ClockGrid.mhz * 1000000).toInt,
         bypass = BypassLevel.Execute,
-        bpu = Some(BpuConfig(BpuStrategy.Bimodal(64, 4), None)),
+        bpu = Some(BpuConfig.baseline),
         lsqDepth = 4,
         icache = None,
         dcache = None,

@@ -10,6 +10,7 @@ import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.config.CoreConfig
 import nzea_core.back.{BpUpdate, OpWindow}
+import nzea_core.front.idu.inst.ImmType
 import nzea_core.front.ifu.FetchedInst
 import nzea_core.isa.{Backend, Gpr, Isa, Srcs}
 import nzea_rtl.stdlib.*
@@ -82,27 +83,27 @@ object Idu extends Generator[IduParameter, IduLayers, IduIO, IduProbe]:
         val rs2Index: Node[UInt] = inst.bits(24, 20).asUInt
         val rdIndex = gprWr ? (inst.bits(11, 7).asUInt, 0.U(Gpr.indexWidth))
 
-        // The immediate shapes, built from the instruction's scattered fields (`[31:25]` funct7, `[24:20]` rs2,
-        // `[19:15]` rs1, `[14:12]` funct3, `[11:7]` rd). The field is 32 bits in both ISAs but the value it names is xlen
-        // wide, so every shape sign-extends bit 31 up to the register width; `Z` is the one shape that zero-extends.
-        def bit(index: Int): Node[Bits] = inst.bit(index).asBits
+        def shape(kind: ImmType): Node[Bool] = immType.asBits.bit(kind.ordinal)
+        val isI = shape(ImmType.I)
+        val isS = shape(ImmType.S)
+        val isB = shape(ImmType.B)
+        val isU = shape(ImmType.U)
+        val isJ = shape(ImmType.J)
+        val isZ = shape(ImmType.Z)
 
-        val immI = (fill(width - 12, inst.bit(31)) ## inst.bits(31, 20)).asUInt
-        val immS = (fill(width - 12, inst.bit(31)) ## inst.bits(31, 25) ## inst.bits(11, 7)).asUInt
-        val immB =
-            (fill(width - 13, inst.bit(31)) ## bit(31) ## bit(7) ## inst.bits(30, 25) ## inst.bits(11, 8) ## 0.B(
-                1
-            )).asUInt
-        // U's immediate is 32 bits of its own (bits 31:12 and zeros), signed by bit 31 like the rest.
-        val immU =
-            if width > 32 then (fill(width - 32, inst.bit(31)) ## inst.bits(31, 12) ## 0.B(12)).asUInt
-            else (inst.bits(31, 12) ## 0.B(12)).asUInt
-        val immJ =
-            (fill(width - 21, inst.bit(31)) ## bit(31) ## inst.bits(19, 12) ## bit(20) ## inst.bits(30, 21) ## 0.B(
-                1
-            )).asUInt
-        val immZ = (0.B(width - 5) ## inst.bits(19, 15)).asUInt
-        val imm = mux1H(immType, Seq(immI, immS, immB, immU, immJ, immZ), width)
+        val sign = inst.bit(31) & !isZ
+        val imm30_20 = isU ? (inst.bits(30, 20), fill(11, sign))
+        val imm19_12 = (isU | isJ) ? (inst.bits(19, 12), fill(8, sign))
+        val imm11 = (!(isB | isU | isJ) & sign) | (isB & inst.bit(7)) | (isJ & inst.bit(20))
+        val imm10_5 = (isU | isZ) ? (0.B(6), inst.bits(30, 25))
+        val imm4_1 = mux1H(
+            (isZ.asBits ## (isS | isB).asBits ## (isI | isJ).asBits).asUInt,
+            Seq(inst.bits(24, 21), inst.bits(11, 8), inst.bits(19, 16)),
+            4
+        )
+        val imm0 = (isI & inst.bit(20)) | (isS & inst.bit(7)) | (isZ & inst.bit(15))
+        val imm =
+            (fill(width - 31, sign) ## imm30_20 ## imm19_12 ## imm11.asBits ## imm10_5 ## imm4_1 ## imm0.asBits).asUInt
 
         io.in.ready := io.out.ready
         io.out.valid := io.in.valid

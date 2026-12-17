@@ -1,5 +1,5 @@
 module tb #(
-    parameter XLEN = 32, IU = 1, DU = 1, HAS_M = 0, WORDS = 1, QUEUED = 0, RAS_DEPTH = 0, EXECUTE = 0
+    parameter XLEN = 32, IU = 1, DU = 1, HAS_M = 0, WORDS = 1, QUEUED = 0, RAS_DEPTH = 0, EXECUTE = 0, EARLY_JAL = 0
 );
     reg clock = 0, resetN = 0;
     always #5 clock = ~clock;
@@ -307,8 +307,8 @@ module tb #(
             retire(9, 10, 4, 0);
             retire(0, 0, 36, 0);
             retire(10, 11, 4, 0);
-            if (redirects != 5 || (HAS_M && QUEUED && !early))
-                $fatal(1, "expected five redirects, first before DIV retirement: %0d early=%b", redirects, early);
+            if (redirects != (EARLY_JAL ? 3 : 5) || (HAS_M && QUEUED && !early))
+                $fatal(1, "unexpected redirect count or late recovery: %0d early=%b", redirects, early);
             $display("BRANCH_RECOVERY PASS cycle=%0d", cycle);
             $finish;
         end

@@ -111,6 +111,7 @@ object Core extends Generator[CoreParameter, CoreLayers, CoreIO, CoreProbe]:
         redirect.next_pc := middle.io.flush.valid ? (middle.io.flush.next_pc, back.io.redirect.next_pc)
         back.io.flush :<= middle.io.flush
         front.io.flush :<= redirect
+        front.io.issued.foreach(_ := middle.io.moved.fire)
         front.io.ras_clear.foreach(_ := middle.io.flush.valid)
         middle.io.redirect :<= redirect
 
@@ -122,6 +123,7 @@ object Core extends Generator[CoreParameter, CoreLayers, CoreIO, CoreProbe]:
         middle.io.retire :<>= back.io.retire
         middle.io.forward :<= back.io.forward
 
+        front.io.resolution.zip(back.io.resolution).foreach((port, direction) => port :<= direction)
         front.io.bp_update.zip(back.io.bp_update).foreach((port, training) => port :<= training)
 
         io.ibus :<>= front.io.ibus.buffered("ibusBuffer", BufferPolicy.Skid, Some(redirect.valid))

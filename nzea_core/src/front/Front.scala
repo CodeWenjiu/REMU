@@ -33,12 +33,15 @@ class FrontIO(parameter: FrontParameter) extends HWBundle(parameter):
     val flush = Flipped(new FlushBus(width))
     val ibus = Aligned(Ifu.busType(parameter.config))
 
+    val resolution = Option.when(parameter.bpu.exists(_.policy.speculative))(Flipped(ValidIO(Bool())))
+
     /** The predictor's training, when a predictor is built: the port follows the config on both ends, so a design
       * without one carries neither the wires nor the back's training registers.
       */
     val bp_update: Option[BundleField[ValidIO[BpUpdate]]] =
         Option.when(parameter.bpu.isDefined)(Flipped(Valid(new BpUpdate(width, parameter.bpu))))
 
+    val issued = Option.when(parameter.bpu.exists(_.strategy.historyBits > 0))(Flipped(Bool()))
     val ras_clear = Option.when(parameter.bpu.exists(_.ras.nonEmpty))(Flipped(Bool()))
 
     val out = Aligned(Decoupled(new IduOut(parameter.config)))
@@ -65,6 +68,8 @@ object Front extends Generator[FrontParameter, FrontLayers, FrontIO, FrontProbe]
 
         io.ibus :<>= ifu.io.ibus
         ifu.io.redirect :<>= io.flush
+        ifu.io.resolution.zip(io.resolution).foreach((port, direction) => port :<= direction)
+        ifu.io.issued.zip(io.issued).foreach((port, issued) => port := issued)
         ifu.io.ras_clear.zip(io.ras_clear).foreach((port, clear) => port := clear)
         if parameter.bpu.isDefined then ifu.io.bp_update.get :<>= io.bp_update.get
 

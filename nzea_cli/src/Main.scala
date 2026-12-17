@@ -1,6 +1,6 @@
 package nzea_cli
 
-import mainargs.{arg, main, ParserForClass}
+import mainargs.{arg, main, ParserForClass, TokensReader}
 import nzea_core.config.{BpuConfig, CoreConfig}
 import nzea_device.PlatformDevices
 import nzea_fpga.{FpgaElaborate, TopParameter}
@@ -8,6 +8,19 @@ import nzea_rtl.{DumpRegistry, Elaborate, Lowering, RtlFlow}
 import nzea_rtl.stat.{StatRegistry, StatSchema}
 import nzea_tile.*
 import nzea_top.{NzeaCore, NzeaCoreElaborate, NzeaCoreParameter, TopConfig, TopConfigArgs}
+
+case class PredictorChoice(config: Option[BpuConfig])
+
+object PredictorChoice:
+
+    given TokensReader.Simple[PredictorChoice] with
+        def shortName = "off|" + BpuConfig.syntax
+
+        def read(strs: Seq[String]): Either[String, PredictorChoice] =
+            strs.lastOption match
+                case None                                            => Left("bpu requires a value")
+                case Some(text) if text.trim.equalsIgnoreCase("off") => Right(PredictorChoice(None))
+                case Some(text) => BpuConfig.parse(text).map(config => PredictorChoice(Some(config)))
 
 /** The flag surface of a dump: one field per flag, the doc string its help text.
   *
@@ -27,7 +40,10 @@ case class CliArgs(
     @arg(doc = "the design's clock, in Hz; the UART and CLINT derive their timing from it")
     clockHz: Int = CliArgs.tileBaseline.clockHz,
     @arg(doc = "load/store queue depth (a power of two), 0 builds none") lsqDepth: Int = CliArgs.coreBaseline.lsqDepth,
-    @arg(doc = "predictor override for core or tile: bimodal:<pht>:<btb>[+ras:<depth>]") bpu: Option[BpuConfig] = None,
+    @arg(doc =
+        "core or tile predictor: off, bimodal:P:B, gshare:P:B:H or tage:P:B:C:U:N/H/T[,N/H/T...][+targets:shared|split|conditional][+index:low|xor][+snapshots:N][+ways:N][+fill:direct|pipe][+restart:registered|early][+read:next|ahead][+target:full|page][+lookup:inline|staged][+train:direct|pipe][+history:resolved|spec][+ras:N][+pht:regs|ram][+btb:regs|ram][+protect:N][+returns:btb|N][+predecode:off|jal|pair|both]"
+    )
+    bpu: Option[PredictorChoice] = None,
     @arg(doc = "instruction cache: a geometry, or 'none' (only --target tile)") icache: CacheChoice =
         CacheChoice.of(CliArgs.tileBaseline.icache),
     @arg(doc = "data cache: a geometry, or 'none' (only --target tile)") dcache: CacheChoice =
@@ -48,7 +64,7 @@ case class CliArgs(
         config = TopConfig(core = CoreConfig(isa = config.core.isa, defaultPc = config.core.defaultPc)),
         flow = flow,
         lsqDepth = lsqDepth,
-        bpu = bpu.orElse(CliArgs.coreBaseline.bpu),
+        bpu = bpu.fold(CliArgs.coreBaseline.bpu)(_.config),
         clockHz = clockHz
     )
 
@@ -65,7 +81,7 @@ case class CliArgs(
             flow = flow,
             clockHz = clockHz,
             lsqDepth = lsqDepth,
-            bpu = bpu.orElse(base.bpu),
+            bpu = bpu.fold(base.bpu)(_.config),
             icache = CacheChoice.toOption(icache),
             tcm = tcm,
             dcache = CacheChoice.toOption(dcache)

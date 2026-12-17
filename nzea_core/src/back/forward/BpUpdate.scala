@@ -3,7 +3,7 @@ package nzea_core.back
 import me.jiuyang.zaozi.{ConstructorApi, TypeImpl}
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.config.BpuConfig
+import nzea_core.config.{BpuConfig, TargetPolicy}
 
 class RasUpdate(width: Int) extends Bundle:
     val push = Aligned(Bool())
@@ -13,6 +13,7 @@ class RasUpdate(width: Int) extends Bundle:
 // Resolution precedes retirement. A later IRQ or MRET must invalidate the stack even without a training event.
 class BpUpdate(width: Int, bpu: Option[BpuConfig]) extends Bundle:
     val ras = Option.when(bpu.exists(_.ras.nonEmpty))(Aligned(new RasUpdate(width)))
+    val conditional = Option.when(bpu.exists(_.policy.targets != TargetPolicy.Shared))(Aligned(Bool()))
     val pc = Aligned(UInt(width))
     val taken = Aligned(Bool())
     val target = Aligned(UInt(width))

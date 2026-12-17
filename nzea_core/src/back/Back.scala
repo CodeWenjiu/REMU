@@ -53,6 +53,8 @@ class BackIO(parameter: BackParameter) extends HWBundle(parameter):
       */
     val dbus = Aligned(MemPath.dbusType(parameter.config))
 
+    val resolution = Option.when(parameter.bpu.exists(_.policy.speculative))(Aligned(ValidIO(Bool())))
+
     val bp_update: Option[BundleField[ValidIO[BpUpdate]]] =
         Option.when(parameter.bpu.isDefined)(Aligned(ValidIO(new BpUpdate(width, parameter.bpu))))
 
@@ -158,4 +160,5 @@ object Back extends Generator[BackParameter, BackLayers, BackIO, BackProbe]:
         io.forward :<= forward.io.forward
 
         io.dbus :<>= mem.io.dbus
+        io.resolution.zip(int.io.resolution).foreach((port, path) => port :<= path)
         io.bp_update.zip(int.io.bp_update).foreach((port, path) => port :<= path)

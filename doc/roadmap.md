@@ -4,7 +4,21 @@
 
 **nzea-RT** 是工作名称，现有模块名保持不变。本文保留原设计目标和验收条件，并在各项旁标明当前状态。A0 对照版本为 `ba5b4b69`。详细配置、命令、ELF 哈希和测量记录见[核心基线](../goal/core-baseline.md)。
 
-**[Small BTB replacement](../goal/core-baseline.md#small-btb-replacement)**　Shortening fetch and changing the four-entry BTB reduced RV32IM control cycles from 73,484 to 68,104 and then 65,772. Both integer Cores passed 1 GHz before layout under default constraints. RV32IM missed setup by 8 ps with an assumed 350 ps instruction response delay.
+**[Ahead BTB reads and compressed targets](../goal/core-baseline.md#ahead-btb-reads-and-compressed-targets)**　Four-bank TAGE with a 32-entry four-way RAM BTB reached 1,003.8 MHz before layout on RV32IM. Compressing targets reduced Core area from 109,756 to 104,708 at 992.8 MHz. Both ran the control workload in 54,866 cycles. The following measurements are historical.
+
+**[Early restart timing](../goal/core-baseline.md#early-restart-timing)**　The 32-entry four-way register BTB with two TAGE banks and early restart reached 1,026.2 MHz on RV32IM before layout. The control run took 55,267 cycles, an estimated 53.86 µs. With 350 ps extra instruction input delay, the estimate fell to 967.6 MHz. Four-bank TAGE peaked at 996.6 MHz in this comparison. The following measurements are historical.
+
+**[Pipelined BTB fills and early restart](../goal/core-baseline.md#pipelined-btb-fills-and-early-restart)**　The 16-entry four-way Bimodal and two-bank TAGE profiles passed pre-layout 1 GHz on RV32I and RV32IM. Bimodal took 58,476 RV32IM cycles, down 11.09% from the default at 17.84% more mapped area. The 32-entry variants and early restart still miss setup. Both options remain opt-in.
+
+**[Staged TAGE lookup](../goal/core-baseline.md#staged-tage-lookup)**　The compact two-bank profile reached 1 GHz before layout with 9 ps setup margin on RV32I and 1 ps on RV32IM. Staging saved 439 RV32IM cycles over inline lookup at 12.85% more mapped area. Four-way TAGE still missed setup by 173 ps. The default remains Bimodal.
+
+**[Direction prediction and BTB allocation](../goal/core-baseline.md#direction-prediction-and-btb-allocation)**　BTB associativity, TAGE training latency and speculative history are configurable. With 32 conditional targets and four ways, Bimodal took 56,059 RV32IM cycles and missed 1 GHz setup by 173 ps. Pipelined TAGE with speculative history took 55,875 cycles, increased mapped Core area by 14.40% over four-way Bimodal and missed setup by 523 ps. The eight-entry conditional Bimodal profile took 62,176 cycles and met 1 GHz on RV32I and RV32IM. The default remains unchanged.
+
+**[Predictor configuration](../goal/core-baseline.md#predictor-configuration-and-jump-predecode)**　Core and Tile can select direction and target storage, BTB protection, return tags and jump predecode independently. With a two-entry stack, register BTB and AUIPC/JALR predecode, RV32IM took 62,308 cycles at 5.25% more mapped area than the default. RV32I and RV32IM passed the 1 GHz pre-layout check. Adding JAL predecode reduced RV32IM to 62,125 cycles and missed RV32I setup by 13 ps.
+
+**[Return prediction and queue occupancy](../goal/core-baseline.md#return-prediction-and-queue-occupancy)**　With independent return tags and a two-entry stack, RV32IM took 63,503 control cycles, down 3.45% from the default at 4.50% more mapped area. The default still omits the stack. After the CSR fix and the queue change, RV32I and RV32IM pass 1 GHz before layout with either predictor. Both RV32I variants miss setup with an additional 350 ps instruction response delay.
+
+**[Front end](../goal/core-baseline.md#small-btb-replacement) and [immediate decode](../goal/core-baseline.md#immediate-decode-timing)**　Shortening fetch and changing the four-entry BTB reduced RV32IM control cycles from 73,484 to 68,104 and then 65,772. Splitting immediate selection by bit range preserved the execution traces. Before the CSR and queue changes, with an assumed 350 ps instruction response delay at 1 GHz before layout, RV32IM setup improved from −8 to +12 ps and RV32I stayed at +32 ps. Both still miss setup at 500 ps.
 
 **Core 提频与发射结果 (`4cccc5ba`)**　默认 RV32I、RV32IM 在 icsprout55 H7CL 典型工艺角下都通过了 1 GHz 综合后静态时序检查，建立时间裕量分别为 26 和 19 ps。与 `b092c157` 相比，`issue_order` 到 MMIO 结束标记退休分别从 52、93 拍降至 49、90 拍，IPC 提高 6.12%、3.33%，单元面积变化为 −1.99%、+0.75%。A0 用时分别为 50、99 拍。RV32IMF 的 520 MHz 和控制负载数据沿用上一轮记录，本轮未复测。见[测量口径与波形对比](../goal/core-baseline.md#gpr-forwarding-and-issue-throughput)。这些结果仅适用于布局布线前的 Core，平台时钟和设备预算保持原值。
 

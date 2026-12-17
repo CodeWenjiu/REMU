@@ -6,7 +6,18 @@ export def main [rtl: path, name: string, isa: string] {
     let dir = 'build/control' | path join $name | path expand
     mkdir $dir
     cp ('build/control' | path join $isa step.hex) $dir
-    let flags = if $name == 'a0' { ['-DBASELINE'] } else { [] }
+    let flags = match $name {
+        'a0' => ['-DBASELINE']
+        'gshare' | 'wideg' | 'tage' | 'direct' | 'inline8' | 'pipe' => ['-DCHECK_HISTORY']
+        'spec' | 'full' | 'both' | 'gspec' => ['-DCHECK_HISTORY' '-DCHECK_SPEC']
+        'wfour' => ['-DCHECK_HISTORY' '-DCHECK_STAGED' '-DHISTORY_WIDTH=32' '-DCHECK_EARLY']
+        'vxor' | 'vshort' | 'earlytage' | 'ahead' | 'cpage' | 'apage' => ['-DCHECK_HISTORY' '-DCHECK_SPEC' '-DCHECK_STAGED' '-DHISTORY_WIDTH=32' '-DCHECK_EARLY']
+        'v16' | 'v32' | 'vboth' | 'early8' => ['-DCHECK_HISTORY' '-DCHECK_STAGED' '-DHISTORY_WIDTH=8' '-DCHECK_EARLY']
+        'filltage' | 'staged' | 'stage8' => ['-DCHECK_HISTORY' '-DCHECK_SPEC' '-DCHECK_STAGED' '-DHISTORY_WIDTH=32']
+        'fast8' => ['-DCHECK_HISTORY' '-DCHECK_STAGED' '-DHISTORY_WIDTH=4']
+        'base16t' | 'pair32t' | 'midtage' | 'compact' | 'compact2' => ['-DCHECK_HISTORY' '-DCHECK_STAGED' '-DHISTORY_WIDTH=8']
+        _ => []
+    }
     let log = $dir | path join compile.log
     cd $rtl
     try {

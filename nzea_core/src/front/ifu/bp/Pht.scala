@@ -12,9 +12,9 @@ import nzea_core.isa.Isa
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-case class PhtParameter(isa: Isa, defaultPc: Long, entries: Int) extends Parameter:
+case class PhtParameter(isa: Isa, defaultPc: Long, entries: Int, useRegs: Boolean, ahead: Boolean) extends Parameter:
     val config: CoreConfig = CoreConfig(isa, defaultPc)
-    require(entries > 0 && (entries & (entries - 1)) == 0, s"pht entries must be a power of two, got $entries")
+    require(entries >= 2 && (entries & (entries - 1)) == 0, s"pht entries must be a power of two >= 2, got $entries")
 
 given upickle.default.ReadWriter[PhtParameter] = upickle.default.macroRW
 
@@ -76,7 +76,7 @@ object Pht extends Generator[PhtParameter, PhtLayers, PhtIO, PhtProbe]:
         wAddr := indexOf(io.update_pc)
         wData := saturating(io.update_count, io.update_taken)
         val count = Wire(UInt(BpUpdate.phtCountBits))
-        if entries <= 64 then
+        if parameter.useRegs then
             // Registering the index moves the mux off the redirect path. Delay writes by the same edge
             // so a simultaneous lookup and update still returns the old counter.
             val counters = Reg(Vec(entries, UInt(BpUpdate.phtCountBits)))
@@ -91,7 +91,11 @@ object Pht extends Generator[PhtParameter, PhtLayers, PhtIO, PhtProbe]:
             for i <- 0 until entries do
                 when(pending & (address === i.U(indexBits))) { counters(i) := data }
                 when(!io.resetN.asBool) { counters(i) := 0.U(BpUpdate.phtCountBits) }
-            count := counters.ref(lookup)
+            if parameter.ahead then
+                val decoded = (0 until entries).map(i => dontTouch(lookup === i.U(indexBits)))
+                val select = decoded.reverse.map(x => Node(x.asBits)).reduce((a, b) => Node(a ## b)).asUInt
+                count := mux1H(select, (0 until entries).map(i => counters(i)), BpUpdate.phtCountBits)
+            else count := counters.ref(lookup)
         else
             val table = SyncRam.instantiate(
                 SyncRamParameter(BpUpdate.phtCountBits, entries, SyncRamPorts.OneR1W, SyncRamReadUnderWrite.ReadFirst)
@@ -109,5 +113,5 @@ object Pht extends Generator[PhtParameter, PhtLayers, PhtIO, PhtProbe]:
             val readTrained = RegInit(false.B)
             readTrained := written.ref(indexOf(io.lookup_pc))
             count := readTrained ? (table.io.rData, 0.U(BpUpdate.phtCountBits))
-        io.pred_taken := Node(count.asBits).bit(1)
+        io.pred_taken := Node(count.asBits).bit(BpUpdate.phtCountBits - 1)
         io.count := count

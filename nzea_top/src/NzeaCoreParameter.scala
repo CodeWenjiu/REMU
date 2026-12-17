@@ -2,7 +2,7 @@ package nzea_top
 
 import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.config.{BpuConfig, BpuStrategy, BypassLevel, CoreConfig}
+import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig}
 import nzea_core.isa.Isa
 import nzea_rtl.RtlFlow
 import nzea_rtl.stat.StatScope
@@ -37,7 +37,7 @@ object NzeaCoreParameter:
         config = TopConfig(core = CoreConfig(isa = Isa("riscv32i"), defaultPc = 0x80000000L)),
         flow = RtlFlow.Verilator,
         bypass = BypassLevel.Execute,
-        bpu = Some(BpuConfig(BpuStrategy.Bimodal(64, 4), None)),
+        bpu = Some(BpuConfig.baseline),
         lsqDepth = 4,
         stats = StatScope.root,
         clockHz = 50_000_000

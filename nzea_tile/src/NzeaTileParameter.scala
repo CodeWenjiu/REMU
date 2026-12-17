@@ -4,7 +4,7 @@ import mainargs.TokensReader
 import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_cache.config.{CacheConfig, CacheStorageKind}
-import nzea_core.config.{BpuConfig, BpuStrategy, BypassLevel, CoreConfig}
+import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig}
 import nzea_core.isa.Isa
 import nzea_rtl.RtlFlow
 import nzea_rtl.stat.StatScope
@@ -73,7 +73,7 @@ object NzeaTileParameter:
         flow = RtlFlow.Verilator,
         clockHz = 50000000,
         bypass = BypassLevel.Execute,
-        bpu = Some(BpuConfig(BpuStrategy.Bimodal(64, 4), None)),
+        bpu = Some(BpuConfig.baseline),
         lsqDepth = 4,
         icache = Some(CacheConfig.baseline(CacheStorageKind.Registers)),
         dcache = Some(CacheConfig.baseline(CacheStorageKind.Registers)),

@@ -3,7 +3,7 @@ package nzea_core
 import nzea_core.back.int.{DivOp, IntOp, MulOp}
 import nzea_core.back.CorePlan
 import nzea_core.back.mem.{DbusUser, LsuOp, MemOp}
-import nzea_core.config.{BpuConfig, BpuStrategy, BypassLevel, RasConfig}
+import nzea_core.config.{BpuConfig, BpuStrategy, BypassLevel, Predecode, RasConfig}
 import nzea_core.front.ifu.IbusUser
 import nzea_core.isa.{Backend, Isa}
 import nzea_rtl.{DumpRegistry, Elaborate, Lowering, RtlFlow}
@@ -61,6 +61,7 @@ object CoreSimTest extends TestSuite:
         val rasDepth = p.bpu.flatMap(_.ras).fold(0)(_.depth)
         assert(files.contains("Ras.sv") == (rasDepth > 0))
         val width = p.config.width
+        val mode = p.bpu.fold(Predecode.Off)(_.policy.predecode)
         val args = Seq(
             "iverilog",
             "-g2012",
@@ -76,6 +77,7 @@ object CoreSimTest extends TestSuite:
             s"-Ptb.HAS_M=${if p.isa.hasM then 1 else 0}",
             s"-Ptb.WORDS=$words",
             s"-Ptb.RAS_DEPTH=$rasDepth",
+            s"-Ptb.EARLY_JAL=${if mode.jal then 1 else 0}",
             s"-Ptb.EXECUTE=${if p.bypass.execute then 1 else 0}",
             s"-Ptb.QUEUED=${if p.lsqDepth == 4 then 1 else 0}",
             (testDir / "issue_order.sv").toString
@@ -86,21 +88,108 @@ object CoreSimTest extends TestSuite:
         println(s"$config: ${run.out.text().trim}")
         assert(run.out.text().contains("ISSUE_ORDER PASS"))
         val smallBtb = p.lsqDepth == 4 && p.bpu.exists(_.strategy == BpuStrategy.Bimodal(64, 4))
-        if smallBtb then
+        p.bpu.filter(_.policy.ahead).foreach { config =>
+            val sets = config.strategy.targets / config.policy.ways
             os.proc(
                 "iverilog",
                 "-g2012",
                 "-s",
-                "btb_order",
+                "ahead_order",
+                "-o",
+                "ahead.vvp",
+                "-f",
+                "filelist.f",
+                s"-Pahead_order.XLEN=$width",
+                s"-Pahead_order.SET_BITS=${Integer.numberOfTrailingZeros(sets)}",
+                testDir / "ahead_order.sv"
+            ).call(cwd = dir)
+            val run = os.proc("vvp", "ahead.vvp").call(cwd = dir, timeout = 10000)
+            assert(run.out.text().contains("AHEAD_ORDER PASS"))
+        }
+        p.bpu.filter(c => c.policy.ways > 1 && !c.policy.ahead).foreach { config =>
+            os.proc(
+                "iverilog",
+                "-g2012",
+                "-s",
+                "ways_order",
+                "-o",
+                "ways.vvp",
+                "-f",
+                "filelist.f",
+                s"-Pways_order.XLEN=$width",
+                s"-Pways_order.PIPE=${if config.policy.pipedFill then 1 else 0}",
+                testDir / "ways_order.sv"
+            ).call(cwd = dir)
+            val run = os.proc("vvp", "ways.vvp").call(cwd = dir, timeout = 10000)
+            assert(run.out.text().contains("WAYS_ORDER PASS"))
+        }
+        if p.bpu.exists(_.policy.staged) then
+            os.proc(
+                "iverilog",
+                "-g2012",
+                "-s",
+                "staged_order",
+                "-o",
+                "staged.vvp",
+                "-f",
+                "filelist.f",
+                s"-Pstaged_order.XLEN=$width",
+                s"-Pstaged_order.EARLY=${if p.bpu.exists(_.policy.earlyRestart) then 1 else 0}",
+                testDir / "staged_order.sv"
+            ).call(cwd = dir)
+            val run = os.proc("vvp", "staged.vvp").call(cwd = dir, timeout = 10000)
+            assert(run.out.text().contains("STAGED_ORDER PASS"))
+        p.bpu.filter(c => c.strategy.historyBits > 0 && !c.policy.speculative && !c.policy.staged).foreach { config =>
+            os.proc(
+                "iverilog",
+                "-g2012",
+                "-s",
+                "direction_order",
+                "-o",
+                "direction.vvp",
+                "-f",
+                "filelist.f",
+                s"-Pdirection_order.XLEN=$width",
+                s"-Pdirection_order.PIPE=${if config.policy.pipelined then 1 else 0}",
+                s"-Pdirection_order.TAGGED=${if config.strategy.isInstanceOf[BpuStrategy.Tage] then 1 else 0}",
+                testDir / "direction_order.sv"
+            ).call(cwd = dir)
+            val run = os.proc("vvp", "direction.vvp").call(cwd = dir, timeout = 10000)
+            assert(run.out.text().contains("DIRECTION_ORDER PASS"))
+        }
+        if smallBtb then
+            val bench = if rasDepth > 0 then "return_order" else "btb_order"
+            os.proc(
+                "iverilog",
+                "-g2012",
+                "-s",
+                bench,
                 "-o",
                 "btb.vvp",
                 "-f",
                 "filelist.f",
-                s"-Pbtb_order.XLEN=$width",
-                testDir / "btb_order.sv"
+                s"-P$bench.XLEN=$width",
+                testDir / s"$bench.sv"
             ).call(cwd = dir)
             val btb = os.proc("vvp", "btb.vvp").call(cwd = dir, timeout = 10000)
-            assert(btb.out.text().contains("BTB_ORDER PASS"))
+            assert(btb.out.text().contains(s"${bench.toUpperCase} PASS"))
+        if mode != Predecode.Off then
+            os.proc(
+                "iverilog",
+                "-g2012",
+                "-s",
+                "jump_order",
+                "-o",
+                "jump.vvp",
+                "-f",
+                "filelist.f",
+                s"-Pjump_order.XLEN=$width",
+                s"-Pjump_order.JAL=${if mode.jal then 1 else 0}",
+                s"-Pjump_order.PAIR=${if mode.pair then 1 else 0}",
+                testDir / "jump_order.sv"
+            ).call(cwd = dir)
+            val jumps = os.proc("vvp", "jump.vvp").call(cwd = dir, timeout = 10000)
+            assert(jumps.out.text().contains("JUMP_ORDER PASS"))
         if rasDepth > 0 then
             os.proc(
                 "iverilog",
@@ -193,6 +282,7 @@ object CoreSimTest extends TestSuite:
             assert(callsWords == 22, hintsWords == 14)
             val baseline = Seq(None, Some(BpuConfig(BpuStrategy.Bimodal(64, 4), None)))
             val predictors = Seq(None, Some(RasConfig(8))).map(ras => Some(BpuConfig(BpuStrategy.Bimodal(64, 16), ras)))
+            val smallRas = Some(BpuConfig(BpuStrategy.Bimodal(64, 4), Some(RasConfig(2))))
             val extra = Some(BpuConfig(BpuStrategy.Bimodal(64, 16), Some(RasConfig(if isa.hasM then 3 else 1))))
             val regular = for
                 depth <- (if isa == Isa("riscv32im") then Seq(0, 4, 2, 8) else Seq(0, 4))
@@ -203,9 +293,25 @@ object CoreSimTest extends TestSuite:
                     (depth > 0 && bypass == BypassLevel.Execute && bpu.nonEmpty) ||
                     (depth == 4 && bypass == BypassLevel.Commit && bpu.isEmpty)
             yield (depth, bypass, bpu)
-            val prediction = predictors.map((4, BypassLevel.Execute, _)) :+ (0, BypassLevel.Execute, extra)
+            val aheadStorage = if isa.hasM then "+btb:regs" else ""
+            val custom = Seq(
+                "tage:16:16:3:2:4/1/3,8/2/4+targets:conditional+snapshots:2+train:pipe+lookup:staged+restart:early+ways:4+fill:pipe+index:xor+read:ahead+target:page" + aheadStorage,
+                "tage:16:16:3:2:4/1/3,8/2/4+targets:conditional+snapshots:2+train:pipe+lookup:staged+restart:early+btb:regs+ways:4+fill:pipe",
+                "bimodal:32:16+ways:4+fill:pipe+targets:conditional" + (if isa.hasM then "+btb:regs" else ""),
+                "tage:16:8:3:2:4/1/3,8/2/4+targets:conditional+snapshots:2+train:pipe+lookup:staged+restart:early",
+                "gshare:16:8:5+snapshots:2+index:xor",
+                "tage:16:8:3:2:4/1/3,8/2/4+targets:conditional+snapshots:2+train:pipe+lookup:staged",
+                "tage:16:8:3:2:4/1/3,8/2/4+targets:conditional+snapshots:4",
+                "tage:16:8:3:2:4/1/3,8/2/4+targets:conditional+snapshots:4+train:pipe+ways:2",
+                "gshare:16:8:5+targets:conditional+snapshots:2+history:spec+ways:2+btb:regs",
+                "bimodal:64:4+ras:2+btb:regs+predecode:both",
+                if isa.hasM then "bimodal:64:4+ras:2+btb:regs+predecode:pair"
+                else "bimodal:32:8+pht:ram+protect:3+ras:3+returns:4+predecode:jal"
+            ).map(token => Some(BpuConfig.parseOrThrow(token)))
+            val prediction =
+                ((predictors :+ smallRas) ++ custom).map((4, BypassLevel.Execute, _)) :+ (0, BypassLevel.Execute, extra)
             for (depth, bypass, bpu) <- regular ++ prediction do
-                val dir = scratch / s"$depth-$bypass-${bpu.map(_.name).getOrElse("off")}"
+                val dir = scratch / s"$depth-$bypass-${bpu.map(_.name).getOrElse("off")}".replace('/', '_')
                 os.makeDir(dir)
                 os.copy(scratch / "issue_order.hex", dir / "code.hex")
                 os.copy(scratch / "mem_order.hex", dir / "mem.hex")

@@ -46,6 +46,8 @@ class IntPathIO(parameter: IntPathParameter) extends HWBundle(parameter):
         Aligned(new LongPort(width, parameter.completion.tagWidth))
     )
 
+    val resolution = Option.when(parameter.bpu.exists(_.policy.speculative))(Aligned(ValidIO(Bool())))
+
     /** The resolved branches, for the front's predictor: the branch unit's own wires, registered at the resolve cycle
       * so the tables' write decode hangs off registers rather than off the units' cones; with no predictor there is no
       * one to train, so neither the port nor the registers behind it exist.
@@ -249,6 +251,10 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
           */
         def bpTraining(): Unit =
             if parameter.bpu.isDefined then
+                io.resolution.foreach { direction =>
+                    direction.valid := branchResolved & !jal & !jalr
+                    direction.bits := bru.io.taken
+                }
                 val update = io.bp_update.get
                 val updateValid = RegInit(false.B)
                 val updatePc = Reg(UInt(width))
@@ -263,6 +269,11 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
                 }
                 updateValid := branchResolved
                 update.valid := updateValid
+                update.bits.conditional.foreach { conditional =>
+                    val isBranch = Reg(Bool())
+                    when(branchResolved) { isBranch := !jal & !jalr }
+                    conditional := isBranch
+                }
                 update.bits.pc := updatePc
                 update.bits.taken := updateTaken
                 update.bits.target := updateTarget

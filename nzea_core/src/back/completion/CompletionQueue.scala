@@ -127,7 +127,6 @@ object CompletionQueue
         val width = parameter.config.width
         val depth = parameter.depth
         val ptrW = parameter.completion.tagWidth
-        val cntW = log2Ceil(depth + 1)
 
         val lsuOps = LsuOp.set(parameter.config.isa)
         val memOps = MemOp.set(parameter.config.isa)
@@ -138,13 +137,15 @@ object CompletionQueue
 
         val head = RegInit(0.U(ptrW))
         val tail = RegInit(0.U(ptrW))
-        val count = RegInit(0.U(cntW))
+        val occupied = (0 until depth).map(i => entries.ref(i).valid)
+        val nonEmpty = occupied.foldLeft(false.B: Referable[Bool])(_ | _)
+        val full = occupied.foldLeft(true.B: Referable[Bool])(_ & _)
         val headNext = addWrap(head, 1.U(ptrW), ptrW)
         val tailNext = addWrap(tail, 1.U(ptrW), ptrW)
 
         io.tail := tail
         // Even a popping head can take an interrupt in EX/WB next cycle. Wait for that boundary.
-        io.irrevocable := count === 0.U(cntW)
+        io.irrevocable := !nonEmpty
 
         def flushRisk(): Referable[Bool] =
             (0 until depth)
@@ -159,13 +160,9 @@ object CompletionQueue
         val headValid = entries.ref(head).valid
         val headDone = entries.ref(head).done
         val pop = headValid & headDone & !io.flush.valid & io.retire.ready
-        io.canAccept := (count < depth.U(cntW)) | pop
+        io.canAccept := !full | pop
         io.retire.valid := headValid & headDone & !io.flush.valid
         io.retire.bits :<= entries.ref(head).record
-
-        val incremented = addWrap(count, 1.U(cntW), cntW)
-        val decremented = subWrap(count, 1.U(cntW), cntW)
-        when(push ^ pop) { count := push ? (incremented, decremented) }
 
         /** One instruction's entry, written whole when the slot releases it. A load's entry starts unfinished, and the
           * answer writes its `data` when it arrives; the value the completion carries at the release is don't-care
@@ -233,7 +230,6 @@ object CompletionQueue
             when(io.flush.valid) {
                 for index <- 0 until depth do entries.ref(index).valid := false.B
                 tail := head
-                count := 0.U(cntW)
             }
 
         def exportEntries(): Unit =
@@ -276,7 +272,7 @@ object CompletionQueue
             val blocked =
                 parameter.stats.stat("blocked", Regions.Throughput, "cycles the head waits for its value")
             full.inc(!io.canAccept)
-            busy.inc(count =/= 0.U(cntW))
+            busy.inc(nonEmpty)
             blocked.inc(headValid & !headDone & !io.flush.valid)
 
         if parameter.flow.counters then counters()
