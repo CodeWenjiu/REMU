@@ -30,6 +30,7 @@ subjects/*/ibex
 /.deepseek
 
 # Vivado runtime residue (journal/log/pid files dropped in cwd)
+/.Xil/
 /vivado.jou
 /vivado.log
 /vivado_*.backup.jou
