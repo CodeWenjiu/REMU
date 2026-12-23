@@ -6,11 +6,8 @@ import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.back.fp.FpuStyle
-import nzea_core.back.int.ExecPolicy
-import nzea_core.back.mem.MemPolicy
-import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig, CsrPath, IssuePolicy, PowerPolicy}
-import nzea_core.front.FrontPolicy
+import nzea_core.back.int.{AluStyle, MulStyle}
+import nzea_core.config.{CoreConfig, CoreProfile, TableStorage}
 import nzea_core.isa.Isa
 import nzea_device.devices.{FinisherPins, UartPins}
 import nzea_fpga.boards.lxb_artix7.{BoardClock, BoardXdc}
@@ -27,7 +24,16 @@ import nzea_rtl.stdlib.*
 import nzea_tile.{ExternalSpec, NzeaTile, NzeaTileParameter}
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-case class TopParameter(probes: Seq[String]) extends Parameter
+case class TopParameter(
+    isa: Isa,
+    profile: CoreProfile,
+    clockMHz: Double,
+    probes: Seq[String]
+) extends Parameter:
+    require(clockMHz > 0.0, s"clockMHz must be positive, got $clockMHz")
+
+object TopParameter:
+    val default: TopParameter = TopParameter(Isa("riscv32i"), CoreProfile.Baseline, BootDdr.ClockGrid.mhz, Seq.empty)
 
 given upickle.default.ReadWriter[TopParameter] = upickle.default.macroRW
 
@@ -85,64 +91,62 @@ object Top extends Generator[TopParameter, TopLayers, TopIO, TopProbe]:
     // stated as large as the memory is (a memtest below the loader's frames is the next thing that will want it).
     private val MemorySize = 512L * 1024 * 1024
 
-    /** The line rate the host speaks ([[probe]]'s `--baud`). */
     private val LineHz = 115200
 
-    private val coreConfig = CoreConfig(Isa("riscv32i"), MemoryBase)
-
-    /** The window this level answers itself: the RAM leaves the flow's hardware so the loader can write a program into
-      * the board's DDR3 ([[DdrMemory]]). An external window is an increment — the tile shadows its own same-named
-      * device — so this level states a window and never prunes a list.
-      */
     private val externals = Seq(
         ExternalSpec(Window, AddrRange(BigInt(MemoryBase), BigInt(MemorySize)), SlaveKind.Memory, 1)
     )
 
-    /** The core this top carries: no caches — the first build's margin is for the tile itself, which has never run on
-      * this board — and the window answered from above.
-      */
-    private val tileParameter = NzeaTileParameter(
-        config = coreConfig,
-        flow = RtlFlow.Yosys,
-        clockHz = (BootDdr.ClockGrid.mhz * 1000000).toInt,
-        bypass = BypassLevel.Execute,
-        bpu = Some(BpuConfig.baseline),
-        lsqDepth = 4,
-        icache = None,
-        dcache = None,
-        tcm = false,
-        stats = StatScope.root,
-        externals = externals,
-        exec = ExecPolicy.baseline,
-        power = PowerPolicy.baseline,
-        csrPath = CsrPath.PerEntry,
-        mem = MemPolicy.baseline,
-        fpu = FpuStyle.Serial,
-        front = FrontPolicy.baseline,
-        issue = IssuePolicy.Single
-    )
+    private def buildTileParameter(parameter: TopParameter): NzeaTileParameter =
+        val base = NzeaTileParameter.forProfile(parameter.profile)
+        base.copy(
+            config = CoreConfig(parameter.isa, MemoryBase),
+            flow = RtlFlow.Yosys,
+            // Register the lookup PC before the wide payload mux, not after a redirect-driven LUTRAM read.
+            bpu = base.bpu.map { bpu =>
+                if bpu.strategy.targets <= 4 then bpu.copy(policy = bpu.policy.copy(btb = TableStorage.Regs))
+                else bpu
+            },
+            exec = base.exec.copy(
+                alu = AluStyle.Carry,
+                mul = if base.exec.mul == MulStyle.Balanced && parameter.isa.hasM then MulStyle.Dsp else base.exec.mul
+            ),
 
-    private val windowMap = NzeaTile.fabricMap(tileParameter)
-
-    private val memoryParameter = DdrMemoryParameter(
-        coreConfig.width,
-        coreConfig.width,
-        windowMap.userWidth,
-        windowMap.idWidth,
-        MemoryBase,
-        2
-    )
-
-    private val bootParameter = BootDdrParameter(
-        LineHz,
-        coreConfig.width,
-        coreConfig.width,
-        windowMap.userWidth,
-        windowMap.idWidth
-    )
+            mem =
+                if base.lsqDepth > 0 && base.mem.storeBufferDepth == 0 then base.mem.copy(lsuFormatInLsu = false)
+                else base.mem,
+            clockHz = (parameter.clockMHz * 1000000).toInt,
+            icache = None,
+            dcache = None,
+            tcm = false,
+            stats = StatScope.root,
+            externals = externals
+        )
 
     def architecture(parameter: TopParameter) =
         Probes.select(parameter.probes)
+        val tileParameter = buildTileParameter(parameter)
+        val coreConfig = tileParameter.config
+        val windowMap = NzeaTile.fabricMap(tileParameter)
+        val memoryParameter = DdrMemoryParameter(
+            coreConfig.width,
+            coreConfig.width,
+            windowMap.userWidth,
+            windowMap.idWidth,
+            MemoryBase,
+            2
+        )
+        val bootParameter = BootDdrParameter(
+            parameter.clockMHz,
+            LineHz,
+            coreConfig.width,
+            coreConfig.width,
+            windowMap.userWidth,
+            windowMap.idWidth
+        )
+        val bootGrid = BootDdr.clockGrid(parameter.clockMHz)
+        val bootNeeds = BootDdr.needs(parameter.clockMHz)
+
         val io = summon[Interface[TopIO]]
         val clk50Pin = io.field[Clock]("CLK_50M")
         val rawResetN = io.field[Bool]("RESET")
@@ -182,7 +186,7 @@ object Top extends Generator[TopParameter, TopLayers, TopIO, TopProbe]:
         // domain waits for that reason ([[Resets]]), so a load is what holds the core, not a wire to it.
         val boot = BootDdr.instantiate(bootParameter)
 
-        val clkCore = Clocks.clock(BootDdr.ClockGrid)
+        val clkCore = Clocks.clock(bootGrid)
         val clk100 = Clocks.clock(ClockOut(100.0, 0.0))
 
         // The memory the core boots from and the loader writes: the board's DDR3, behind the tile's window. Its own
@@ -190,11 +194,12 @@ object Top extends Generator[TopParameter, TopLayers, TopIO, TopProbe]:
         // both of the domains below wait for it.
         val memory = DdrMemory.instantiate(memoryParameter)
         Logics.connect(io, memory.io, DdrMemory.needs)
-        Logics.connect(io, boot.io, BootDdr.needs)
+        Logics.connect(io, boot.io, bootNeeds)
 
-        // The one wizard, built once every grid has been asked for and before the logic whose reset chains wait on it.
-        val clockingWizard = Clocks.materialize(BoardClock.oscillatorMHz, clk50Pin, !resetN50.asBool)
-        val locked = clockingWizard.locked
+        val clockReset = !resetN50.asBool
+        val corePll = Clocks.corePllIfNeeded(bootGrid, BoardClock.oscillatorMHz, clk50, clockReset)
+        val clockingWizard = Clocks.materialize(BoardClock.oscillatorMHz, clk50Pin, clockReset)
+        val locked = corePll.fold[Referable[Bool]](clockingWizard.locked)(clockingWizard.locked & _)
 
         // The generator's lock, as a reason of its own: a domain the wizard feeds must not run before the clock it is
         // fed is settled. It exists only now — after the wizard is built — which is why a domain may wait for a reason

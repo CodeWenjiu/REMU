@@ -243,6 +243,9 @@ object CoreSimTest extends TestSuite:
                 s"-Pqueue_order.OP_WIDTH=${plan.params.opWidth}",
                 s"-Pqueue_order.MEM=${Backend.MEM.lit}",
                 s"-Pqueue_order.LOAD=${plan.memOps.lit(MemOp.Lsu(LsuOp.LW))}",
+                Seq(LsuOp.LB, LsuOp.LBU, LsuOp.LH, LsuOp.LHU).map { op =>
+                    s"-Pqueue_order.$op=${plan.memOps.lit(MemOp.Lsu(op))}"
+                },
                 testDir / "queue_order.sv"
             ).call(cwd = dir)
             val queue = os.proc("vvp", "queue.vvp").call(cwd = dir, timeout = 10000)
@@ -332,7 +335,7 @@ object CoreSimTest extends TestSuite:
                     depth,
                     StatScope.root,
                     ExecPolicy.baseline,
-                    PowerPolicy.baseline,
+                    PowerPolicy(operandIsolation = depth == 4 && bypass == BypassLevel.Execute && bpu == baseline.last),
                     CsrPath.PerEntry,
                     MemPolicy.baseline,
                     FpuStyle.Serial,

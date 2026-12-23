@@ -65,10 +65,10 @@ module TopSmoke;
 
     RESET = 1'b1;
     cycles = 0;
-    while (dut.clockingWizard.locked !== 1'b1) begin
+    while (dut.clockingWizard.locked !== 1'b1 || dut.board100Sync.syncN !== 1'b1) begin
       @(posedge CLK_50M);
       if (cycles++ > 100000)
-        check(1'b0, $sformatf("the wizard never locked (%0d cycles)", cycles));
+        check(1'b0, $sformatf("100 MHz domain never left reset (%0d cycles)", cycles));
     end
 
     // The counters: the 50 MHz blinker advances one per cycle of this clock; the 100 MHz one two per cycle of it.

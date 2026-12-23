@@ -235,8 +235,8 @@ object NzeaTile extends Generator[NzeaTileParameter, NzeaTileLayers, NzeaTileIO,
       */
     def fabricMap(parameter: NzeaTileParameter): AddressMap = AddressMap(
         masters = Seq(
-            MasterPort("ibus", IbusUser.userWidth(parameter.config.width), 1),
-            MasterPort("dbus", DbusUser.userWidth, 1)
+            MasterPort("ibus", IbusUser.userWidth(parameter.config.width), 1, fetch = true),
+            MasterPort("dbus", DbusUser.userWidth, 1, fetch = false)
         ),
         slaves = parameter.built.map(d => SlavePort(d.name, d.range, d.kind.slaveKind, d.outstanding))
             ++ parameter.externals.map(e => SlavePort(e.name, e.range, e.slaveKind, e.outstanding))

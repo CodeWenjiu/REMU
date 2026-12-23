@@ -28,7 +28,7 @@ enum SlaveKind:
 
     def isDevice: Boolean = this == Mmio || this == ReadSideEffect
 
-case class MasterPort(name: String, userWidth: Int, idWidth: Int)
+case class MasterPort(name: String, userWidth: Int, idWidth: Int, fetch: Boolean)
 
 case class SlavePort(name: String, range: AddrRange, kind: SlaveKind, outstanding: Int = 1)
 

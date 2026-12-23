@@ -27,8 +27,6 @@ class OperandReadLayers(parameter: OperandReadParameter) extends LayerInterface(
 
 class OperandReadIO(parameter: OperandReadParameter) extends HWBundle(parameter):
     private val width = parameter.config.width
-    val clock = Flipped(Clock())
-    val resetN = Flipped(Reset())
 
     val decoded = Flipped(new IduOut(parameter.config))
 
@@ -61,7 +59,7 @@ class OperandReadProbe(parameter: OperandReadParameter)
   *
   * The file answers the two indexes the payload names, the forward network's column answers them too — an offer that is
   * armed carries the value of the register's youngest writer, so it wins — and the operand form places the result, with
-  * the immediate, the pc and zero, into the four slots the units read. The network's answer does not feed that
+  * the immediate, the pc and zero, into the three slots the units read. The network's answer does not feed that
   * placement: a slot whose form reads Rs1/Rs2 takes the answer straight, so the forwarding path is [offer, one mux]
   * instead of [answer, a mux, the resolve].
   *
@@ -74,10 +72,8 @@ class OperandReadProbe(parameter: OperandReadParameter)
   *
   * The CSR file's read is the same fetch in a second index space: the payload's address maps to its
   * [[nzea_core.isa.CsrType]] code — the code is what the writers carry, because a queue entry keeps the type and not
-  * the address — and that code resolves against the CSR half of the column and the RF's answer, in that order. The sysu
-  * is the only consumer, so only a form that names the CSR owes this wait and carries the code: the address field of
-  * any other instruction is not an address at all. The value rides to the payload as a placed slot, resolved at the
-  * issue — which is what leaves the execute stage with nothing to ask.
+  * the address. Only the blocking configuration can take a live CSR value. With a queue the read waits for the writer
+  * to leave, including writers of other CSRs when they share a single sideband register.
   */
 @generator
 object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, OperandReadIO, OperandReadProbe]:
@@ -85,8 +81,6 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
 
     def architecture(parameter: OperandReadParameter) =
         val io = summon[Interface[OperandReadIO]]
-        given ClockScope = ClockScope.posedge(io.clock)
-        given ResetScope = ResetScope.syncActiveLow(io.resetN)
 
         val width = parameter.config.width
 
@@ -102,54 +96,49 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
         def readsRegister(target: Operand): Referable[Bool] =
             readsSlot(_.a, target) | readsSlot(_.b, target) | readsSlot(_.c, target)
 
-        /** One read's answer, resolved against the column: the first armed offer that names the register wins — the
-          * column's own order is the priority, no comparison — and the port's value is the last resort behind it.
-          */
-        def answers(index: Referable[UInt], commitHit: Referable[Bool]): Wake =
-            val offers = (0 until parameter.offerCount).map(i => io.forward.arf_offers.ref(i))
-            val slot = offers.head
+        val slot = io.forward.arf_offers.ref(0)
+        val queued = (1 until parameter.offerCount).map(i => io.forward.arf_offers.ref(i))
+
+        def answers(
+            index: Referable[UInt],
+            commitHit: Referable[Bool]
+        ): (Referable[Bool], Referable[Bool], Seq[Referable[Bool]]) =
             val slotHit = slot.valid & (slot.index === index)
-            val queued = offers.tail
             val matches = queued.map(offer => offer.valid & (offer.index === index))
             val waiting = queued.zip(matches).map((offer, hit) => hit & !offer.armed).reduce(_ | _)
             val commitBlocks = commitHit & !io.forward.commit_armed
             val ready = slotHit ? (slot.armed, !(waiting | commitBlocks))
-            // The execution slot is younger than every CQ entry. Only one CQ entry can own a given GPR.
-            val select = Node(matches.reverse.map(_.asBits).reduce(_ ## _)).asUInt
-            val value = mux1H(select, queued.map(_.data), width)
-            Wake(ready, slotHit | matches.reduce(_ | _), slotHit ? (slot.data, value))
+            (slotHit, ready, matches)
 
-        val wake1 = answers(io.rs1_index, io.rs1_commit_hit)
-        val wake2 = answers(io.rs2_index, io.rs2_commit_hit)
+        val (slotHit1, ready1, matches1) = answers(io.rs1_index, io.rs1_commit_hit)
+        val (slotHit2, ready2, matches2) = answers(io.rs2_index, io.rs2_commit_hit)
+        val queued1 = matches1.reduce(_ | _)
+        val queued2 = matches2.reduce(_ | _)
 
-        val csrCode: Referable[UInt] = io.csr_read.code
+        val csrCode: Referable[UInt] = io.decoded.csr_code
 
         def csrAnswers(): Wake =
             val offers = (0 until parameter.offerCount).map(i => io.forward.csr_offers.ref(i))
-            val armed = offers.map(offer => ForwardSource(offer.valid & offer.armed, offer.index, offer.data))
-            val hit =
-                armed.map(source => source.armed & (source.index === csrCode)).foldLeft(false.B: Referable[Bool])(_ | _)
+            val commitBlocks = io.csr_read.commit_hit & !io.forward.commit_armed
             val blocking = offers
-                .map(offer => offer.valid & !offer.armed & (offer.index === csrCode))
-                .foldLeft(false.B: Referable[Bool])(_ | _)
-            val csrCommitBlocks = io.csr_read.commit_hit & !io.forward.commit_armed
-            Wake(!(blocking | csrCommitBlocks), hit, forwardRead(csrCode, 0.U(width), armed))
+                .map { offer =>
+                    if parameter.lsqDepth == 0 then offer.valid & !offer.armed & (offer.index === csrCode)
+                    else
+                        parameter.csrPath match
+                            case CsrPath.PerEntry => offer.valid & (offer.index === csrCode)
+                            case CsrPath.Sideband => offer.valid
+                }
+                .reduce(_ | _)
+            val ready = !(blocking | commitBlocks)
+            // Queued CSR writers already interlock every matching read, even when armed.
+            if parameter.lsqDepth != 0 then Wake(ready, false.B, 0.U(width))
+            else
+                val armed = offers.map(offer => ForwardSource(offer.valid & offer.armed, offer.index, offer.data))
+                val hit = armed.map(source => source.armed & (source.index === csrCode)).reduce(_ | _)
+                Wake(ready, hit, forwardRead(csrCode, 0.U(width), armed))
 
         val csrWake = csrAnswers()
         val readsCsr = readsRegister(Operand.Csr)
-
-        def csrDestinationBusy: Referable[Bool] =
-            if parameter.lsqDepth == 0 then false.B
-            else
-                val csrBusy = (0 until parameter.offerCount)
-                    .map { i =>
-                        val csr = io.forward.csr_offers.ref(i)
-                        parameter.csrPath match
-                            case CsrPath.PerEntry => csr.valid & (csr.index === csrCode)
-                            case CsrPath.Sideband => csr.valid
-                    }
-                    .reduce(_ | _)
-                readsCsr & csrBusy
 
         def placeOperands(): (Referable[UInt], Referable[UInt], Referable[UInt]) =
             val dec = io.decoded
@@ -168,24 +157,37 @@ object OperandRead extends Generator[OperandReadParameter, OperandReadLayers, Op
                 width
             )
 
+            def queuedValue(matches: Seq[Referable[Bool]]): Referable[UInt] =
+                val select = Node(matches.reverse.map(_.asBits).reduce(_ ## _)).asUInt
+                dontTouch(mux1H(select, queued.map(_.data), width))
+
+            val rs1 = queuedValue(matches1)
+            val rs2 = queuedValue(matches2)
+
             def placeSlot(pick: Srcs => Operand, src: Referable[UInt]): Referable[UInt] =
-                val fromRs1 = readsSlot(pick, Operand.Rs1) & wake1.from_net
-                val fromRs2 = readsSlot(pick, Operand.Rs2) & wake2.from_net
-                val fromCsr =
-                    if parameter.lsqDepth == 0 then readsSlot(pick, Operand.Csr) & csrWake.from_net else false.B
-                fromRs1 ? (wake1.value, fromRs2 ? (wake2.value, fromCsr ? (csrWake.value, src)))
+                val reads1 = readsSlot(pick, Operand.Rs1)
+                val reads2 = readsSlot(pick, Operand.Rs2)
+                val fromSlot = (reads1 & slotHit1) | (reads2 & slotHit2)
+                val fromRs1 = reads1 & queued1
+                val fromRs2 = reads2 & queued2 & !fromRs1
+                val fromCsr = readsSlot(pick, Operand.Csr) & csrWake.from_net
+                val local = fromCsr ? (csrWake.value, src)
+                val select = Seq(fromRs1, fromRs2, !(fromRs1 | fromRs2))
+                val fallback =
+                    mux1H(Node(select.reverse.map(_.asBits).reduce(_ ## _)).asUInt, Seq(rs1, rs2, local), width)
+                fromSlot ? (slot.data, fallback)
 
             (placeSlot(_.a, srcA), placeSlot(_.b, srcB), placeSlot(_.c, srcC))
 
         def operandsReady(): Referable[Bool] =
             val reads1 = readsRegister(Operand.Rs1)
             val reads2 = readsRegister(Operand.Rs2)
-            !(reads1 & !wake1.ready) & !(reads2 & !wake2.ready) & !(readsCsr & !csrWake.ready)
+            !(reads1 & !ready1) & !(reads2 & !ready2) & !(readsCsr & !csrWake.ready)
 
         val (srcA, srcB, srcC) = placeOperands()
         io.src_a := srcA
         io.src_b := srcB
         io.src_c := srcC
-        io.csr_read.addr := io.decoded.csr_addr
+        io.csr_read.code := csrCode
         io.csr_type := readsCsr ? (csrCode, CsrType.None.lit.U(CsrType.width))
-        io.ready := operandsReady() & !csrDestinationBusy
+        io.ready := operandsReady()

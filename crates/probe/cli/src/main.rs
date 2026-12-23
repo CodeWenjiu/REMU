@@ -17,8 +17,11 @@
 //!   puthex, assemble it with the asm2hex library, then load and read back.
 //!   Distinguishes "stale residue" from "write failed" without touching RTL.
 //!
-//! When the port argument is empty or omitted, the CH340 UART is discovered
-//! automatically via the stable `/dev/serial/by-id` alias (see `serial.rs`).
+//! When the port argument is empty or omitted, `NZEA_PROBE_PORT` is checked
+//! first; otherwise the single CH340 UART is discovered via `/sys/class/tty`
+//! and `/dev/serial/by-path`. Multiple CH340 adapters (e.g. FPGA + MCU) error
+//! loudly with every candidate's stable `by-path`; use `ports` to inspect and
+//! `identify` to actively locate the programmed FPGA UART.
 
 nzea_macro::mods!(elf, hex, protocol, serial, vcd);
 
@@ -28,13 +31,13 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 
-use crate::serial::Serial;
+use crate::serial::{PortRole, Serial, PORT_ENV};
 
 #[derive(Parser)]
 #[command(
     name = "probe",
     version,
-    about = "FPGA board debug toolbox for NzeaTile (load / reset / monitor / memread)"
+    about = "FPGA board debug toolbox for NzeaTile (ports / identify / load / reset / monitor / memread)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -43,11 +46,24 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// List detected USB serial ports and FPGA JTAG adapters with stable by-path aliases.
+    Ports,
+    /// Actively probe candidate CH340 port(s) with a tiny RV32I stub to locate the programmed FPGA UART.
+    Identify {
+        /// Optional port (device path, by-path, ttyUSB* or USB bus-port like 3-5); omitted = test all CH340 ports.
+        #[arg(default_value = "")]
+        port: String,
+        #[arg(long, default_value_t = 115200)]
+        baud: u32,
+        /// Read-back window in ms per candidate port.
+        #[arg(long, default_value_t = 600)]
+        read_ms: u64,
+    },
     /// Send a program via the boot loader's frame protocol, then read back for --read-ms.
     Load {
         /// Hex words ($readmemh style), or an ELF32 executable.
         image: PathBuf,
-        /// Serial port; empty/omitted = auto-discover the CH340 via /dev/serial/by-id.
+        /// Serial port (path, ttyUSB*, or USB bus-port); empty = NZEA_PROBE_PORT or auto-discover single CH340.
         #[arg(default_value = "")]
         port: String,
         #[arg(long, default_value_t = 115200)]
@@ -62,7 +78,7 @@ enum Cmd {
     },
     /// Reset-only command: CPU restarts from the reset vector, RAM is kept.
     Reset {
-        /// Serial port; empty/omitted = auto-discover the CH340 via /dev/serial/by-id.
+        /// Serial port (path, ttyUSB*, or USB bus-port); empty = NZEA_PROBE_PORT or auto-discover single CH340.
         #[arg(default_value = "")]
         port: String,
         #[arg(long, default_value_t = 115200)]
@@ -73,7 +89,7 @@ enum Cmd {
     },
     /// Stream RX bytes with timestamps until Ctrl-C. With --reset, reset right after attaching.
     Monitor {
-        /// Serial port; empty/omitted = auto-discover the CH340 via /dev/serial/by-id.
+        /// Serial port (path, ttyUSB*, or USB bus-port); empty = NZEA_PROBE_PORT or auto-discover single CH340.
         #[arg(default_value = "")]
         port: String,
         #[arg(long, default_value_t = 115200)]
@@ -88,7 +104,7 @@ enum Cmd {
     MemRead {
         /// Address to read (hex with 0x prefix, or decimal).
         addr: String,
-        /// Serial port; empty/omitted = auto-discover the CH340 via /dev/serial/by-id.
+        /// Serial port (path, ttyUSB*, or USB bus-port); empty = NZEA_PROBE_PORT or auto-discover single CH340.
         #[arg(default_value = "")]
         port: String,
         #[arg(long, default_value_t = 115200)]
@@ -108,6 +124,12 @@ enum Cmd {
 fn main() {
     let cli = Cli::parse();
     let result = match cli.cmd {
+        Cmd::Ports => run_ports(),
+        Cmd::Identify {
+            port,
+            baud,
+            read_ms,
+        } => run_identify(&port, baud, read_ms),
         Cmd::Load {
             image,
             port,
@@ -146,11 +168,7 @@ fn main() {
 }
 
 fn resolve_port(port: &str) -> io::Result<String> {
-    if port.is_empty() {
-        serial::find_serial_port()
-    } else {
-        Ok(port.to_string())
-    }
+    serial::resolve_port(port)
 }
 
 /// The board's reset vector and its RAM window's base (`nzea_fpga/src/Top.scala`: the tile's `ram`
@@ -395,6 +413,156 @@ fn parse_addr(s: &str) -> io::Result<u32> {
         })
 }
 
+const IDENTIFY_TOKEN: &str = "NZEA_OK";
+
+fn identify_words() -> Result<Vec<u32>, String> {
+    let src = format!(
+        ".section .text\n\
+         .globl _start\n\
+         _start:\n\
+         \tla\ta0, msg_id\n\
+         \tjal\tputstr\n\
+         \tlui\tt0, 0x00100\n\
+         \tsw\tx0, 0(t0)\n\
+         1:\tj\t1b\n\
+         .section .rodata\n\
+         msg_id: .asciz \"{IDENTIFY_TOKEN}\\n\"\n"
+    );
+    asm2hex::assemble_words(&format!("{src}\n{}", asm2hex::COMMON_S), RESET_PC)
+}
+
+fn run_ports() -> io::Result<()> {
+    let ports = serial::list_ports();
+    if ports.is_empty() {
+        println!("No USB serial or JTAG devices found under /sys/class/tty.");
+        return Ok(());
+    }
+    println!(
+        "{:<11} {:<12} {:<9} {:<7} {:<28} STABLE PATH",
+        "ROLE", "DEV", "VID:PID", "USB", "DEVICE"
+    );
+    for p in &ports {
+        println!(
+            "{:<11} {:<12} {:<9} {:<7} {:<28} {}",
+            p.role.as_str(),
+            p.dev,
+            p.vid_pid(),
+            p.usb_path.as_deref().unwrap_or("-"),
+            p.description(),
+            p.preferred_path()
+        );
+    }
+    if let Ok(pinned) = std::env::var(PORT_ENV) {
+        if !pinned.is_empty() {
+            println!("\n{PORT_ENV} = {pinned}");
+        }
+    }
+    let ch340_count = ports
+        .iter()
+        .filter(|p| p.role == PortRole::Ch340Uart)
+        .count();
+    if ch340_count > 1 {
+        println!(
+            "\nNote: {ch340_count} CH340 devices share no unique serial number (/dev/serial/by-id collides)."
+        );
+        println!(
+            "Pin the FPGA UART with `export {PORT_ENV}=<by-path>`, pass the port explicitly, or run `just probe identify`."
+        );
+    }
+    Ok(())
+}
+
+fn probe_bytes(
+    port: &str,
+    baud: u32,
+    addr: u32,
+    words: &[u32],
+    read_ms: u64,
+) -> io::Result<Vec<u8>> {
+    let frame = protocol::load_frame(addr, words);
+    let mut ser = Serial::open(port, baud)?;
+    ser.write_all(&frame)?;
+    ser.flush()?;
+
+    let bits = (12 + words.len() as u64 * 4) * 10;
+    std::thread::sleep(Duration::from_secs_f64(bits as f64 / baud as f64 + 0.3));
+
+    let deadline = Instant::now() + Duration::from_millis(read_ms);
+    let mut buf = Vec::new();
+    while Instant::now() < deadline {
+        if ser.wait_readable(50)? {
+            let mut chunk = [0u8; 256];
+            let n = ser.read(&mut chunk)?;
+            if n > 0 {
+                buf.extend_from_slice(&chunk[..n]);
+                if String::from_utf8_lossy(&buf).contains(IDENTIFY_TOKEN) {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(buf)
+}
+
+fn run_identify(port: &str, baud: u32, read_ms: u64) -> io::Result<()> {
+    let words = identify_words().map_err(io::Error::other)?;
+    let candidates: Vec<(String, String)> = if !port.is_empty() {
+        let resolved = resolve_port(port)?;
+        vec![(resolved.clone(), resolved)]
+    } else {
+        let ports = serial::list_ports();
+        let ch340s: Vec<(String, String)> = ports
+            .into_iter()
+            .filter(|p| p.role == PortRole::Ch340Uart)
+            .map(|p| {
+                let label = format!("{} (usb {})", p.dev, p.usb_path.as_deref().unwrap_or("-"));
+                (label, p.preferred_path().to_string())
+            })
+            .collect();
+        if ch340s.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no CH340 (1a86:*) serial ports found to probe — pass a port explicitly",
+            ));
+        }
+        ch340s
+    };
+
+    let mut matched = Vec::new();
+    for (label, path) in &candidates {
+        print!("Probing {label} [{path}]… ");
+        io::stdout().flush()?;
+        match probe_bytes(path, baud, RESET_PC, &words, read_ms) {
+            Ok(buf) if String::from_utf8_lossy(&buf).contains(IDENTIFY_TOKEN) => {
+                println!("FPGA NzeaTile responded ({IDENTIFY_TOKEN})");
+                matched.push(path.clone());
+            }
+            Ok(buf) if buf.is_empty() => println!("no response"),
+            Ok(buf) => println!("non-matching response ({} bytes)", buf.len()),
+            Err(e) => println!("open/io error: {e}"),
+        }
+    }
+
+    match matched.len() {
+        1 => {
+            println!("\nFPGA UART identified: {}", matched[0]);
+            println!(
+                "To pin it in this shell:\n  export {PORT_ENV}={}",
+                matched[0]
+            );
+            Ok(())
+        }
+        0 => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no candidate port replied as a programmed NzeaTile FPGA (is the FPGA programmed?)",
+        )),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("multiple ports replied as NzeaTile: {}", matched.join(", ")),
+        )),
+    }
+}
+
 fn run_memread(addr: u32, port: &str, baud: u32, read_ms: u64) -> io::Result<()> {
     let port = resolve_port(port)?;
     let words = memread_words(addr).map_err(io::Error::other)?;
@@ -477,6 +645,20 @@ fn timestamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identify_program_assembles_and_fits() {
+        let words = identify_words().expect("identify program assembles");
+        assert!(!words.is_empty());
+        assert!(words.len() < 64, "identify program unexpectedly large");
+    }
+
+    #[test]
+    fn ports_and_identify_subcommands_parse() {
+        assert!(Cli::try_parse_from(["probe", "ports"]).is_ok());
+        assert!(Cli::try_parse_from(["probe", "identify"]).is_ok());
+        assert!(Cli::try_parse_from(["probe", "identify", "3-5", "--read-ms", "400"]).is_ok());
+    }
 
     #[test]
     fn memread_program_assembles_and_fits() {

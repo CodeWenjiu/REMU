@@ -51,8 +51,6 @@ class ForwardLayers(parameter: ForwardParameter) extends LayerInterface(paramete
 
 class ForwardIO(parameter: ForwardParameter) extends HWBundle(parameter):
     private val width = parameter.config.width
-    val clock = Flipped(Clock())
-    val resetN = Flipped(Reset())
 
     /** The slot's uop as a value: whether it is finishing this cycle, and the value the integer path produced for it —
       * the only live value a read can take. A memory op's live answer is never forwardable: a load's data arrives after
@@ -78,8 +76,6 @@ object Forward extends Generator[ForwardParameter, ForwardLayers, ForwardIO, For
 
     def architecture(parameter: ForwardParameter) =
         val io = summon[Interface[ForwardIO]]
-        given ClockScope = ClockScope.posedge(io.clock)
-        given ResetScope = ResetScope.syncActiveLow(io.resetN)
 
         val width = parameter.config.width
         val indexWidth = Gpr.indexWidth
@@ -88,23 +84,21 @@ object Forward extends Generator[ForwardParameter, ForwardLayers, ForwardIO, For
         /** The slot's uop: the youngest writer in flight — the identity from this port, the value from `exec`, the two
           * being the same instruction.
           */
-        val slotValid = io.issue.valid & (io.issue.bits.rd_index =/= 0.U(indexWidth))
-        val slotArmed = slotValid & (if parameter.bypass.execute then io.exec.valid else false.B)
-        io.forward.arf_offers.ref(0).valid := slotValid
-        io.forward.arf_offers.ref(0).armed := slotArmed
-        io.forward.arf_offers.ref(0).index := io.issue.bits.rd_index
-        io.forward.arf_offers.ref(0).data := io.exec.bits.data
+        val slot = io.forward.arf_offers.ref(0)
+        slot.valid := io.issue.valid & (io.issue.bits.rd_index =/= 0.U(indexWidth))
+        slot.armed := slot.valid & (if parameter.bypass.execute then io.exec.valid else false.B)
+        slot.index := io.issue.bits.rd_index
+        slot.data := io.exec.bits.data
 
         /** The slot's CSR offer, the same youngest writer in the CSR's index space: it is ready with the uop, because
           * the sysu is combinational. What the commit makes of it (a zero-source CSRRS/CSRRC stores nothing) is the
           * commit's refinement, not the read's.
           */
-        val csrSlotValid = io.issue.valid & io.csr_offer.valid
-        val csrSlotArmed = csrSlotValid & (if parameter.bypass.execute then true.B else false.B)
-        io.forward.csr_offers.ref(0).valid := csrSlotValid
-        io.forward.csr_offers.ref(0).armed := csrSlotArmed
-        io.forward.csr_offers.ref(0).index := io.csr_offer.bits.csr_type
-        io.forward.csr_offers.ref(0).data := io.csr_offer.bits.data
+        val csrSlot = io.forward.csr_offers.ref(0)
+        csrSlot.valid := io.issue.valid & io.csr_offer.valid
+        csrSlot.armed := (if parameter.bypass.execute then csrSlot.valid else false.B)
+        csrSlot.index := io.csr_offer.bits.csr_type
+        csrSlot.data := io.csr_offer.bits.data
 
         if parameter.lsqDepth != 0 then
             for k <- 0 until entryCount do

@@ -112,6 +112,7 @@ flowchart TD
 读取操作（`log`、`status`、`diff`、`show`、`blame`）属于信息收集，可直接执行，但须始终附加 `--no-pager` 避免阻塞。
 
 ### Agent 使用规范
+- 重复性高、耗时且容易核验的工作，可以优先委派给 OpenCode Go 的 DeepSeek V4.1 Flash，以降低成本。主 Agent 负责明确范围、复核结果，委派不改变上述授权边界。
 - 调用 `just`/`mill`/`yosys`/`nextpnr-*`/`nu` 等依赖 Nix 的命令时，必须通过 `nix develop --command bash -c '...'` 启动。用户在自己终端不受此限制。
 - 修改 Scala/Chisel 代码后，必须运行 `nix develop --command bash -c 'just dump --target core --isa riscv32i --flow yosys'` 验证编译和生成通过（tile/fpga 目标尚未移植，先用 core）。
 - Mill 命令始终添加 `--no-server`。

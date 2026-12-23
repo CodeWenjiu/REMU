@@ -36,6 +36,6 @@ object ExecSlot:
         InstanceContext
     ): Referable[UInt] =
         val w = config.width
-        u.is_rvc.fold[Referable[UInt]](constAdder(u.pc, 4, w)) { rvc =>
-            rvc ? (constAdder(u.pc, 2, w), constAdder(u.pc, 4, w))
+        u.is_rvc.fold[Referable[UInt]](addWrap(u.pc, 4.U(w), w)) { rvc =>
+            rvc ? (addWrap(u.pc, 2.U(w), w), addWrap(u.pc, 4.U(w), w))
         }

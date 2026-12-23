@@ -135,7 +135,7 @@ object BenchTimerSimTest extends TestSuite:
            |  integer errors = 0;
            |  reg [31:0] got = 0;
            |
-           |  task automatic req(input [31:0] addr, input wen, input [31:0] wdata);
+           |  task automatic send(input [31:0] addr, input wen, input [31:0] wdata);
            |    begin
            |      @(negedge clock);
            |      bus_req_valid = 1;
@@ -144,6 +144,13 @@ object BenchTimerSimTest extends TestSuite:
            |      bus_req_bits_wdata = wdata;
            |      bus_req_bits_wstrb = 4'hf;
            |      @(posedge clock);
+           |      if (bus_req_ready !== 1'b1) $fatal(1, "request stalled at %08x", addr);
+           |    end
+           |  endtask
+           |
+           |  task automatic req(input [31:0] addr, input wen, input [31:0] wdata);
+           |    begin
+           |      send(addr, wen, wdata);
            |      @(negedge clock);
            |      bus_req_valid = 0;
            |      bus_req_bits_wen = 0;
@@ -235,6 +242,18 @@ object BenchTimerSimTest extends TestSuite:
            |      errors = errors + 1;
            |    end
            |
+           |`endif
+           |
+           |    send(START, 1'b1, 32'h0);
+           |    req(STOP, 1'b1, 32'h0);
+           |    check(LAST, 1);
+           |    check(STEPS, 4);
+           |    check(SUM, 16);
+           |    check(MAX, 7);
+           |    check(MIN, 1);
+           |`ifdef COUNTERS
+           |    if (dut.bucket00.stat_bench_timer_bucket_00 !== 1)
+           |      $fatal(1, "one-cycle interval not counted in bucket 00");
            |`endif
            |    if (errors == 0) $display("BENCH_TIMER: PASS");
            |    else $display("BENCH_TIMER: FAIL (%0d errors)", errors);

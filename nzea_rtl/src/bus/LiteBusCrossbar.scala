@@ -23,13 +23,11 @@ import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
   * pipe is full, not one per round trip. A slave is assumed to answer in order; its answers are routed to their owners
   * through a per-slave [[ShiftFifo]] of owner ids.
   *
-  * Each master owns a [[ShiftFifo]] of answers, and a slave's answer is deposited there the cycle it arrives — the
-  * slave frees without waiting on the master to be ready, so a slow master cannot stall the slave it used and, through
-  * it, every other master sharing that slave (head-of-line blocking). A master's answer is always the FIFO's head — a
-  * register — so the answer's select and muxes are the deposit's and never reach a master's own logic; the one cycle
-  * that costs is the round trip's, and it is what keeps a master's response cone out of the fabric's. At most one
-  * answer lands per master per cycle: the miss (a decode miss is answered zero, immediately) outranks the slaves, and
-  * the lowest-index slave outranks the rest.
+  * Each accepted request reserves a reply slot. A fetch can bypass an empty reply FIFO because it has only one
+  * outstanding target and the core buffers its responses. A stalled fetch is captured, not replayed by the slave. Data
+  * replies stay registered: otherwise arbitration would be on the execution path. A decode miss returns zero through
+  * the FIFO, never combinationally from the request. A data miss waits if an older reply for that master needs the
+  * FIFO's single write port. A hit can still transfer alongside the reply.
   */
 case class LiteBusCrossbarParameter(map: AddressMap, addrWidth: Int, dataWidth: Int, outstanding: Int)
     extends Parameter:
@@ -68,6 +66,8 @@ object LiteBusCrossbar
     extends Generator[LiteBusCrossbarParameter, LiteBusCrossbarLayers, LiteBusCrossbarIO, LiteBusCrossbarProbe]:
     override def moduleName(parameter: LiteBusCrossbarParameter): String = "LiteBusCrossbar"
 
+    private def canAccess(master: MasterPort, slave: SlavePort): Boolean = !master.fetch || !slave.kind.isDevice
+
     /** Which slave each master's address lands in — one row per master, one column per slave. */
     private def decode(map: AddressMap, aw: Int, master: Seq[Ref[LiteBusRW]])(using
         Arena,
@@ -82,10 +82,24 @@ object LiteBusCrossbar
         (0 until master.size).map { mm =>
             val addr = master(mm).req.bits.addr
             (0 until map.slaves.size).map { ss =>
-                val r = map.slaves(ss).range
-                val baseHit = addr >= r.base.U(aw)
-                val endHit = if r.endExclusive == (BigInt(1) << aw) then true.B else addr < r.endExclusive.U(aw)
-                baseHit & endHit
+                val port = map.slaves(ss)
+                if !canAccess(map.masters(mm), port) then Node(false.B)
+                else
+                    val r = port.range
+                    val low = (r.size - 1).bitLength
+                    val span = BigInt(1) << low
+                    val limit = BigInt(1) << aw
+                    if r.endExclusive <= limit && (r.base & (span - 1)) == 0 then
+                        val bits = Node(addr.asBits)
+                        val prefix =
+                            if low == aw then Node(true.B)
+                            else bits.bits(aw - 1, low).asUInt === (r.base >> low).U(aw - low)
+                        if r.size == span then prefix
+                        else prefix & (bits.bits(low - 1, 0).asUInt < r.size.U(low))
+                    else
+                        val baseHit = addr >= r.base.U(aw)
+                        val endHit = if r.endExclusive == limit then true.B else addr < r.endExclusive.U(aw)
+                        baseHit & endHit
             }
         }
 
@@ -120,40 +134,41 @@ object LiteBusCrossbar
         val hasHit = hits.map(_.reduce(_ | _))
 
         // A full slave or a full master is not a candidate: it could not take the request or hold the answer.
-        def slaveFull(ss: Int): Node[Bool] = owns(ss).count === depth.U(cntW)
+        def slaveFull(ss: Int): Referable[Bool] = owns(ss).full
         def masterFull(mm: Int): Node[Bool] = mOcc(mm) === depth.U(cntW)
 
-        // A miss is answered zero without a slave, so it never touches the owner queue.
-        val missAccept = (0 until m).map(mm => master(mm).req.valid & !hasHit(mm) & !masterFull(mm))
-
-        // Answers: a slave's answer goes to its owner's FIFO and pops the owner queue. One answer per master per cycle —
-        // a slave yields if a miss or an earlier slave already targets the same owner.
-        val owner = (0 until s).map(ss => owns(ss).head(0))
-        def ownerIs(mm: Int, ss: Int): Node[Bool] = owner(ss) === mm.U(mIdxW)
-        def missTo(ss: Int): Node[Bool] = (0 until m).map(mm => missAccept(mm) & ownerIs(mm, ss)).reduce(_ | _)
-        def ownerRoom(ss: Int): Node[Bool] =
-            (0 until m).map(mm => ownerIs(mm, ss) & (answers(mm).count =/= depth.U(cntW))).reduce(_ | _)
-        val slaveWants = (0 until s).map(ss => slave(ss).resp.valid & (owns(ss).count =/= 0.U(cntW)))
-        val resp = (0 until s).map { ss =>
-            val earlier = (0 until ss)
-                .map(ss2 => (owner(ss2) === owner(ss)) & slaveWants(ss2))
-                .reduceOption(_ | _)
-                .getOrElse(false.B)
-            slaveWants(ss) & !missTo(ss) & !earlier & ownerRoom(ss)
+        // Fetch tags identify epochs, not individual PCs. A faster target (including a decode miss) must not
+        // overtake a pending fetch. Answers already in the master's FIFO cannot be overtaken.
+        val canSwitch = map.masters.indices.map { mm =>
+            if map.masters(mm).fetch then mOcc(mm) === answers(mm).count else true.B
+        }
+        val fetchBanks = map.slaves.indices.filter(ss => !map.slaves(ss).kind.isDevice)
+        val eligible = hits.zipWithIndex.map { (row, mm) =>
+            if !map.masters(mm).fetch || fetchBanks.sizeIs <= 1 then row
+            else
+                row.map { hit =>
+                    val selected = RegInit(false.B)
+                    when(master(mm).req.fire) { selected := hit }
+                    hit & (canSwitch(mm) | selected)
+                }
         }
 
-        // Where each master's answer comes from this cycle: a decode miss, or the slave that owns one of its requests.
-        val fromSlave = (0 until m).map(mm => (0 until s).map(ss => resp(ss) & ownerIs(mm, ss)))
-        val incoming = (0 until m).map(mm => missAccept(mm) | fromSlave(mm).reduce(_ | _))
-        // The answer is deposited the cycle it arrives and the master takes it the next: a master's response is the
-        // FIFO's head, never the slaves' own logic. `resp(ss)` already asked for room, so a deposit always lands.
-        val push = incoming
-        val head = (0 until m).map(mm => answers(mm).nonEmpty)
-        val pop = (0 until m).map(mm => head(mm) & master(mm).resp.ready)
+        val sources = map.slaves.map(port => map.masters.indices.filter(mm => canAccess(map.masters(mm), port)))
+        val slaveWants = (0 until s).map(ss => slave(ss).resp.valid & owns(ss).nonEmpty)
+        val fromSlave = map.masters.indices.map { mm =>
+            val fetch = map.masters(mm).fetch
+            val wants = map.slaves.indices.map { ss =>
+                if !sources(ss).contains(mm) then Node(false.B)
+                else if sources(ss).sizeIs == 1 then slaveWants(ss)
+                else slaveWants(ss) & (owns(ss).head(0) === mm.U(mIdxW))
+            }
+            if fetch then wants else Arbiter.lowest(wants)
+        }
+        val resp = map.slaves.indices.map(ss => fromSlave.map(_(ss)).reduce(_ | _))
 
         // Per-slave arbitration: candidates are masters that hit it and are free, granted round-robin from the pointer.
         val cand = (0 until s).map { ss =>
-            (0 until m).map(mm => master(mm).req.valid & hits(mm)(ss) & !slaveFull(ss) & !masterFull(mm))
+            (0 until m).map(mm => master(mm).req.valid & eligible(mm)(ss) & !slaveFull(ss) & !masterFull(mm))
         }
         val grantOH = Arbiter.grants(cand, rr, mIdxW)
         val grantValid = grantOH.map(_.reduce(_ | _))
@@ -163,52 +178,63 @@ object LiteBusCrossbar
         // is ready every cycle is fed every cycle, and the pointer advances only on a real transfer.
         val send = (0 until s).map(ss => grantValid(ss) & slave(ss).req.ready)
         for ss <- 0 until s do
-            val sel = Arbiter.bits(grantOH(ss))
             slave(ss).req.valid := grantValid(ss)
-            slave(ss).req.bits.addr := mux1H(sel, (0 until m).map(mm => master(mm).req.bits.addr), aw)
-            slave(ss).req.bits.wdata := mux1H(sel, (0 until m).map(mm => master(mm).req.bits.wdata), dw)
-            slave(ss).req.bits.wen := mux1H(sel, (0 until m).map(mm => master(mm).req.bits.wen))
-            slave(ss).req.bits.wstrb := mux1H(sel, (0 until m).map(mm => master(mm).req.bits.wstrb), dw / 8)
-            slave(ss).req.bits.user := mux1H(sel, (0 until m).map(mm => master(mm).req.bits.user), uw)
-            slave(ss).req.bits.id := mux1H(sel, (0 until m).map(mm => master(mm).req.bits.id), iw)
+            // A sole source needs no data select. Masking it by the grant serializes fabric and device decode.
+            if sources(ss).sizeIs == 1 then slave(ss).req.bits :<= master(sources(ss).head).req.bits
+            else
+                val sel = Arbiter.bits(grantOH(ss))
+                slave(ss).req.bits.addr := mux1H(sel, master.map(_.req.bits.addr), aw)
+                slave(ss).req.bits.wdata := mux1H(sel, master.map(_.req.bits.wdata), dw)
+                slave(ss).req.bits.wen := mux1H(sel, master.map(_.req.bits.wen))
+                slave(ss).req.bits.wstrb := mux1H(sel, master.map(_.req.bits.wstrb), dw / 8)
+                slave(ss).req.bits.user := mux1H(sel, master.map(_.req.bits.user), uw)
+                slave(ss).req.bits.id := mux1H(sel, master.map(_.req.bits.id), iw)
             when(send(ss)) {
                 rr(ss) := (grantIdx(ss) === (m - 1).U(mIdxW)) ? (0.U(mIdxW), addWrap(grantIdx(ss), 1.U(mIdxW), mIdxW))
             }
-            owns(ss).pop(resp(ss))
-            owns(ss).push(send(ss), resp(ss), Seq(grantIdx(ss)))
-            owns(ss).updateCount(send(ss), resp(ss))
+            owns(ss).update(send(ss), resp(ss), Seq(grantIdx(ss)))
             slave(ss).resp.ready := resp(ss)
 
         // A master's readiness: the slave it was granted to took it, or its address missed and the miss is taken now.
         val accepted = (0 until m).map { mm =>
-            (0 until s).map(ss => grantValid(ss) & (grantIdx(ss) === mm.U(mIdxW)) & slave(ss).req.ready).reduce(_ | _)
+            (0 until s).map(ss => grantOH(ss)(mm) & slave(ss).req.ready).reduce(_ | _)
         }
         for mm <- 0 until m do
-            val granted = accepted(mm) | missAccept(mm)
+            val fetch = map.masters(mm).fetch
+            val arrived = fromSlave(mm).reduce(_ | _)
+            val missReady = if fetch then canSwitch(mm) else !arrived
+            val miss = master(mm).req.valid & !hasHit(mm) & !masterFull(mm) & missReady
+            val granted = accepted(mm) | miss
             master(mm).req.ready := granted
+            val out = master(mm).resp
+            val fifo = answers(mm)
+            val head = fifo.nonEmpty
+            out.valid := (if fetch then head | arrived else head)
+            val pop = head & out.ready
+            val push = miss | (if fetch then arrived & (head | !out.ready) else arrived)
             mOcc(mm) := subWrap(
                 addWrap(mOcc(mm), granted ? (1.U(cntW), 0.U(cntW)), cntW),
-                pop(mm) ? (1.U(cntW), 0.U(cntW)),
+                out.fire ? (1.U(cntW), 0.U(cntW)),
                 cntW
             )
 
-        // The answer FIFOs: deposit what arrived, hand the head to the master when it takes it.
-        for mm <- 0 until m do
-            val pushData = muxCase(0.U(dw), (0 until s).map(ss => (fromSlave(mm)(ss), slave(ss).resp.bits.data)))
-            val pushUser = muxCase(
-                master(mm).req.bits.user,
-                (0 until s).map(ss => (fromSlave(mm)(ss), slave(ss).resp.bits.user))
-            )
-            val pushId =
-                muxCase(master(mm).req.bits.id, (0 until s).map(ss => (fromSlave(mm)(ss), slave(ss).resp.bits.id)))
-            answers(mm).pop(pop(mm))
-            answers(mm).push(push(mm), pop(mm), Seq(pushData, pushUser, pushId))
-            answers(mm).updateCount(push(mm), pop(mm))
+            val sel = Arbiter.bits(fromSlave(mm))
+            val pushData = arrived ? (mux1H(sel, slave.map(_.resp.bits.data), dw), 0.U(dw))
+            val pushUser = arrived ? (mux1H(sel, slave.map(_.resp.bits.user), uw), master(mm).req.bits.user)
+            val pushId = arrived ? (mux1H(sel, slave.map(_.resp.bits.id), iw), master(mm).req.bits.id)
+            fifo.update(push, pop, Seq(pushData, pushUser, pushId))
 
-            master(mm).resp.valid := head(mm)
-            master(mm).resp.bits.data := answers(mm).head(0)
-            master(mm).resp.bits.user := answers(mm).head(1)
-            master(mm).resp.bits.id := answers(mm).head(2)
+            def payload(index: Int, live: Referable[UInt]): Referable[UInt] =
+                if fetch then head ? (fifo.head(index), live) else fifo.head(index)
+            // Misses only enter the FIFO. For a single bank, ownership qualifies valid, not the live payload.
+            val (liveData, liveUser, liveId) =
+                if fetch && fetchBanks.sizeIs == 1 then
+                    val reply = slave(fetchBanks.head).resp.bits
+                    (reply.data, reply.user, reply.id)
+                else (pushData, pushUser, pushId)
+            out.bits.data := payload(0, liveData)
+            out.bits.user := payload(1, liveUser)
+            out.bits.id := payload(2, liveId)
 
 /** Named ports of a crossbar: the address map turns a name into the position, so no caller counts an index. */
 extension (io: Interface[LiteBusCrossbarIO])

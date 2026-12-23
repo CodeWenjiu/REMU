@@ -87,9 +87,10 @@ def pipelineConnect[T <: HardwareDataType](
     out.bits :<= bitsReg
 
     val fire = in.valid & in.ready
-    when(fire) {
+    // A bubble has no live payload. Keep late fetch and issue redirects off the wide data enables.
+    val writePayload = if onFlush == FlushHandover.Ignore then fire else in.ready
+    when(writePayload) {
         bitsReg :<= in.bits
     }
 
-    // First match wins: cancellation beats a fill, which beats a drain.
-    valid := muxCase(valid, Seq((cancellation, false.B), (fire, true.B), (out.valid & out.ready, false.B)))
+    valid := !cancellation & (in.valid | (valid & !out.ready))

@@ -3,7 +3,7 @@ package nzea_core.front
 import nzea_core.config.{BpuConfig, BpuStrategy, CoreConfig, Predecode, RasConfig, TableStorage}
 import nzea_core.back.{BpUpdate, OpWindow}
 import nzea_core.front.ifu.{IbusUser, Ifu}
-import nzea_core.isa.{Backend, Gpr, Isa, Srcs}
+import nzea_core.isa.{Backend, CsrType, Gpr, Isa, Srcs}
 import nzea_rtl.TestFlow
 import nzea_rtl.stdlib.*
 import utest.*
@@ -103,7 +103,7 @@ object FrontTest extends TestSuite:
                     "out_bits_srcs" -> Srcs.width,
                     "out_bits_backend" -> Backend.width,
                     "out_bits_op" -> OpWindow.width(CoreConfig(Isa("riscv32i"), 0x80000000L)),
-                    "out_bits_csr_addr" -> 12
+                    "out_bits_csr_code" -> CsrType.width
                 )
             )
 

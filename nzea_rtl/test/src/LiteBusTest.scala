@@ -22,6 +22,7 @@ class BusPipeTestIO(parameter: BusPipeTestParameter) extends HWBundle(parameter)
     val resetN = Flipped(Reset())
     val flush = Flipped(new FlushBus(parameter.width))
     val ibus = Flipped(new LiteBusRO(parameter.width, parameter.width, 4, 4))
+    val fabric = Aligned(new LiteBusRO(parameter.width, parameter.width, 4, 4))
     val in = Flipped(Decoupled(Bits(parameter.width)))
     val out = Aligned(Decoupled(Bits(parameter.width)))
 
@@ -40,13 +41,7 @@ object BusPipeTestModule extends Generator[BusPipeTestParameter, BusPipeTestLaye
 
         pipelineConnect(io.in, io.out, io.flush, "pipe", FlushHandover.Consume)
 
-        // Loopback slave: every request field is consumed and every response field is driven, so the flattened port list is
-        // checked in both directions and a dropped field cannot slip through unnoticed.
-        io.ibus.req.ready := io.ibus.resp.ready
-        io.ibus.resp.valid := io.ibus.req.valid
-        io.ibus.resp.bits.data := io.ibus.req.bits.addr
-        io.ibus.resp.bits.user := io.ibus.req.bits.user
-        io.ibus.resp.bits.id := io.ibus.req.bits.id
+        io.fabric :<>= io.ibus.buffered("testBuffer", BufferPolicy.Skid, Some(io.flush.valid))
 
 /** The bus and its fabric, through the real flow: the flavours' flattened ports and the pipe handshake; the read-only →
   * read/write adapter; the narrow → wide `user` adapter; the crossbar's ports following the address map; and the timing
@@ -56,11 +51,17 @@ object LiteBusTest extends TestSuite:
 
     private val pipeModule = BusPipeTestModule.moduleName(BusPipeTestParameter(32))
 
-    private lazy val pipeSv = TestFlow.lower(
-        pipeModule,
-        cfg => BusPipeTestModule.main(Array("config", cfg.toString, "--width", "32")),
-        cfg => BusPipeTestModule.main(Array("design", cfg.toString))
-    )
+    private lazy val pipeSv =
+        val dir = os.temp.dir(prefix = "nzea-bus-pipe")
+        try
+            Elaborate.withLinked(
+                pipeModule,
+                dir,
+                cfg => BusPipeTestModule.main(Array("config", cfg.toString, "--width", "32")),
+                cfg => BusPipeTestModule.main(Array("design", cfg.toString))
+            )(Elaborate.verilogInto(_, dir, Lowering.of(RtlFlow.Yosys)))
+            os.read(dir / s"$pipeModule.sv")
+        finally os.remove.all(dir)
 
     private val roModule = LiteBusROToRW.moduleName(LiteBusROToRWParameter(32, 32, 4, 1))
 
@@ -112,7 +113,10 @@ object LiteBusTest extends TestSuite:
     )
 
     private val map = AddressMap(
-        masters = Seq(MasterPort("ibus", userWidth = 20, idWidth = 1), MasterPort("dbus", userWidth = 24, idWidth = 1)),
+        masters = Seq(
+            MasterPort("ibus", userWidth = 20, idWidth = 1, fetch = true),
+            MasterPort("dbus", userWidth = 24, idWidth = 1, fetch = false)
+        ),
         slaves = Seq(
             SlavePort("ram", AddrRange(BigInt("80000000", 16), BigInt("08000000", 16)), SlaveKind.Memory),
             SlavePort("uart", AddrRange(BigInt("10000000", 16), BigInt("8", 16)), SlaveKind.Mmio)
@@ -122,25 +126,31 @@ object LiteBusTest extends TestSuite:
     private val crossbarParameter = LiteBusCrossbarParameter(map, addrWidth = 32, dataWidth = 32, outstanding = 2)
     private val crossbarModule = LiteBusCrossbar.moduleName(crossbarParameter)
 
-    private lazy val crossbarSv = TestFlow.lower(
-        crossbarModule,
-        cfg =>
-            LiteBusCrossbar.main(
-                Array(
-                    "config",
-                    cfg.toString,
-                    "--map",
-                    upickle.default.write(map),
-                    "--addrWidth",
-                    "32",
-                    "--dataWidth",
-                    "32",
-                    "--outstanding",
-                    "2"
-                )
-            ),
-        cfg => LiteBusCrossbar.main(Array("design", cfg.toString))
-    )
+    private lazy val crossbarSv =
+        val dir = os.temp.dir(prefix = "nzea-bus-crossbar")
+        try
+            Elaborate.withLinked(
+                crossbarModule,
+                dir,
+                cfg =>
+                    LiteBusCrossbar.main(
+                        Array(
+                            "config",
+                            cfg.toString,
+                            "--map",
+                            upickle.default.write(map),
+                            "--addrWidth",
+                            "32",
+                            "--dataWidth",
+                            "32",
+                            "--outstanding",
+                            "2"
+                        )
+                    ),
+                cfg => LiteBusCrossbar.main(Array("design", cfg.toString))
+            )(Elaborate.verilogInto(_, dir, Lowering.of(RtlFlow.Yosys)))
+            os.read(dir / s"$crossbarModule.sv")
+        finally os.remove.all(dir)
 
     private val delayParameter = LiteBusDelayParameter(32, 32, 4, 1, latency = 4)
 
@@ -205,6 +215,16 @@ object LiteBusTest extends TestSuite:
             assert(!pipeSv.contains("in_flush"))
             assert(pipeSv.contains("always @(posedge clock)"))
 
+        test("buffer handshakes, ordering and redirect under backpressure"):
+            val dir = os.temp.dir(prefix = "nzea-bus-buffer")
+            val tb = os.Path(sys.env("MILL_WORKSPACE_ROOT")) / "nzea_rtl" / "test" / "buffer_tb.sv"
+            try
+                os.write(dir / "dut.sv", pipeSv)
+                os.proc("iverilog", "-g2012", "-s", "buffer_tb", "-o", "tb.vvp", "dut.sv", tb).call(cwd = dir)
+                val out = os.proc("vvp", "tb.vvp").call(cwd = dir, timeout = 10000)
+                assert(out.out.text().contains("BUFFER: PASS"))
+            finally os.remove.all(dir)
+
         test("the read-only side drives the request and takes the response"):
             assert(roSv.contains(s"module $roModule("))
             for port <- Seq("ro_req_valid", "ro_req_ready", "ro_req_bits_addr", "ro_resp_valid", "ro_resp_ready")
@@ -236,6 +256,20 @@ object LiteBusTest extends TestSuite:
                     "outs_1_req_bits_wdata"
                 )
             do assert(crossbarSv.contains(port))
+
+        test("device payload bypasses grant decode when only the data master can reach it"):
+            for field <- Seq("addr", "wdata", "wen", "wstrb", "user", "id") do
+                assert(crossbarSv.contains(s"assign outs_1_req_bits_$field = ins_1_req_bits_$field;"))
+
+        test("fetch bypasses an empty reply FIFO, captures a stall and keeps data slaves out"):
+            val dir = os.temp.dir(prefix = "nzea-bus-fetch")
+            val tb = os.Path(sys.env("MILL_WORKSPACE_ROOT")) / "nzea_rtl" / "test" / "fetch_bypass_tb.sv"
+            try
+                os.write(dir / "dut.sv", crossbarSv)
+                os.proc("iverilog", "-g2012", "-s", "fetch_bypass_tb", "-o", "tb.vvp", "dut.sv", tb).call(cwd = dir)
+                val out = os.proc("vvp", "tb.vvp").call(cwd = dir, timeout = 10000)
+                assert(out.out.text().contains("FETCH_BYPASS: PASS"))
+            finally os.remove.all(dir)
 
         test("the fabric payload is the map's widest master"):
             val ports = TestFlow.ports(crossbarSv, crossbarModule)

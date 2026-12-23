@@ -168,7 +168,9 @@ object CompletionQueue
         val headDone = headEntry.done
         val pop = headValid & headDone & !io.flush.valid & io.retire.ready
         io.commitStore.foreach(_ := pop & headEntry.bufferedStore.get)
-        io.canAccept := !full | pop
+        // A full queue already implies headValid; keep the head-valid mux off issue ready.
+        val canAccept = !full | (headDone & !io.flush.valid & io.retire.ready)
+        io.canAccept := canAccept
         io.retire.valid := headValid & headDone & !io.flush.valid
         io.retire.bits.next_pc := headEntry.next_pc
         io.retire.bits.rd_index := headEntry.rd_index
@@ -181,66 +183,67 @@ object CompletionQueue
         def writeEntry(): Unit =
             val record = RetireEvent.of(width, io.complete.bits, io.issue.bits.rd_index)
             val writesCsr = record.csr_type =/= CsrType.None.lit.U(CsrType.width)
-            when(push) {
-                sidebandCsrData.foreach { reg =>
-                    when(writesCsr) { reg := record.csr_data }
+            // An occupied tail is the head of a full queue. If ready and done it will pop or be flushed;
+            // only push makes the speculative payload visible, so the wide enables need no global flush or pace.
+            for index <- 0 until depth do
+                val entry = entries.ref(index)
+                val writable = !entry.valid | (entry.done & io.retire.ready)
+                when((tail === index.U(ptrW)) & writable) {
+                    entry.data := record.data
+                    entry.next_pc := record.next_pc
+                    entry.rd_index := record.rd_index
+                    entry.csr_type := record.csr_type
+                    entry.csr_data.foreach(_ := record.csr_data)
+                    entry.is_mmio := record.is_mmio
+                    entry.is_mret := record.is_mret
+                    entry.memory := isMem
+                    entry.tag := io.reqTag
+                    entry.offset.foreach(_ := io.offset.get)
+                    entry.op.foreach(_ := lsuOp)
                 }
+            sidebandCsrData.foreach { reg =>
+                when(io.complete.valid & canAccept & writesCsr) { reg := record.csr_data }
+            }
+            when(push) {
                 for index <- 0 until depth do
                     val entry = entries.ref(index)
                     when(entry.rd_index === io.issue.bits.rd_index) { entry.ownsRd := false.B }
                     when(tail === index.U(ptrW)) {
                         entry.ownsRd := io.issue.bits.rd_index =/= 0.U(Gpr.indexWidth)
-                        entry.next_pc := record.next_pc
-                        entry.rd_index := record.rd_index
-                        entry.data := record.data
-                        entry.csr_type := record.csr_type
-                        entry.csr_data.foreach(_ := record.csr_data)
-                        entry.is_mmio := record.is_mmio
-                        entry.is_mret := record.is_mret
                         entry.done := io.complete.valid
                         entry.valid := true.B
-                        entry.memory := isMem
-                        entry.tag := io.reqTag
-                        entry.offset.foreach(_ := io.offset.get)
-                        entry.op.foreach(_ := lsuOp)
                         entry.bufferedStore.foreach(_ := io.storePush.get)
                     }
                 tail := tailNext
             }
 
         def answerLoad(): Unit =
-            val hits = (0 until depth).map { index =>
+            for index <- 0 until depth do
                 val entry = entries.ref(index)
-                entry.valid & entry.memory & !entry.done & (entry.tag === io.resp.bits.tag)
-            }
-            val value: Referable[UInt] =
-                if parameter.mem.lsuFormatInLsu then io.resp.bits.data
-                else
-                    val selectedOffset: Referable[UInt] =
-                        muxCase(
-                            0.U(LsuData.offsetWidth(width)),
-                            (0 until depth).map(i => (hits(i), entries.ref(i).offset.get))
-                        )
-                    val selectedOp: Referable[UInt] =
-                        muxCase(0.U(lsuOps.width), (0 until depth).map(i => (hits(i), entries.ref(i).op.get)))
-                    LsuData.loadWord(width, io.resp.bits.data, selectedOffset, selectedOp, lsuOps).asUInt
-            when(io.resp.valid) {
-                for index <- 0 until depth do
-                    when(hits(index)) {
-                        entries.ref(index).data := value
-                        entries.ref(index).done := true.B
-                    }
-            }
+                val hit = entry.valid & entry.memory & !entry.done & (entry.tag === io.resp.bits.tag)
+                val value: Referable[UInt] =
+                    if parameter.mem.lsuFormatInLsu then io.resp.bits.data
+                    else LsuData.loadWord(width, io.resp.bits.data, entry.offset.get, entry.op.get, lsuOps).asUInt
+                when(io.resp.valid & hit) {
+                    entry.data := value
+                    entry.done := true.B
+                }
+
+        // Capture the caller's when block; using the enclosing block would clear every entry unconditionally.
+        def invalidate(index: Int)(using Block): Unit =
+            val entry = entries.ref(index)
+            entry.valid := false.B
+            entry.ownsRd := false.B
 
         def retireHead(): Unit =
             when(pop) {
-                for index <- 0 until depth do when(head === index.U(ptrW)) { entries.ref(index).valid := false.B }
+                for index <- 0 until depth do when(head === index.U(ptrW)) { invalidate(index) }
                 head := headNext
             }
 
         def clearOnFlush(): Unit =
             when(io.flush.valid) {
-                for index <- 0 until depth do entries.ref(index).valid := false.B
+                for index <- 0 until depth do invalidate(index)
                 tail := head
             }
 
@@ -249,7 +252,7 @@ object CompletionQueue
                 val entry = entries.ref(index)
                 io.entries.ref(index).valid := entry.valid
                 io.entries.ref(index).done := entry.done
-                io.entries.ref(index).gpr_valid := entry.valid & entry.ownsRd
+                io.entries.ref(index).gpr_valid := entry.ownsRd
                 io.entries.ref(index).rd_index := entry.rd_index
                 io.entries.ref(index).data := entry.data
                 io.entries.ref(index).csr_type := entry.csr_type
@@ -273,7 +276,7 @@ object CompletionQueue
         clearOnFlush()
         when(!io.resetN.asBool) {
             for index <- 0 until depth do
-                entries.ref(index).valid := false.B
+                invalidate(index)
                 entries.ref(index).done := false.B
         }
         exportEntries()

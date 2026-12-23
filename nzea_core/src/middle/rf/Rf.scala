@@ -22,8 +22,7 @@ class ArfPort(width: Int) extends Bundle:
     val commit_hit = Aligned(Bool())
 
 class CsrPort(width: Int) extends Bundle:
-    val addr = Flipped(UInt(12))
-    val code = Aligned(UInt(CsrType.width))
+    val code = Flipped(UInt(CsrType.width))
     val data = Aligned(UInt(width))
     val commit_hit = Aligned(Bool())
 
@@ -40,6 +39,7 @@ class RfIO(parameter: RfParameter) extends HWBundle(parameter):
     val resetN = Flipped(Reset())
 
     val arf_write = Flipped(ValidIO(new ArfWrite(width)))
+    val lookup = Flipped(new ArfLookup)
     val csr_write = Flipped(ValidIO(new CsrWrite(width)))
 
     /** The reader's read faces: the register file's two ports — rs1, then rs2 — and the CSR's one. */
@@ -53,7 +53,8 @@ class RfIO(parameter: RfParameter) extends HWBundle(parameter):
     val fp_enabled = Option.when(parameter.fp)(Aligned(Bool()))
     val fp_dirty = Option.when(parameter.fp)(Flipped(Bool()))
     val illegal = Option.when(parameter.fp)(Flipped(Bool()))
-    val irq_take = Aligned(Bool())
+    val next_mstatus_mie = Aligned(Bool())
+    val next_mie_mtie = Aligned(Bool())
     val trap_target = Aligned(UInt(width))
     val mepc = Aligned(UInt(width))
 
@@ -66,10 +67,6 @@ class RfProbe(parameter: RfParameter) extends DVBundle[RfParameter, RfLayers](pa
   * names the index (or code) the commit is writing takes the commit's value (write-through), and the port's
   * `commit_hit` says so, so a reader applies the level's verdict — the network's `commit_armed` — to a fact instead of
   * rebuilding the comparison. x0 is never written and `None` never names a CSR, so neither can hit.
-  *
-  * The CSR's address maps to its code once, here: the reader names the address, the file reads by the code, and both
-  * the reader and the commit compare codes. What is younger than the file — the completing instruction, the writers
-  * still in flight — is the forward network's, not this module's.
   */
 @generator
 object Rf extends Generator[RfParameter, RfLayers, RfIO, RfProbe]:
@@ -91,6 +88,7 @@ object Rf extends Generator[RfParameter, RfLayers, RfIO, RfProbe]:
         csr.io.resetN := io.resetN
 
         arf.io.write :<= io.arf_write
+        arf.io.lookup :<= io.lookup
         csr.io.write :<= io.csr_write
         csr.io.irq := io.irq
         if parameter.fp then
@@ -100,7 +98,8 @@ object Rf extends Generator[RfParameter, RfLayers, RfIO, RfProbe]:
         csr.io.trap :<= io.trap
         csr.io.mret := io.mret
         io.trap_report :<= csr.io.trap_report
-        io.irq_take := csr.io.irq_take
+        io.next_mstatus_mie := csr.io.next_mstatus_mie
+        io.next_mie_mtie := csr.io.next_mie_mtie
         io.trap_target := csr.io.trap_target
         io.mepc := csr.io.mepc
 
@@ -115,8 +114,7 @@ object Rf extends Generator[RfParameter, RfLayers, RfIO, RfProbe]:
         gpr(io.arf_read.ref(0), arf.io.rs1)
         gpr(io.arf_read.ref(1), arf.io.rs2)
 
-        val code: Node[UInt] = CsrType.fromAddr(io.csr_read.addr)
-        io.csr_read.code := code
+        val code = io.csr_read.code
         csr.io.read.code := code
         val csrHit =
             io.csr_write.valid & (io.csr_write.bits.csr_type =/= CsrType.None.lit.U(CsrType.width)) &

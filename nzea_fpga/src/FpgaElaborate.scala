@@ -22,4 +22,11 @@ object FpgaElaborate:
       * this writes is what the `design` step reads back, so every knob has to be spelled here.
       */
     private def configFlags(parameter: TopParameter): Seq[String] =
-        parameter.probes.flatMap(probe => Seq("--probes", probe))
+        Seq(
+            "--isa",
+            parameter.isa.name,
+            "--profile",
+            parameter.profile.name,
+            "--clockMHz",
+            parameter.clockMHz.toString
+        ) ++ parameter.probes.flatMap(probe => Seq("--probes", probe))

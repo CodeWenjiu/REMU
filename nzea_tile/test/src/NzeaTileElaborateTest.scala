@@ -84,12 +84,9 @@ object NzeaTileElaborateTest extends TestSuite:
             assert(exact.filterNot(module => sv.contains(s"module $module(")).isEmpty)
             assert(prefixed.filterNot(prefix => sv.contains(s"module $prefix")).isEmpty)
 
-        // The boundary buffers are the core's own datapath, not devices: their registers are inlined in the core and
-        // named after the boundary, and the policy shows in what they hold (a skid has a tail, a one-entry slice has
-        // not).
-        test("the core's boundary buffers are inlined, named, and shaped by their policy"):
+        test("the core registers both request directions at the bus boundary"):
             assert(sv.contains("ibusBufferHeadValid") && sv.contains("ibusBufferTailValid"))
-            assert(sv.contains("dbusBufferValid") && !sv.contains("dbusBufferTailValid"))
+            assert(sv.contains("dbusBufferHeadValid") && sv.contains("dbusBufferTailValid"))
 
         test("the commit trace leaves the design on the DPI boundary"):
             assert(sv.contains("commit_trace"))

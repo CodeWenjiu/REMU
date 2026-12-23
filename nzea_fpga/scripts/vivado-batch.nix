@@ -66,7 +66,6 @@
       pixman
 
       glib
-      gtk2
       gtk3
       qt5.qtbase
       qt5.qtx11extras

@@ -12,7 +12,7 @@ import nzea_core.config.CoreConfig
 import nzea_core.back.{BpUpdate, OpWindow}
 import nzea_core.front.idu.inst.ImmType
 import nzea_core.front.ifu.FetchedInst
-import nzea_core.isa.{Backend, Gpr, Isa, Srcs}
+import nzea_core.isa.{Backend, CsrType, Gpr, Isa, Srcs}
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
@@ -35,7 +35,7 @@ class IduOut(config: CoreConfig) extends Bundle:
     val srcs = Aligned(UInt(Srcs.width))
     val backend = Aligned(UInt(Backend.width))
     val op = Aligned(UInt(OpWindow.width(config)))
-    val csr_addr = Aligned(UInt(12))
+    val csr_code = Aligned(UInt(CsrType.width))
     val fp_op = Option.when(config.isa.hasF)(Aligned(UInt(5)))
     val fp_inst = Option.when(config.isa.hasF)(Aligned(UInt(32)))
 
@@ -81,7 +81,8 @@ object Idu extends Generator[IduParameter, IduLayers, IduIO, IduProbe]:
         // because it is a write address: an instruction without a destination must not name one.
         val rs1Index: Node[UInt] = inst.bits(19, 15).asUInt
         val rs2Index: Node[UInt] = inst.bits(24, 20).asUInt
-        val rdIndex = gprWr ? (inst.bits(11, 7).asUInt, 0.U(Gpr.indexWidth))
+        // Keep both zero masks in decode. Extracting them as ID/IS resets adds ready to the reset path.
+        val rdIndex = dontTouch(gprWr ? (inst.bits(11, 7).asUInt, 0.U(Gpr.indexWidth)))
 
         def shape(kind: ImmType): Node[Bool] = immType.asBits.bit(kind.ordinal)
         val isI = shape(ImmType.I)
@@ -95,7 +96,7 @@ object Idu extends Generator[IduParameter, IduLayers, IduIO, IduProbe]:
         val imm30_20 = isU ? (inst.bits(30, 20), fill(11, sign))
         val imm19_12 = (isU | isJ) ? (inst.bits(19, 12), fill(8, sign))
         val imm11 = (!(isB | isU | isJ) & sign) | (isB & inst.bit(7)) | (isJ & inst.bit(20))
-        val imm10_5 = (isU | isZ) ? (0.B(6), inst.bits(30, 25))
+        val imm10_5 = dontTouch((isU | isZ) ? (0.B(6), inst.bits(30, 25)))
         val imm4_1 = mux1H(
             (isZ.asBits ## (isS | isB).asBits ## (isI | isJ).asBits).asUInt,
             Seq(inst.bits(24, 21), inst.bits(11, 8), inst.bits(19, 16)),
@@ -120,4 +121,4 @@ object Idu extends Generator[IduParameter, IduLayers, IduIO, IduProbe]:
         io.out.bits.op := op
         io.out.bits.fp_op.foreach(_ := decode.field(DecodeTables.FpName, decoded))
         io.out.bits.fp_inst.foreach(_ := inst.asUInt)
-        io.out.bits.csr_addr := inst.bits(31, 20).asUInt
+        io.out.bits.csr_code := CsrType.fromAddr(inst.bits(31, 20).asUInt)

@@ -16,9 +16,8 @@ import scala.collection.mutable
 /** The wizard's primitive: the IP is the same one either way — Vivado's `clk_wiz` — and which primitive it configures
   * is a fact of the plan ([[ClockPrimitive.forPlan]]), not a choice of the caller's.
   *
-  * Where the PLL can express a plan exactly, it is the one to use (smaller, lower-jitter). `outputs` is how many grids one
-  * of them serves; past it a design needs a second generator, and a plan split across two blocks puts an unknown phase
-  * between their outputs ([[nzea_fpga.Clocks]] refuses the split rather than taking it).
+  * Where the PLL can express a plan exactly, it is the one to use (smaller, lower-jitter). Phase-related outputs must
+  * stay on one primitive.
   */
 enum ClockPrimitive(val name: String, val outputs: Int):
     case Mmcm extends ClockPrimitive("MMCM", 7)
@@ -73,7 +72,24 @@ object ClockPrimitive:
             if outs.forall(out => vco % (d * out) == 0 && pllOutputDivide.contains((vco / (d * out)).toInt))
         yield (d, m)).headOption
 
-    case class MmcmOutput(divide: Int, phaseSteps: Int)
+    // UG472: only CLKFBOUT and CLKOUT0 support eighths. Keep phased DDR outputs on integer counters.
+    def fractionalCore(plan: ClockPlan): Option[(Int, Double, Double)] =
+        if plan.outputs.size != 1 || plan.outputs.head.phase != 0.0 then return None
+        val fin = math.round(plan.inputMHz * 1000)
+        val fout = math.round(plan.outputs.head.mhz * 1000)
+        (for
+            d <- mmcmInputDivide
+            if fin >= mmcmPfd.min * d && fin <= mmcmPfd.max * d
+            m8 <- (mmcmCounter.min * 8 to mmcmCounter.max * 8).reverse
+            vco8 = fin * m8
+            if vco8 >= mmcmVco.min * d * 8 && vco8 <= mmcmVco.max * d * 8
+            if vco8 % (d * fout) == 0
+            out8 = vco8 / (d * fout)
+            if out8 >= 16 && out8 <= mmcmOutputDivide.max * 8
+        yield (d, m8 / 8.0, out8 / 8.0)).headOption
+
+    case class MmcmOutput(divide8: Int, phaseSteps: Int):
+        def divide: Double = divide8 / 8.0
     case class MmcmSolution(inputDivide: Int, mult: Int, outputs: Seq[MmcmOutput])
 
     /** The exact MMCM solution for a plan, if there is one: a phase is realized by delaying the output's edge by whole
@@ -82,31 +98,32 @@ object ClockPrimitive:
       */
     def mmcmSolution(plan: ClockPlan): Option[MmcmSolution] =
         val fin = math.round(plan.inputMHz * 1000)
-        val steps = plan.outputs.map: out =>
-            val mhz = math.round(out.mhz * 1000)
+        val phased = plan.outputs.exists(_.phase != 0.0)
+        val steps = plan.outputs.zipWithIndex.map: (out, index) =>
+            val khz = math.round(out.mhz * 1000)
             val phaseMilliDeg = math.round(out.phase * 1000)
-            (mhz, phaseMilliDeg)
+            val fractional = phased && index == 0 && out.phase == 0.0
+            (khz, phaseMilliDeg, fractional)
         (for
             d <- mmcmInputDivide
             if fin >= mmcmPfd.min * d && fin <= mmcmPfd.max * d
-            m <- mmcmCounter
+            m <- mmcmCounter.reverse
             vco = fin * m
             if vco >= mmcmVco.min * d && vco <= mmcmVco.max * d
-            if steps.forall { (mhz, _) => vco % (d * mhz) == 0 }
-            outputs = steps.map: (mhz, phaseMilliDeg) =>
-                val divide = (vco / (d * mhz)).toInt
-                // `phase/360 × divide × 56` steps of a VCO period: the whole-step requirement *is* the exactness check.
-                val numerator = phaseMilliDeg * divide * PhaseSteps
-                val phaseSteps = (numerator / 360000).toInt
-                (divide, phaseSteps, numerator % 360000 == 0)
-            if outputs.forall { (divide, phaseSteps, exact) =>
-                exact && mmcmOutputDivide.contains(divide) && phaseSteps >= 0 && phaseSteps < PhaseSteps * divide
+            if steps.forall { (khz, _, fractional) => vco * (if fractional then 8 else 1) % (d * khz) == 0 }
+            outputs = steps.map: (khz, phaseMilliDeg, _) =>
+                val divide8 = vco * 8 / (d * khz)
+                val numerator = phaseMilliDeg * divide8 * PhaseSteps
+                (divide8, numerator)
+            if outputs.forall { (divide8, numerator) =>
+                (divide8 == 8 || divide8 >= 16) && divide8 <= mmcmOutputDivide.max * 8 &&
+                numerator % (360000 * 8) == 0 && numerator < 360000 * divide8 * PhaseSteps
             }
-        yield MmcmSolution(d, m, outputs.map((divide, phaseSteps, _) => MmcmOutput(divide, phaseSteps)))).headOption
+        yield MmcmSolution(d, m, outputs.map((div, n) => MmcmOutput(div.toInt, (n / (360000 * 8)).toInt)))).headOption
 
 /** One output the plan asks the wizard for: the frequency to run at, and the phase to hold, in degrees of that
-  * frequency's own period — a source-synchronous interface is timed by where its edges sit, so the phase is stated here,
-  * not derived.
+  * frequency's own period — a source-synchronous interface is timed by where its edges sit, so the phase is stated
+  * here, not derived.
   */
 case class ClockOut(mhz: Double, phase: Double):
     require(mhz > 0, s"every output must be positive, got $mhz")
@@ -174,7 +191,7 @@ object ClockPlan:
         def read(strs: Seq[String]): Either[String, ClockPlan] =
             strs.lastOption.map(parse).getOrElse(Left("clock plan requires a value"))
 
-case class ClockingWizardParameter(ipName: String, plan: ClockPlan) extends Parameter:
+case class ClockingWizardParameter(ipName: String, plan: ClockPlan, externalBuffer: Boolean) extends Parameter:
     require(ipName.nonEmpty, "ipName must not be empty")
 
 given upickle.default.ReadWriter[ClockingWizardParameter] = upickle.default.macroRW
@@ -233,17 +250,49 @@ object ClockingWizard:
       * A pure function, so a test can pin the text. The CONFIG spellings are Xilinx's and version-sensitive; they live
       * here rather than in the project generator because edalize deliberately does not model vendor-IP configuration.
       *
-      * The configuration is *requested*: the wizard's achieved fields are its own generated properties, which these
-      * Vivado versions reject writing or reading (measured: `Cannot find parameter 'CLKOUT1_DIVIDE'` on the freshly
-      * created IP), so the plan states frequencies and phases and the wizard's solver realizes them. What keeps that
-      * honest is the plan's exactness check: a phase is only accepted when a VCO exists whose fine grid lands on it
-      * ([[ClockPrimitive.mmcmSolution]]).
+      * With a shared input buffer the board owns the primary clock constraint. Keep the DDR MMCM on its high-VCO
+      * solution: removing the 120 MHz output otherwise changes its VCO from 1200 to 800 MHz, and the Micron model
+      * reports missing DQS edges at the start of every write.
       */
     def tcl(parameter: ClockingWizardParameter): String =
         val plan = parameter.plan
         // The frequencies as the IP's own properties spell them (three decimals, as the wizard writes them back):
         // pre-formatted, because the interpolator treats a format suffix as text.
         val inputMHz = f"${plan.inputMHz}%.3f"
+        val phased = plan.outputs.exists(_.phase != 0.0)
+        val source =
+            if !parameter.externalBuffer && !phased then ""
+            else
+                val buffer = Option.when(parameter.externalBuffer)("PRIM_SOURCE" -> "No_buffer").toSeq
+                val settings = plan.primitive match
+                    case ClockPrimitive.Pll => Seq("USE_PHASE_ALIGNMENT" -> "false")
+                    case ClockPrimitive.Mmcm if plan.outputs.size == 1 && plan.outputs.head.phase == 0.0 =>
+                        val (d, mult, divide) = ClockPrimitive
+                            .fractionalCore(plan)
+                            .getOrElse(
+                                throw new IllegalArgumentException(s"no exact core MMCM solution for $plan")
+                            )
+                        Seq(
+                            "USE_PHASE_ALIGNMENT" -> "false",
+                            "OVERRIDE_MMCM" -> "true",
+                            "MMCM_DIVCLK_DIVIDE" -> d.toString,
+                            "MMCM_CLKFBOUT_MULT_F" -> mult.toString,
+                            "MMCM_CLKOUT0_DIVIDE_F" -> divide.toString
+                        )
+                    case ClockPrimitive.Mmcm =>
+                        val solution = ClockPrimitive
+                            .mmcmSolution(plan)
+                            .getOrElse(
+                                throw new IllegalArgumentException(s"no exact MMCM solution for $plan")
+                            )
+                        Seq(
+                            "OVERRIDE_MMCM" -> "true",
+                            "MMCM_DIVCLK_DIVIDE" -> solution.inputDivide.toString,
+                            "MMCM_CLKFBOUT_MULT_F" -> solution.mult.toString
+                        ) ++ solution.outputs.zipWithIndex.map: (out, i) =>
+                            val key = if i == 0 then "MMCM_CLKOUT0_DIVIDE_F" else s"MMCM_CLKOUT${i}_DIVIDE"
+                            key -> (if out.divide.isWhole then out.divide.toInt.toString else out.divide.toString)
+                (buffer ++ settings).map((k, v) => s"  CONFIG.$k {$v} \\\n").mkString
         val outputs = plan.outputs.zipWithIndex
             .map: (out, i) =>
                 val n = i + 1
@@ -253,10 +302,7 @@ object ClockingWizard:
                     s"  CONFIG.CLKOUT${n}_REQUESTED_OUT_FREQ {$freq} \\\n" +
                     s"  CONFIG.CLKOUT${n}_REQUESTED_PHASE {$phase} \\\n"
             .mkString
-        require(
-            plan.outputs.forall(_.phase == 0.0) || ClockPrimitive.mmcmSolution(plan).isDefined,
-            s"the plan's phases are not on the MMCM's fine phase grid (1/${ClockPrimitive.PhaseSteps} of a VCO period): $plan"
-        )
+
         s"""# Auto-generated clocking wizard snippet (from ClockPlan(${plan.inputMHz}, ${plan.outputs
               .map(out => s"${out.mhz}@${out.phase}")
               .mkString(", ")}, ${plan.primitive.name})).
@@ -264,7 +310,7 @@ object ClockingWizard:
            |set_property -dict [list \\
            |  CONFIG.PRIMITIVE {${plan.primitive.name}} \\
            |  CONFIG.PRIM_IN_FREQ {$inputMHz} \\
-           |$outputs  CONFIG.USE_LOCKED {true} \\
+           |$source$outputs  CONFIG.USE_LOCKED {true} \\
            |  CONFIG.USE_RESET {true} \\
            |] [get_ips ${parameter.ipName}]
            |generate_target all [get_ips ${parameter.ipName}]
@@ -294,6 +340,6 @@ object ClockingWizard:
         sourcecode.Name.Machine,
         InstanceContext
     ): Instance[ClockingWizardIO, ClockingWizardProbe] =
-        DumpRegistry.onEmit(s"clk_wiz:${parameter.ipName}")(dir => ClockingWizard.emit(dir))
+        DumpRegistry.onEmit("clk_wiz")(dir => ClockingWizard.emit(dir))
         instantiated.put(parameter.ipName, parameter)
         ClockingWizardModule.instantiate(parameter)

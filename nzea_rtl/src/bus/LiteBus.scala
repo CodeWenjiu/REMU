@@ -49,7 +49,8 @@ class LiteBusRW(val addrWidth: Int, val dataWidth: Int, val userWidth: Int, val 
     val resp = Flipped(Decoupled(new LiteResp(dataWidth, userWidth, idWidth)))
 
 /** Read-only bus: the request has no write fields, so "never writes" is a type-level guarantee instead of a `wen :=
-  * false.B` convention. Used by fetch-side masters (I-Fetch, I-Cache).
+  * false.B` convention. Fetches are speculative even on a redirect edge. The responder must not perform device reads
+  * and must return accepted requests in order: an epoch identifies a stream, not a word in that stream.
   */
 class LiteBusRO(val addrWidth: Int, val dataWidth: Int, val userWidth: Int, val idWidth: Int)(using
     TypeImpl,

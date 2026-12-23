@@ -16,6 +16,7 @@
 module Ddr3RefreshAccept;
 
   localparam integer REFRESH_INTERVAL = 1500;
+  localparam [127:0] PATTERN = 128'h1357_9bdf_2468_ace0_0123_4567_89ab_cdef;
 
   reg clk50 = 1'b0;
   always #10000 clk50 = ~clk50;
@@ -178,7 +179,7 @@ module Ddr3RefreshAccept;
         $display(
             "Ddr3RefreshAccept: FAIL — %s: no aligned phase (state=%0d timer=%0d)",
             what,
-            dut.memory.ddr3.probe_state,
+            dut.memory.ddr3.state,
             dut.memory.ddr3.refTimer
         );
         $fatal;
@@ -186,11 +187,13 @@ module Ddr3RefreshAccept;
     end
 
     // The accept cycle itself: the request stands for exactly the cycle whose timer reads `target`.
+    @(negedge dut.memory.clk200_45);
     answered_seen = 1'b0;
     req_valid = 1'b1;
-    #1;
-    check(dut.memory.ddr3.bus_req_ready === 1'b1, "the controller was not ready in the accept cycle");
     @(posedge dut.memory.clk200_45);
+    check(dut.memory.ddr3.refTimer == target, "write missed its target cycle");
+    check(dut.memory.ddr3.bus_req_ready === 1'b1, "the controller was not ready in the accept cycle");
+    @(negedge dut.memory.clk200_45);
     req_valid = 1'b0;
 
     // The answer: an access is tens of cycles; past the bound it is never coming.
@@ -204,14 +207,15 @@ module Ddr3RefreshAccept;
           "Ddr3RefreshAccept: FAIL — %s: the access accepted at refTimer=%0d was never answered (state=%0d timer=%0d calibrated=%b)",
           what,
           target,
-          dut.memory.ddr3.probe_state,
+          dut.memory.ddr3.state,
           dut.memory.ddr3.refTimer,
-          dut.memory.ddr3.probe_calibrated
+          dut.memory.ddr3.calibrated
       );
       $fatal;
     end
   endtask
 
+  wire [2:0] command = {dut.memory.ddr3.DDR3_RAS_N[0], dut.memory.ddr3.DDR3_CAS_N[0], dut.memory.ddr3.DDR3_WE_N[0]};
   integer control_cycles;
   integer aligned_cycles;
 
@@ -221,17 +225,48 @@ module Ddr3RefreshAccept;
 
     // The memory comes up before anything may touch it: the controller initializes the device and measures its read
     // path, and the bus only answers after that verdict.
-    wait (dut.memory.ddr3.probe_calibrated === 1'b1);
+    wait (dut.memory.ddr3.calibrated === 1'b1);
+    @(posedge dut.memory.nearClock);
+    @(negedge dut.memory.nearClock);
+    check(dut.memory.ddr3Ready === 1'b0, "calibration crossed in less than two clocks");
+    @(negedge dut.memory.nearClock);
+    check(dut.memory.ddr3Ready === 1'b1, "calibration did not reach the core domain");
+    check(dut.bootSync.syncN === 1'b0, "boot released before its own reset chain");
+    repeat (2) @(negedge dut.memory.nearClock);
+    check(dut.bootSync.syncN === 1'b1, "boot did not release after calibration");
 
     // The control: a write accepted at a safe phase — the driving itself works.
     one_write(100, "control write", control_cycles);
     $display("Ddr3RefreshAccept: control write (accept at refTimer=100) answered after %0d cycles", control_cycles);
 
     // The race: accepted at refTimer=1499, so the refresh falls due in the very cycle the accept is read.
-    one_write(1499, "aligned write", aligned_cycles);
+    req_wdata = PATTERN;
+    one_write(REFRESH_INTERVAL - 1, "aligned write", aligned_cycles);
     $display("Ddr3RefreshAccept: aligned write (accept at refTimer=1499) answered after %0d cycles", aligned_cycles);
 
-    $display("Ddr3RefreshAccept: PASS — an access accepted on the eve of a refresh is served");
+    check(aligned_cycles == control_cycles, "refresh delayed an accepted write");
+    check(command === 3'b010, "expected PRECHARGE after the write response");
+    repeat (4) begin
+      @(posedge dut.memory.clk200_45);
+      check(command === 3'b111, "expected NOP during tRP");
+    end
+    @(posedge dut.memory.clk200_45);
+    check(command === 3'b001, "missing deferred REFRESH");
+    repeat (60) begin
+      @(posedge dut.memory.clk200_45);
+      check(command === 3'b111 && dut.memory.ddr3.bus_req_ready === 1'b0, "bus reopened during tRFC");
+    end
+    @(negedge dut.memory.clk200_45);
+    req_wen = 1'b0;
+    req_valid = 1'b1;
+    @(posedge dut.memory.clk200_45);
+    check(dut.memory.ddr3.bus_req_ready === 1'b1, "read stalled after tRFC");
+    @(negedge dut.memory.clk200_45);
+    req_valid = 1'b0;
+    wait (dut.memory.ddr3.bus_resp_valid === 1'b1);
+    @(negedge dut.memory.clk200_45);
+    check(dut.memory.ddr3.bus_resp_bits_data === PATTERN, "read after refresh returned the wrong burst");
+    $display("Ddr3RefreshAccept: PASS — accepted write, deferred refresh and readback");
     $finish;
   end
 
@@ -240,8 +275,8 @@ module Ddr3RefreshAccept;
     #10ms;
     $display(
         "Ddr3RefreshAccept: FAIL — the watchdog fired: calibrated=%b state=%0d",
-        dut.memory.ddr3.probe_calibrated,
-        dut.memory.ddr3.probe_state
+        dut.memory.ddr3.calibrated,
+        dut.memory.ddr3.state
     );
     $fatal;
   end

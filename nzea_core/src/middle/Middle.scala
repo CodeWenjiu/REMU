@@ -8,11 +8,11 @@ import me.jiuyang.zaozi.*
 import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
-import nzea_core.back.{ExecSlot, ForwardBus, ForwardParameter, RetireEvent}
+import nzea_core.back.{Back, ExecSlot, ForwardBus, ForwardParameter, RetireEvent}
 import nzea_core.back.fp.FpuStyle
 import nzea_core.config.{CoreConfig, CsrPath}
 import nzea_core.front.idu.IduOut
-import nzea_core.isa.{CsrType, Gpr, Isa}
+import nzea_core.isa.{CsrType, Gpr, Irq, Isa}
 import nzea_core.middle.isu.{Isu, IsuParameter}
 import nzea_core.middle.rf.{Rf, RfParameter}
 import nzea_core.middle.wbu.{Wbu, WbuParameter}
@@ -52,6 +52,7 @@ class MiddleIO(parameter: MiddleParameter) extends HWBundle(parameter):
     val decoded = Flipped(Decoupled(new IduOut(parameter.config)))
 
     val moved = Aligned(Decoupled(new ExecSlot(parameter.config)))
+    val mem_offset = Aligned(UInt(Back.memOffsetWidth))
     val retire = Flipped(Decoupled(new RetireEvent(width)))
     val forward = Flipped(new ForwardBus(width, parameter.offerCount))
     val irq = Flipped(UInt(32))
@@ -121,6 +122,7 @@ object Middle extends Generator[MiddleParameter, MiddleLayers, MiddleIO, MiddleP
         pipelineConnect(io.decoded, isu.io.decoded, io.redirect, "idis", FlushHandover.Consume)
         pipelineConnect(io.retire, wbu.io.retire, wbu.io.flush, "exwb", FlushHandover.Ignore)
         io.moved :<>= isu.io.moved
+        io.mem_offset := isu.io.decoded.bits.imm.asBits.bits(Back.memOffsetWidth - 1, 0).asUInt
 
         isu.io.forward :<= io.forward
 
@@ -128,12 +130,25 @@ object Middle extends Generator[MiddleParameter, MiddleLayers, MiddleIO, MiddleP
         // ports and the CSR's one — and both write sides are the retire register's. The reader is the destination side
         // of a read port (its index flows out of it), so the stage's port is the connect's destination — a submodule's
         // output port cannot be one.
+        rf.io.lookup.advance := io.decoded.ready
+        rf.io.lookup.rs1 := io.decoded.bits.rs1_index
+        rf.io.lookup.rs2 := io.decoded.bits.rs2_index
         isu.io.arf_read :<>= rf.io.arf_read
         isu.io.csr_read :<>= rf.io.csr_read
         rf.io.arf_write :<= wbu.io.arf_write
         rf.io.csr_write :<= wbu.io.csr_write
         rf.io.irq := io.irq
-        wbu.io.irq_take := rf.io.irq_take
+
+        // EX/WB must see both the preceding commit (including trap/mret) and its own CSR write.
+        // Only the enables can move across the register; MTIP is sampled at commit.
+        val retiring = io.retire.bits
+        val writesStatus = retiring.csr_type === CsrType.Mstatus.lit.U(CsrType.width)
+        val writesMie = retiring.csr_type === CsrType.Mie.lit.U(CsrType.width)
+        val global = writesStatus ? (retiring.csr_data.asBits.bit(3), rf.io.next_mstatus_mie)
+        val timer = writesMie ? (retiring.csr_data.asBits.bit(Irq.Mtip), rf.io.next_mie_mtie)
+        val timerEnabled = Reg(Bool())
+        when(io.retire.fire) { timerEnabled := global & timer }
+        wbu.io.irq_take := timerEnabled & io.irq.asBits.bit(Irq.Mtip)
         wbu.io.trap_target := rf.io.trap_target
         wbu.io.mepc := rf.io.mepc
         if c.isa.hasF then

@@ -181,6 +181,7 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
         val dllkCycles = 275
         val zqinitCycles = 350
         val trcdCycles = 4
+        val writeCycles = 7
         val wrTailCycles = 2
         val trpCycles = 4
         // tRFC is 260 ns for this device (the vendor model's own `TRFC_MIN`): a refresh to the next activate has to
@@ -285,52 +286,20 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
 
         val state = RegInit(sReset.U(sBusWidth))
         val timer = RegInit(0.U(24))
-        timer := constAdder(timer, 1, 24)
+        // Without KEEP, Vivado folds the FSM's clear decode into the input of the carry chain.
+        val timerPlusOne = NodeWithAttributes(addWrap(timer, 1.U(24), 24), Seq(VerilogAttribute("keep", None)))
+        timer := timerPlusOne
 
-        // The command/address bus is a value, decided once per cycle from the state: a command is the cycle its state
-        // says so, and every other cycle is the NOP the device expects between commands (its chip select is tied low
-        // on this board, so every cycle is a command cycle). Every pin is assigned exactly once.
-        val mrsState =
-            (state === sMrs2.U(sBusWidth)) | (state === sMrs3.U(sBusWidth)) | (state === sMrs1.U(sBusWidth)) |
-                (state === sMrs0.U(sBusWidth))
-        val actState = (state === sAct1.U(sBusWidth)) | (state === sAct2.U(sBusWidth))
-        val writeState = state === sWr.U(sBusWidth)
+        // Each timed state enters at zero and runs to completion. Register its penultimate cycle so the
+        // terminal count never feeds the state enable directly. Idle is unbounded and must not use this path.
+        def lastCycle(from: Int, cycles: Int)(using Arena, Context, Block): Reg[Bool] =
+            require(cycles >= 2)
+            val width = log2Ceil(cycles)
+            val elapsed = timer.asBits.bits(width - 1, 0).asUInt
+            regNext((state === from.U(sBusWidth)) & (elapsed === (cycles - 2).U(width)), false.B)
+
         val readState = state === sRd.U(sBusWidth)
-        val preState = (state === sPre.U(sBusWidth)) | (state === sPreLead.U(sBusWidth))
-        val zqState = state === sZq.U(sBusWidth)
-        val refreshState = state === sRefresh.U(sBusWidth)
-
-        // The bus's command states: the same five commands, decided by the bus's own states so an access and the
-        // calibration's rounds never share a decode.
-        val busPreState = state === sBusPre.U(sBusWidth)
-        val busActState = state === sBusAct.U(sBusWidth)
-        val busWriteState = state === sBusWr.U(sBusWidth)
         val busReadState = state === sBusRd.U(sBusWidth)
-        val busRefPreState = state === sBusRefPre.U(sBusWidth)
-        val busRefreshState = state === sBusRef.U(sBusWidth)
-
-        // A command is one cycle wide even where its state waits longer than that (a mode register set and the write
-        // both do): the device's chip select is tied low, so a command held for the whole wait would be a second
-        // command — measured as `tCCD violation` on the burst that followed.
-        //
-        // "One cycle wide" is "the state's first": every state enters with the timer at zero — every transition
-        // writes it — and no state lets it return there, so comparing the state with last cycle's value says the same
-        // thing as comparing the wide counter with zero does, and it reads two small registers instead of the counter.
-        // The difference is the cone this decode's cross-grid path has to fit into: the command serializers load on
-        // the 0° grid, a quarter period before the controller's own clock (625 ps of the 5 ns this design runs at),
-        // so whatever sits between the timer and the pads must settle in 4.375 ns — measured short by 86 ps with the
-        // counter in the cone, and met with room once the compare is this one. (The `timer` is in the write staging's
-        // and the capture window's own terms below; only the command decode reads the one-off through the state.)
-        val statePrev = RegInit(sReset.U(sBusWidth))
-        statePrev := state
-        val commandCycle = state =/= statePrev
-        val mrsCmd = mrsState & commandCycle
-        val actCmd = (actState | busActState) & commandCycle
-        val wrCmd = (writeState | busWriteState) & commandCycle
-        val rdCmd = (readState | busReadState) & commandCycle
-        val preCmd = (preState | busPreState | busRefPreState) & commandCycle
-        val refCmd = (refreshState | busRefreshState) & commandCycle
-        val zqCmd = zqState & commandCycle
 
         // The address a burst runs at, as the row/bank/column the commands carry: the calibration's rounds take the
         // device's own baseline row (all zero), the bus's accesses the request's address decoded
@@ -348,16 +317,39 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
         val busUser = RegInit(0.U(Ddr3BusShape.userWidth))
         val busId = RegInit(0.U(Ddr3BusShape.idWidth))
 
-        /** The command/address side presents *two* beats per cycle, and the device reads one command per clock, so a
-          * command occupies a cycle's first beat and the second beat is the deselect that closes it: every control line
-          * high, the address low. `pairOf` interleaves two levels into that pair — bit `2i` a pin's first beat, `2i +
-          * 1` its second — and `3` is a control line high in both beats (the deselect's own level).
-          */
-        def pairOf(first: BigInt, second: BigInt, pins: Int): BigInt =
-            (0 until pins).map(i => ((((second >> i) & 1) << 1) | ((first >> i) & 1)) << (2 * i)).sum
+        // The 0° serializers have only 4.375 ns from the 45° controller. Register the command on entry,
+        // not one cycle later: the write frames are timed from this very beat. With CS# tied low, a held
+        // state must send NOP on subsequent beats even while its address remains stable.
+        val commandN = RegInit(7.U(3))
+        val commandAddr = RegInit(0.U(Ddr3PadNames.addrWidth))
+        val commandBank = RegInit(0.U(Ddr3PadNames.baWidth))
+        commandN := 7.U(3)
+        val wrCmd = commandN === 4.U(3)
 
-        /** The same pair from a runtime value: bit `2i` the command beat's bit `i`, bit `2i + 1` the deselect's zero.
-          */
+        def enter(next: Int)(using Arena, Context, Block): Unit =
+            state := next.U(sBusWidth)
+            timer := 0.U(24)
+            val zeroAddr = 0.U(Ddr3PadNames.addrWidth)
+            val zeroBank = 0.U(Ddr3PadNames.baWidth)
+            val allBanks = 0x0400.U(Ddr3PadNames.addrWidth)
+            def drive(rasCasWeN: Int, address: Referable[UInt], bank: Referable[UInt]): Unit =
+                commandN := rasCasWeN.U(3)
+                commandAddr := address
+                commandBank := bank
+            next match
+                case `sMrs2` => drive(0, mr2.U(Ddr3PadNames.addrWidth), 2.U(Ddr3PadNames.baWidth))
+                case `sMrs3` => drive(0, mr3.U(Ddr3PadNames.addrWidth), 3.U(Ddr3PadNames.baWidth))
+                case `sMrs1` => drive(0, mr1.U(Ddr3PadNames.addrWidth), 1.U(Ddr3PadNames.baWidth))
+                case `sMrs0` => drive(0, mr0.U(Ddr3PadNames.addrWidth), zeroBank)
+                case `sRefresh` | `sBusRef` => drive(1, zeroAddr, zeroBank)
+                case `sPre` | `sPreLead` | `sBusPre` | `sBusRefPre` => drive(2, allBanks, zeroBank)
+                case `sAct1` | `sAct2` | `sBusAct` => drive(3, rowSel, baSel)
+                case `sWr` | `sBusWr` => drive(4, colSel, baSel)
+                case `sRd` | `sBusRd` => drive(5, colSel, baSel)
+                case `sZq` => drive(6, allBanks, zeroBank)
+                case _ => drive(7, zeroAddr, zeroBank)
+
+        // Bit 2i is the command beat; bit 2i+1 is the NOP beat.
         def pairNode(value: Referable[UInt], pins: Int)(using Arena, Context, Block): Node[UInt] =
             ((2 * pins - 1) to 0 by -1)
                 .map(pos => {
@@ -365,54 +357,11 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
                 })
                 .reduce((high, low) => high ## low)
                 .asUInt
-        val addrWidth = 2 * Ddr3PadNames.addrWidth
-        val baWidth = 2 * Ddr3PadNames.baWidth
-        val nopAddr = BigInt(0x0400)
-        addr := muxLookup(state, 0.U(addrWidth))(
-            Seq(
-                sMrs2.U(sBusWidth) -> pairOf(mr2, 0, Ddr3PadNames.addrWidth).U(addrWidth),
-                sMrs3.U(sBusWidth) -> pairOf(mr3, 0, Ddr3PadNames.addrWidth).U(addrWidth),
-                sMrs1.U(sBusWidth) -> pairOf(mr1, 0, Ddr3PadNames.addrWidth).U(addrWidth),
-                sMrs0.U(sBusWidth) -> pairOf(mr0, 0, Ddr3PadNames.addrWidth).U(addrWidth),
-                sPre.U(sBusWidth) -> pairOf(nopAddr, 0, Ddr3PadNames.addrWidth).U(addrWidth),
-                sPreLead.U(sBusWidth) -> pairOf(nopAddr, 0, Ddr3PadNames.addrWidth).U(addrWidth),
-                sZq.U(sBusWidth) -> pairOf(nopAddr, 0, Ddr3PadNames.addrWidth).U(addrWidth),
-                sBusPre.U(sBusWidth) -> pairOf(nopAddr, 0, Ddr3PadNames.addrWidth).U(addrWidth),
-                sBusRefPre.U(sBusWidth) -> pairOf(nopAddr, 0, Ddr3PadNames.addrWidth).U(addrWidth),
-                // The burst's own address: the activate carries the row, the write and the read carry the column.
-                sAct1.U(sBusWidth) -> pairNode(rowSel, Ddr3PadNames.addrWidth),
-                sAct2.U(sBusWidth) -> pairNode(rowSel, Ddr3PadNames.addrWidth),
-                sWr.U(sBusWidth) -> pairNode(colSel, Ddr3PadNames.addrWidth),
-                sRd.U(sBusWidth) -> pairNode(colSel, Ddr3PadNames.addrWidth),
-                sBusAct.U(sBusWidth) -> pairNode(rowSel, Ddr3PadNames.addrWidth),
-                sBusWr.U(sBusWidth) -> pairNode(colSel, Ddr3PadNames.addrWidth),
-                sBusRd.U(sBusWidth) -> pairNode(colSel, Ddr3PadNames.addrWidth)
-            )
-        )
-        ba := muxLookup(state, 0.U(baWidth))(
-            Seq(
-                sMrs2.U(sBusWidth) -> pairOf(2, 0, Ddr3PadNames.baWidth).U(baWidth),
-                sMrs3.U(sBusWidth) -> pairOf(3, 0, Ddr3PadNames.baWidth).U(baWidth),
-                sMrs1.U(sBusWidth) -> pairOf(1, 0, Ddr3PadNames.baWidth).U(baWidth),
-                sMrs0.U(sBusWidth) -> pairOf(0, 0, Ddr3PadNames.baWidth).U(baWidth),
-                // The activated bank, the written and the read one: a READ or WRITE names the bank its column applies
-                // to, so the access's own bank rides every command of its row.
-                sAct1.U(sBusWidth) -> pairNode(baSel, Ddr3PadNames.baWidth),
-                sAct2.U(sBusWidth) -> pairNode(baSel, Ddr3PadNames.baWidth),
-                sWr.U(sBusWidth) -> pairNode(baSel, Ddr3PadNames.baWidth),
-                sRd.U(sBusWidth) -> pairNode(baSel, Ddr3PadNames.baWidth),
-                sBusAct.U(sBusWidth) -> pairNode(baSel, Ddr3PadNames.baWidth),
-                sBusWr.U(sBusWidth) -> pairNode(baSel, Ddr3PadNames.baWidth),
-                sBusRd.U(sBusWidth) -> pairNode(baSel, Ddr3PadNames.baWidth)
-            )
-        )
-        val rasCmd = mrsCmd | actCmd | preCmd | refCmd
-        val casCmd = mrsCmd | wrCmd | rdCmd | refCmd
-        val weCmd = mrsCmd | wrCmd | preCmd | zqCmd
-        // A control line is low only in the beat its command occupies; the deselect level (`1`) fills the other beat.
-        rasN := muxCase[UInt](3.U(2), Seq(rasCmd -> 2.U(2)))
-        casN := muxCase[UInt](3.U(2), Seq(casCmd -> 2.U(2)))
-        weN := muxCase[UInt](3.U(2), Seq(weCmd -> 2.U(2)))
+        addr := pairNode(commandAddr, Ddr3PadNames.addrWidth)
+        ba := pairNode(commandBank, Ddr3PadNames.baWidth)
+        rasN := (1.B(1) ## commandN.asBits.bit(2).asBits).asUInt
+        casN := (1.B(1) ## commandN.asBits.bit(1).asBits).asUInt
+        weN := (1.B(1) ## commandN.asBits.bit(0).asBits).asUInt
 
         // The mask is staged with the data (one level per transfer) and a read leaves it low: the bus is the device's.
         val dmOutReg = RegInit(0.U(4 * Ddr3PadNames.dmWidth))
@@ -437,85 +386,52 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
         dqsOut := dqsOutReg
         dqsOe := !(readState | busReadState)
 
-        when(state === sReset.U(sBusWidth)) {
-            when(timer === (resetCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sCkeWait.U(sBusWidth)
-                ddrResetNReg := true.B
-            }
+        when(lastCycle(sReset, resetCycles)) {
+            enter(sCkeWait)
+            ddrResetNReg := true.B
         }
 
-        when(state === sCkeWait.U(sBusWidth)) {
-            when(timer === (ckeCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sCke.U(sBusWidth)
-            }
+        when(lastCycle(sCkeWait, ckeCycles)) {
+            enter(sCke)
         }
 
         when(state === sCke.U(sBusWidth)) {
             ckeReg := true.B
-            timer := 0.U(24)
-            state := sTxp.U(sBusWidth)
+            enter(sTxp)
         }
 
-        when(state === sTxp.U(sBusWidth)) {
-            when(timer === (txprCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sMrs2.U(sBusWidth)
-            }
+        when(lastCycle(sTxp, txprCycles)) {
+            enter(sMrs2)
         }
 
-        // A mode register set's cycle is the MRS states' own (the address and bank the decode above selects); the
-        // waits between them are `tMRD`, in the order this device documents (MR2 -> MR3 -> MR1 -> MR0).
-        //
-        // The waits are written out at every state, not shared through a helper: a `when` a helper creates and a
-        // caller places inside another `when` loses its enclosing condition (measured — the transition's own wire
-        // came out as `timer == 7`, the state term gone), so every guarded region here is spelled where it guards.
-        when(state === sMrs2.U(sBusWidth)) {
-            when(timer === (mrdCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sMrs3.U(sBusWidth)
-            }
+        // The device requires MR2 -> MR3 -> MR1 -> MR0 separated by tMRD, then tDLLK for the DLL reset.
+        when(lastCycle(sMrs2, mrdCycles)) {
+            enter(sMrs3)
         }
-        when(state === sMrs3.U(sBusWidth)) {
-            when(timer === (mrdCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sMrs1.U(sBusWidth)
-            }
+        when(lastCycle(sMrs3, mrdCycles)) {
+            enter(sMrs1)
         }
-        when(state === sMrs1.U(sBusWidth)) {
-            when(timer === (mrdCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sMrs0.U(sBusWidth)
-            }
+        when(lastCycle(sMrs1, mrdCycles)) {
+            enter(sMrs0)
         }
-        when(state === sMrs0.U(sBusWidth)) {
-            // tMOD closes the register writes, tDLLK the DLL reset they asked for.
-            when(timer === (dllkCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sDll.U(sBusWidth)
-            }
+        when(lastCycle(sMrs0, dllkCycles)) {
+            enter(sDll)
         }
 
         when(state === sDll.U(sBusWidth)) {
-            timer := 0.U(24)
-            state := sZq.U(sBusWidth)
+            enter(sZq)
         }
 
         // The ZQ calibration's cycle is the ZQ state's own; tZQinit follows before anything else is issued.
         when(state === sZq.U(sBusWidth)) {
-            timer := 0.U(24)
-            state := sZqWait.U(sBusWidth)
+            enter(sZqWait)
         }
 
         val initDone = RegInit(false.B)
 
-        when(state === sZqWait.U(sBusWidth)) {
-            when(timer === (zqinitCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sPreLead.U(sBusWidth)
-                initDone := true.B
-            }
+        when(lastCycle(sZqWait, zqinitCycles)) {
+            enter(sPreLead)
+            initDone := true.B
         }
 
         // The sweep's own stepping: `roundIn` walks the 32 steps of the low lane's input delay and, above them, which
@@ -529,7 +445,7 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
         // own; the sweep is what says how far this board's two groups are apart.
         val roundIn = RegInit(0.U(7))
         val roundDone = roundIn === 95.U(7)
-        val roundInNext = roundDone ? (0.U(7), constAdder(roundIn, 1, 7))
+        val roundInNext = roundDone ? (0.U(7), addWrap(roundIn, 1.U(7), 7))
         // One bit per round, newest first: the sweep's own map, a block's worth of rounds in the ILA at once.
         val recent = RegInit(0.U(96))
         // The calibration's refresh counter, in rounds: a refresh is inserted every 24 of them ([[sPreLeadWait]]), which
@@ -588,9 +504,10 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
         val finalPass = RegInit(false.B)
         // Whose burst it is: the bring-up's own pattern while either runs, the request's word after.
         val ownPattern = calibrating | finalRound
-        val planeMissEarly = RegInit(0.U(32))
-        val planeMissOn = RegInit(0.U(32))
-        val planeMissBack = RegInit(0.U(32))
+        val missWidth = Ddr3PadNames.tapWidth + 1
+        val planeMissEarly = RegInit(0.U(missWidth))
+        val planeMissOn = RegInit(0.U(missWidth))
+        val planeMissBack = RegInit(0.U(missWidth))
         // The window each plane's rounds came through at, latched as the sweep passes: the first step a pass stood at
         // and the last one, so the lock's arithmetic reads two registers instead of a chain over the whole map (that
         // chain, from a 96-bit register through 192 conditions, was this design's worst path by 11.5 ns against its
@@ -605,15 +522,14 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
         val planeFirstBack = RegInit(0.U(Ddr3PadNames.tapWidth))
         val planeLastBack = RegInit(0.U(Ddr3PadNames.tapWidth))
         // Fewest misses wins; a tie goes to the plane that needs no lane difference, which is the one the sweep lists
-        // first. The comparisons are their own register deep, because a 32-bit compare's own carry chain is then the
-        // whole path: the three counts are compared pairwise, and the winner is a three-way rule over those three bits.
+        // first. A plane can miss every tap, so its count must represent 2^tapWidth as well as every tap index.
         val onWins = RegInit(false.B)
         val backVsEarly = RegInit(false.B)
         val backVsOn = RegInit(false.B)
         when(calibrating) {
-            onWins := lessThan(planeMissOn, planeMissEarly, 32)
-            backVsEarly := lessThan(planeMissBack, planeMissEarly, 32)
-            backVsOn := lessThan(planeMissBack, planeMissOn, 32)
+            onWins := planeMissOn < planeMissEarly
+            backVsEarly := planeMissBack < planeMissEarly
+            backVsOn := planeMissBack < planeMissOn
         }
         // The three-way rule: the last plane wins if it beats both; else the middle one if it beats the first and the
         // last does not beat it; else the first (a plane the sweep lists earlier holds a tie).
@@ -726,105 +642,79 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
                 .asUInt
 
         when(state === sAct1.U(sBusWidth)) {
-            timer := 0.U(24)
-            state := sAct1Wait.U(sBusWidth)
+            enter(sAct1Wait)
         }
-        when(state === sAct1Wait.U(sBusWidth)) {
-            when(timer === (trcdCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sWr.U(sBusWidth)
-            }
+        when(lastCycle(sAct1Wait, trcdCycles)) {
+            enter(sWr)
         }
 
         // The write's staging. A word the fabric stages in the cycle `timer` reads k is what the pads' serializers
         // carry during cycle k + 1 — the serializer's own `CLKDIV` is this domain's clock, so the stage is a plain
         // same-clock hand-off and the load lands where the primitive's own pipeline puts it (measured on this design's
         // own pads in xsim: the word staged in cycle k is emitted over cycle k + 1, its slot 0 opening 2.5 ns in, the
-        // next slot every 1.25 ns). The command is staged the same way one state earlier — combinationally, in the
-        // state's own first cycle — and its serializer's grid is 0° against this domain, so it lands one load later
+        // next slot every 1.25 ns). The command is registered on entry to the write state, and its serializer's
+        // grid is 0° against this domain, so it lands one load later
         // (measured too); either way it sits on the pins during cycle 1 and the device latches it at the CK edge a
         // quarter period in, and the burst's first beat then belongs on the third slot of the pin cycle the write
         // latency names. The data's words take cycles 1, 2 and 3 with the strobe's own frames beside them — the lead
         // frame opens the preamble and carries the burst's first edge, the toggle frame the middle two, the tail frame
         // the last edge and the postamble — and the hold-low pair takes the strobe over as they close.
-        when(state === sWr.U(sBusWidth)) {
-            when(timer === 1.U(24)) {
-                dqOutReg := wordNode(Seq(-1, -1, 0, 1))
-                dmOutReg := dmWord(Seq(-1, -1, 0, 1))
-                dqsOutReg := stagedDqsWord(0)
-            }
-            when(timer === 2.U(24)) {
-                dqOutReg := wordNode(Seq(2, 3, 4, 5))
-                dmOutReg := dmWord(Seq(2, 3, 4, 5))
-                dqsOutReg := stagedDqsWord(1)
-            }
-            when(timer === 3.U(24)) {
-                dqOutReg := wordNode(Seq(6, 7, -1, -1))
-                dmOutReg := dmWord(Seq(6, 7, -1, -1))
-                dqsOutReg := stagedDqsWord(2)
-            }
-            when(timer === 4.U(24)) {
-                dqOutReg := 0.U(Ddr3PadNames.dqWordWidth)
-                dmOutReg := 0.U(4 * Ddr3PadNames.dmWidth)
-                dqsOutReg := stagedDqsWord(3)
-            }
-            when(timer === 6.U(24)) {
-                timer := 0.U(24)
-                state := sWrTail.U(sBusWidth)
-            }
+        val writeFrame = Seq.iterate(regNext(wrCmd, false.B), 4)(regNext(_, false.B))
+        when(writeFrame(0)) {
+            dqOutReg := wordNode(Seq(-1, -1, 0, 1))
+            dmOutReg := dmWord(Seq(-1, -1, 0, 1))
+            dqsOutReg := stagedDqsWord(0)
+        }
+        when(writeFrame(1)) {
+            dqOutReg := wordNode(Seq(2, 3, 4, 5))
+            dmOutReg := dmWord(Seq(2, 3, 4, 5))
+            dqsOutReg := stagedDqsWord(1)
+        }
+        when(writeFrame(2)) {
+            dqOutReg := wordNode(Seq(6, 7, -1, -1))
+            dmOutReg := dmWord(Seq(6, 7, -1, -1))
+            dqsOutReg := stagedDqsWord(2)
+        }
+        when(writeFrame(3)) {
+            dqOutReg := 0.U(Ddr3PadNames.dqWordWidth)
+            dmOutReg := 0.U(4 * Ddr3PadNames.dmWidth)
+            dqsOutReg := stagedDqsWord(3)
+        }
+        when(lastCycle(sWr, writeCycles)) {
+            enter(sWrTail)
         }
 
         // The write recovery: the precharge waits out the rest of tWR past the burst's end, and the strobe returns to
         // its idle level for whatever comes next (between writes nothing else drives it).
-        when(state === sWrTail.U(sBusWidth)) {
-            when(timer === (wrTailCycles - 1).U(24)) {
-                dqsOutReg := dqsIdle.U(Ddr3PadNames.dqsWordWidth)
-                timer := 0.U(24)
-                state := sPre.U(sBusWidth)
-            }
+        when(lastCycle(sWrTail, wrTailCycles)) {
+            dqsOutReg := dqsIdle.U(Ddr3PadNames.dqsWordWidth)
+            enter(sPre)
         }
 
-        // Precharge all banks: A10 high (the address decode's own entry).
         when(state === sPre.U(sBusWidth)) {
-            timer := 0.U(24)
-            state := sPreWait.U(sBusWidth)
+            enter(sPreWait)
         }
 
-        when(state === sPreWait.U(sBusWidth)) {
-            when(timer === (trpCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sAct2.U(sBusWidth)
-            }
+        when(lastCycle(sPreWait, trpCycles)) {
+            enter(sAct2)
         }
         when(state === sAct2.U(sBusWidth)) {
-            timer := 0.U(24)
-            state := sAct2Wait.U(sBusWidth)
+            enter(sAct2Wait)
         }
-        when(state === sAct2Wait.U(sBusWidth)) {
-            when(timer === (trcdCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sRd.U(sBusWidth)
-            }
+        when(lastCycle(sAct2Wait, trcdCycles)) {
+            enter(sRd)
         }
 
         val captured = RegInit(0.U(captureBits))
 
-        // The window's enable, as a register of its own instead of the comparison in the enable cone: what the
-        // comparison enables is the whole 704-bit capture register, and the merge chain's route across its flops was
-        // the placed design's worst path (measured: 23 ps over the controller's own clock). A register's output is one
-        // net, and the tool may replicate it per bank of flops freely. The comparisons keep their own cycle: the
-        // register's value during cycle k is the comparison of cycle k − 1, so the window's bounds are one lower here
-        // and the same cycles shift as before.
+        // Keep the shared timer off the replicated capture enables. Each read follows a non-read cycle,
+        // so phase zero coincides with the command. Test the window one cycle before the registered enable.
+        val readCycles = captureLast + 3
+        val readWidth = log2Ceil(readCycles + 1)
+        val readPhase = RegInit(0.U(readWidth))
+        readPhase := (readState | busReadState) ? (addWrap(readPhase, 1.U(readWidth), readWidth), 0.U(readWidth))
         val captureOpen = RegInit(false.B)
-        captureOpen := ((state === sRd.U(sBusWidth)) | (state === sBusRd.U(sBusWidth))) &
-            (timer >= (captureFirst - 1).U(24)) &
-            (timer <= (captureLast - 1).U(24))
-
-        // The window the check judged, latched at the check and held for the whole next round: the capture register is
-        // rewritten by the next round's own shifts, and an ILA's sample instant is always some fixed phase of a round,
-        // so the only way a capture can show what the compare actually read — the thing a board's read timing has to
-        // be diagnosed from — is a register that does not move between checks.
-        val checked = RegInit(0.U(captureBits))
+        captureOpen := (readPhase >= (captureFirst - 1).U(readWidth)) & (readPhase <= (captureLast - 1).U(readWidth))
 
         /** The capture word's bits, gathered per sample: sample `m`'s lane `i` bit is the pad ring's `ISERDES` slot
           * bit. The deserializer hands a lane's four slots over in *reverse* time order — measured on this design's own
@@ -836,118 +726,103 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
 
         val sampleWord: Node[Bits] = (63 to 0 by -1).map(sampleBit).reduce((high, low) => high ## low)
 
-        // The window's offsets' matches, one bit each, in a register of their own: the window is written once per
-        // round, so a cycle of latency costs nothing, and it is what shortens the cone the counters and the alignment
-        // read — unregistered, the 13 comparisons' merge chain was the design's worst fabric path (measured: `captured_reg
-        // → rounds_reg` missed the controller clock's setup by a nanosecond). The check below therefore runs one cycle
-        // after the window closes: a cycle late is a cycle still inside the window's own quiet time.
-        //
-        // What the burst has to be is *whole*: a master asks for sixteen bytes, so half a burst is not a pass — the
-        // criterion is the bus's, not the capture's convenience.
-        val matched = Reg(Vec(checkOffsets, Bool()))
-        for k <- 0 until checkOffsets do
-            val whole = captured.asBits.bits(16 * k + 127, 16 * k)
-            matched(k) := whole.asUInt === calExpected.U(128)
-
-        // The same for the halves — the pattern alternates every beat, so its two 64-bit halves are one value — at the
-        // same 8-beat framing the whole check uses: its low half covers every four-sample window there is, so where one
-        // holds is the *measurement* the whole-burst check cannot give (a board whose burst slips out of the window
-        // reports "nothing" there, which says neither where the burst is nor how much of it arrived). The high half at
-        // the same offset is the same window four samples on, which some other offset's low half already covers — so
-        // only one comparison per offset is built, for the flops and the timing.
+        // A shift creates only four new offsets. Move the older verdicts by four, one cycle behind capture,
+        // so the final comparison lands just before checkRound. The window flushes all prior verdicts.
+        val beats = Ddr3PadNames.beats
+        val candidates = (0 until beats).map(k => captured.asBits.bits(16 * k + 127, 16 * k))
         val calHalf = calExpected & ((BigInt(1) << 64) - 1)
+        val matched = Reg(Vec(checkOffsets, Bool()))
         val halfMatched = Reg(Vec(checkOffsets, Bool()))
-        for k <- 0 until checkOffsets do
-            val low = captured.asBits.bits(16 * k + 63, 16 * k)
-            halfMatched(k) := low.asUInt === calHalf.U(64)
-
-        // The window's own shift, where the window says it shifts ([[captureOpen]] opens it in *both* readers — the
-        // calibration's rounds and the bus's accesses): the capture is the read path itself, not a round's instrument,
-        // and a window that only filled during the sweep would leave the bus's reads slicing a stale one.
+        val capturedWord = regNext(captureOpen, false.B)
+        when(capturedWord) {
+            for k <- 0 until checkOffsets do
+                if k < beats then
+                    matched(k) := candidates(k).asUInt === calExpected.U(128)
+                    halfMatched(k) := candidates(k).bits(63, 0).asUInt === calHalf.U(64)
+                else
+                    matched(k) := matched(k - beats)
+                    halfMatched(k) := halfMatched(k - beats)
+        }
         when(captureOpen) {
             val shifted: Node[Bits] = captured.asBits.bits(captureBits - Ddr3PadNames.dqWordWidth - 1, 0)
             captured := (shifted ## sampleWord).asUInt
         }
 
-        when(state === sRd.U(sBusWidth)) {
-            when(timer === (captureLast + 2).U(24)) {
-                // The check: the written burst has to appear at one of the window's offsets. The first offset that
-                // holds is the alignment; none means the round missed, and the window itself says what arrived. What
-                // it reads is the registered matches above, so the whole check is a priority chain over a few bits.
-                checked := captured
-                val aligned = muxCase(63.U(6), (0 until checkOffsets).map(k => matched(k) -> k.U(6)))
-                val pass = aligned =/= 63.U(6)
-                // Where a four-beat half sits, at every check: the sweep's and the post-lock round's alike (the second
-                // is the one the bus runs behind). 63 is "nowhere", as in the alignment.
-                halfAt := muxCase(63.U(6), (0 until checkOffsets).map(k => halfMatched(k) -> k.U(6)))
-                // The check's verdict, one flop further: the chains above are the controller's widest logic (45 slice
-                // compares merged into one priority chain), and what they feed — the plane counters' increments, the
-                // window registers, the map — is the *next* cycle's block below. Directly, their merged cone into the
-                // counters was the placed design's failing path by 27 ps.
-                passReg := pass
-                alignedReg := aligned
-            }
-            when(timer === (captureLast + 3).U(24)) {
-                alignedAt := alignedReg
-                when(calibrating) {
-                    recent := (recent.asBits.bits(94, 0) ## passReg.asBits).asUInt
-                    when(passReg) {
-                        turnPass := true.B
-                        // The window the pass stood in, per plane: its first step and its last — and the alignment the
-                        // *sweep* found, kept only as a record (`alignGot` says whether one was seen at all). The one
-                        // the bus slices at is the post-lock round's own ([[finalRound]]): the alignment moves with the
-                        // tap (the delay shifts the burst inside the window by up to a couple of samples), so a value
-                        // read at the sweep's taps is not a value for the locked one.
-                        when(!alignGot) {
-                            alignLocked := alignedReg
-                            alignGot := true.B
+        val checkRound = lastCycle(sRd, readCycles)
+        val finishRound = lastCycle(sRd, readCycles + 1)
+        when(checkRound) {
+            // The check: the written burst has to appear at one of the window's offsets. The first offset that
+            // holds is the alignment; none means the round missed, and the window itself says what arrived. What
+            // it reads is the registered matches above, so the whole check is a priority chain over a few bits.
+
+            val aligned = muxCase(63.U(6), (0 until checkOffsets).map(k => matched(k) -> k.U(6)))
+            val pass = aligned =/= 63.U(6)
+            // Where a four-beat half sits, at every check: the sweep's and the post-lock round's alike (the second
+            // is the one the bus runs behind). 63 is "nowhere", as in the alignment.
+            halfAt := muxCase(63.U(6), (0 until checkOffsets).map(k => halfMatched(k) -> k.U(6)))
+            // Keep the 45-way priority encoder off the plane counters' increment path.
+            passReg := pass
+            alignedReg := aligned
+        }
+        when(finishRound) {
+            alignedAt := alignedReg
+            when(calibrating) {
+                recent := (recent.asBits.bits(94, 0) ## passReg.asBits).asUInt
+                when(passReg) {
+                    turnPass := true.B
+                    // The window the pass stood in, per plane: its first step and its last — and the alignment the
+                    // *sweep* found, kept only as a record (`alignGot` says whether one was seen at all). The one
+                    // the bus slices at is the post-lock round's own ([[finalRound]]): the alignment moves with the
+                    // tap (the delay shifts the burst inside the window by up to a couple of samples), so a value
+                    // read at the sweep's taps is not a value for the locked one.
+                    when(!alignGot) {
+                        alignLocked := alignedReg
+                        alignGot := true.B
+                    }
+                    when(calibPlane === 0.U(2)) {
+                        when(!planeGotEarly) {
+                            planeFirstEarly := tap
+                            planeGotEarly := true.B
                         }
-                        when(calibPlane === 0.U(2)) {
-                            when(!planeGotEarly) {
-                                planeFirstEarly := tap
-                                planeGotEarly := true.B
-                            }
-                            planeLastEarly := tap
+                        planeLastEarly := tap
+                    }
+                    when(highTapOn) {
+                        when(!planeGotOn) {
+                            planeFirstOn := tap
+                            planeGotOn := true.B
                         }
-                        when(highTapOn) {
-                            when(!planeGotOn) {
-                                planeFirstOn := tap
-                                planeGotOn := true.B
-                            }
-                            planeLastOn := tap
+                        planeLastOn := tap
+                    }
+                    when(highTapBack) {
+                        when(!planeGotBack) {
+                            planeFirstBack := tap
+                            planeGotBack := true.B
                         }
-                        when(highTapBack) {
-                            when(!planeGotBack) {
-                                planeFirstBack := tap
-                                planeGotBack := true.B
-                            }
-                            planeLastBack := tap
-                        }
-                    }.otherwise {
-                        // Plane-major: bit `32 * plane + step` of the pair this round stood at, and the plane's own
-                        // count, which is what the lock weighs.
-                        failTaps := (failTaps.asBits | (1.U(96).asBits << roundIn).bits(95, 0)).asUInt
-                        when(calibPlane === 0.U(2)) {
-                            planeMissEarly := constAdder(planeMissEarly, 1, 32)
-                        }
-                        when(calibPlane === 1.U(2)) {
-                            planeMissOn := constAdder(planeMissOn, 1, 32)
-                        }
-                        when(calibPlane === 2.U(2)) {
-                            planeMissBack := constAdder(planeMissBack, 1, 32)
-                        }
+                        planeLastBack := tap
+                    }
+                }.otherwise {
+                    // Plane-major: bit `32 * plane + step` of the pair this round stood at, and the plane's own
+                    // count, which is what the lock weighs.
+                    failTaps := (failTaps.asBits | (1.U(96).asBits << roundIn).bits(95, 0)).asUInt
+                    when(calibPlane === 0.U(2)) {
+                        planeMissEarly := addWrap(planeMissEarly, 1.U(missWidth), missWidth)
+                    }
+                    when(calibPlane === 1.U(2)) {
+                        planeMissOn := addWrap(planeMissOn, 1.U(missWidth), missWidth)
+                    }
+                    when(calibPlane === 2.U(2)) {
+                        planeMissBack := addWrap(planeMissBack, 1.U(missWidth), missWidth)
                     }
                 }
-                // The post-lock round's own answer: its alignment is the one the bus reads at, and whether it held is
-                // what opens the bus ([[sRound]]). Latched whether or not it holds: a board whose locked tap does not
-                // carry the burst is a board the bus must not answer on, and `calibrated` is how that is said.
-                when(finalRound) {
-                    alignLocked := alignedReg
-                    finalPass := passReg
-                }
-                timer := 0.U(24)
-                state := sRound.U(sBusWidth)
             }
+            // The post-lock round's own answer: its alignment is the one the bus reads at, and whether it held is
+            // what opens the bus ([[sRound]]). Latched whether or not it holds: a board whose locked tap does not
+            // carry the burst is a board the bus must not answer on, and `calibrated` is how that is said.
+            when(finalRound) {
+                alignLocked := alignedReg
+                finalPass := passReg
+            }
+            enter(sRound)
         }
 
         when(state === sRound.U(sBusWidth)) {
@@ -961,11 +836,11 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
             // turn, so a board the nominal phase carries locks in it.
             when(calibrating & roundDone) {
                 when(!turnPass & (writeShift =/= 2.U(2))) {
-                    writeShift := constAdder(writeShift, 1, 2)
+                    writeShift := addWrap(writeShift, 1.U(2), 2)
                     turnPass := false.B
-                    planeMissEarly := 0.U(32)
-                    planeMissOn := 0.U(32)
-                    planeMissBack := 0.U(32)
+                    planeMissEarly := 0.U(missWidth)
+                    planeMissOn := 0.U(missWidth)
+                    planeMissBack := 0.U(missWidth)
                     planeGotEarly := false.B
                     planeGotOn := false.B
                     planeGotBack := false.B
@@ -978,55 +853,45 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
                     alignGot := false.B
                     recent := 0.U(96)
                     failTaps := 0.U(3 * (1 << Ddr3PadNames.tapWidth))
-                    state := sPreLead.U(sBusWidth)
                 }.otherwise {
                     calibrating := false.B
                     finalRound := true.B
-                    state := sPreLead.U(sBusWidth)
                 }
+                enter(sPreLead)
             }.otherwise {
                 when(finalRound) {
                     finalRound := false.B
                     calibrated := finalPass
-                    state := sBusIdle.U(sBusWidth)
+                    enter(sBusIdle)
                 }.otherwise {
-                    state := sPreLead.U(sBusWidth)
+                    enter(sPreLead)
                 }
             }
             roundIn := roundInNext
-            refresh := constAdder(refresh, 1, 6)
-            timer := 0.U(24)
+            refresh := addWrap(refresh, 1.U(6), 6)
         }
 
         when(state === sRefresh.U(sBusWidth)) {
-            timer := 0.U(24)
-            state := sRefreshWait.U(sBusWidth)
+            enter(sRefreshWait)
         }
 
-        when(state === sRefreshWait.U(sBusWidth)) {
-            when(timer === (trfcCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sAct1.U(sBusWidth)
-            }
+        when(lastCycle(sRefreshWait, trfcCycles)) {
+            enter(sAct1)
         }
 
         when(state === sPreLead.U(sBusWidth)) {
-            timer := 0.U(24)
-            state := sPreLeadWait.U(sBusWidth)
+            enter(sPreLeadWait)
         }
 
         // A refresh every 24 rounds: rounds are ~230 ns apart here, so this sits inside tREFI (7.8 us) with margin. The
         // round's precharge is where the refresh hangs off: the read before it left its bank activated, and a REF needs
         // every bank closed.
-        when(state === sPreLeadWait.U(sBusWidth)) {
-            when(timer === (trpCycles - 1).U(24)) {
-                timer := 0.U(24)
-                when(refresh === 23.U(6)) {
-                    refresh := 0.U(6)
-                    state := sRefresh.U(sBusWidth)
-                }.otherwise {
-                    state := sAct1.U(sBusWidth)
-                }
+        when(lastCycle(sPreLeadWait, trpCycles)) {
+            when(refresh === 23.U(6)) {
+                refresh := 0.U(6)
+                enter(sRefresh)
+            }.otherwise {
+                enter(sAct1)
             }
         }
 
@@ -1037,31 +902,33 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
         val respData = RegInit(0.U(Ddr3BusShape.dataWidth))
         val respUser = RegInit(0.U(Ddr3BusShape.userWidth))
         val respId = RegInit(0.U(Ddr3BusShape.idWidth))
-        val accesses = RegInit(0.U(32))
 
-        // The refresh timer, in cycles of bus time: read only in the idle state (a request is never interrupted), and
-        // restarted after every refresh, so what falls due while an access runs waits for the next one.
-        val refTimer = RegInit(0.U(24))
-        when(calibrated) {
-            refTimer := constAdder(refTimer, 1, 24)
+        // Keep the deadline off bus ready and hold it through any access accepted on the preceding cycle.
+        val refWidth = log2Ceil(refreshIntervalCycles + 1)
+        val refTimer = RegInit(0.U(refWidth))
+        val refreshDue = RegInit(false.B)
+        when(calibrated & !refreshDue) {
+            refTimer := addWrap(refTimer, 1.U(refWidth), refWidth)
+            refreshDue := refTimer === (refreshIntervalCycles - 1).U(refWidth)
         }
-        val refreshDue = refTimer >= refreshIntervalCycles.U(24)
 
-        // The read's data: the burst's slice of the window, its sixteen-bit groups turned around (the window reads
-        // newest-first; the bus reads beat 0 first — the same relationship the calibration's check compares at, with
-        // the offset the sweep latched).
-        val alignSlice = muxTree(
-            alignLocked,
-            (0 until checkOffsets).map(k => captured.asBits.bits(16 * k + 127, 16 * k)) ++
-                Seq.fill(64 - checkOffsets)(0.U(Ddr3BusShape.dataWidth).asBits)
-        )
+        // Offset k ends k / beats words before the last capture. The register sees that word a cycle later;
+        // only k % beats selects data. Even offset zero lands one cycle before the bus response.
+        val slotBits = log2Ceil(beats)
+        val wordsBack = alignLocked.asBits.bits(5, slotBits).asUInt
+        val slot = alignLocked.asBits.bits(slotBits - 1, 0).asUInt
+        val atBurst = busReadState & (addWrap(readPhase, wordsBack, readWidth) === captureLast.U(readWidth))
+        val takeBurst = regNext(atBurst, false.B)
+        val alignSlice = Reg(Bits(Ddr3BusShape.dataWidth))
+        when(takeBurst) { alignSlice := muxTree(slot, candidates) }
         val rdata: Node[UInt] =
             (Ddr3BusShape.dataWidth - 1 to 0 by -1)
                 .map(i => alignSlice.bit(16 * (7 - i / 16) + i % 16).asBits)
                 .reduce((high, low) => high ## low)
                 .asUInt
 
-        bus.req.ready := (state === sBusIdle.U(sBusWidth)) & calibrated & !refreshDue & !respValid
+        val idle = state === sBusIdle.U(sBusWidth)
+        bus.req.ready := idle & calibrated & !refreshDue & !respValid
         // The accept itself: a request is *taken* when it is both offered and answered (a ready with nothing on the port
         // is not an access), and that is the one event the latch below and the state's own transition turn on.
         val busAccepted = bus.req.valid & bus.req.ready
@@ -1079,111 +946,55 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
             colSel := (bus.req.bits.addr.asBits.bits(10, 4) ## 0.U(3).asBits).asUInt
         }
 
-        // The accept, as the state machine's own condition: the ready registered once. The ready's own cone holds the
-        // refresh timer's compare (`refreshDue`) and the calibration's verdict, and the state's transition *is* the
-        // accept — a request is run exactly where it is answered. Read registered, a cycle after the ready: the latch
-        // of the request itself is the ready's (`busWdata` and its neighbours, above), so the transition follows the
-        // handshake by a cycle and the state decode's clock enable grows by one register instead of a 24-bit compare
-        // (measured: the unregistered form was this design's worst setup path at −0.057 ns, on the state flops' own
-        // clock enable).
-        val busTaken = RegInit(false.B)
-        busTaken := busAccepted
-
-        when(state === sBusIdle.U(sBusWidth)) {
-            // An accepted access is never interrupted — not even by a refresh that fell due in the very cycle the accept
-            // is read: `busTaken` is one cycle of the handshake and the refresh's own transition would consume it
-            // without serving the request, leaving the adapter (and the master behind it) waiting for an answer nothing
-            // will send. Measured on the board: the loader stopped at word 1739 of 2312 with the controller idle and its
-            // counter equal to the loader's, and the race reproduces deterministically in `sim/Ddr3RefreshAccept.sv` by
-            // accepting a write where the timer reads 1499 — one accepted word in 1500 lands there.
-            when(busTaken) {
-                accesses := constAdder(accesses, 1, 32)
-                timer := 0.U(24)
-                state := sBusPre.U(sBusWidth)
-            }.otherwise {
-                when(calibrated & refreshDue) {
-                    refTimer := 0.U(24)
-                    timer := 0.U(24)
-                    state := sBusRefPre.U(sBusWidth)
-                }
-            }
+        // A request accepted at refTimer=1499 is still pending when refreshDue rises. Giving refresh priority
+        // would lose that handshake and wedge the loader (Ddr3RefreshAccept).
+        val busTaken = regNext(busAccepted, false.B)
+        val startAccess = idle & busTaken
+        when(startAccess) {
+            enter(sBusPre)
+        }
+        when(idle & !busTaken & refreshDue) {
+            refTimer := 0.U(refWidth)
+            refreshDue := false.B
+            enter(sBusRefPre)
         }
 
         when(state === sBusPre.U(sBusWidth)) {
-            timer := 0.U(24)
-            state := sBusPreWait.U(sBusWidth)
+            enter(sBusPreWait)
         }
 
-        when(state === sBusPreWait.U(sBusWidth)) {
-            when(timer === (trpCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sBusAct.U(sBusWidth)
-            }
+        when(lastCycle(sBusPreWait, trpCycles)) {
+            enter(sBusAct)
         }
 
         when(state === sBusAct.U(sBusWidth)) {
-            timer := 0.U(24)
-            state := sBusActWait.U(sBusWidth)
+            enter(sBusActWait)
         }
 
-        when(state === sBusActWait.U(sBusWidth)) {
-            when(timer === (trcdCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := busWen ? (sBusWr.U(sBusWidth), sBusRd.U(sBusWidth))
-            }
+        when(lastCycle(sBusActWait, trcdCycles)) {
+            when(busWen) { enter(sBusWr) }.otherwise { enter(sBusRd) }
         }
 
-        // The bus's write is the round's own staging, word for word (it is the same burst): three words of data with
-        // their mask, the strobe's frames beside them, and the recovery.
-        when(state === sBusWr.U(sBusWidth)) {
-            when(timer === 1.U(24)) {
-                dqOutReg := wordNode(Seq(-1, -1, 0, 1))
-                dmOutReg := dmWord(Seq(-1, -1, 0, 1))
-                dqsOutReg := stagedDqsWord(0)
-            }
-            when(timer === 2.U(24)) {
-                dqOutReg := wordNode(Seq(2, 3, 4, 5))
-                dmOutReg := dmWord(Seq(2, 3, 4, 5))
-                dqsOutReg := stagedDqsWord(1)
-            }
-            when(timer === 3.U(24)) {
-                dqOutReg := wordNode(Seq(6, 7, -1, -1))
-                dmOutReg := dmWord(Seq(6, 7, -1, -1))
-                dqsOutReg := stagedDqsWord(2)
-            }
-            when(timer === 4.U(24)) {
-                dqOutReg := 0.U(Ddr3PadNames.dqWordWidth)
-                dmOutReg := 0.U(4 * Ddr3PadNames.dmWidth)
-                dqsOutReg := stagedDqsWord(3)
-            }
-            when(timer === 6.U(24)) {
-                timer := 0.U(24)
-                state := sBusWrTail.U(sBusWidth)
-            }
+        when(lastCycle(sBusWr, writeCycles)) {
+            enter(sBusWrTail)
         }
 
-        when(state === sBusWrTail.U(sBusWidth)) {
-            when(timer === (wrTailCycles - 1).U(24)) {
-                dqsOutReg := dqsIdle.U(Ddr3PadNames.dqsWordWidth)
-                respValid := true.B
-                respData := 0.U(Ddr3BusShape.dataWidth)
-                respUser := busUser
-                respId := busId
-                timer := 0.U(24)
-                state := sBusIdle.U(sBusWidth)
-            }
+        when(lastCycle(sBusWrTail, wrTailCycles)) {
+            dqsOutReg := dqsIdle.U(Ddr3PadNames.dqsWordWidth)
+            respValid := true.B
+            respData := 0.U(Ddr3BusShape.dataWidth)
+            respUser := busUser
+            respId := busId
+            enter(sBusIdle)
         }
 
         // The bus's read: the same capture window as the round's, and the response is the slice the sweep latched.
-        when(state === sBusRd.U(sBusWidth)) {
-            when(timer === (captureLast + 2).U(24)) {
-                respValid := true.B
-                respData := rdata
-                respUser := busUser
-                respId := busId
-                timer := 0.U(24)
-                state := sBusIdle.U(sBusWidth)
-            }
+        when(lastCycle(sBusRd, readCycles)) {
+            respValid := true.B
+            respData := rdata
+            respUser := busUser
+            respId := busId
+            enter(sBusIdle)
         }
 
         when(respValid & bus.resp.ready) {
@@ -1196,24 +1007,16 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
 
         // The refresh: all banks closed, one REF, then tRFC before the next activate.
         when(state === sBusRefPre.U(sBusWidth)) {
-            timer := 0.U(24)
-            state := sBusRefPreWait.U(sBusWidth)
+            enter(sBusRefPreWait)
         }
-        when(state === sBusRefPreWait.U(sBusWidth)) {
-            when(timer === (trpCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sBusRef.U(sBusWidth)
-            }
+        when(lastCycle(sBusRefPreWait, trpCycles)) {
+            enter(sBusRef)
         }
         when(state === sBusRef.U(sBusWidth)) {
-            timer := 0.U(24)
-            state := sBusRefWait.U(sBusWidth)
+            enter(sBusRefWait)
         }
-        when(state === sBusRefWait.U(sBusWidth)) {
-            when(timer === (trfcCycles - 1).U(24)) {
-                timer := 0.U(24)
-                state := sBusIdle.U(sBusWidth)
-            }
+        when(lastCycle(sBusRefWait, trfcCycles)) {
+            enter(sBusIdle)
         }
 
         // Marked where the signals live, in one step (`Probes.mark` = declare + bind): this module is instantiated once,
@@ -1246,16 +1049,18 @@ object Ddr3 extends Generator[Ddr3Parameter, Ddr3Layers, Ddr3IO, Ddr3Probe]:
         // The window a word at a time, not as one net: a probe this wide does not survive the netlist's debug insertion
         // (measured on the board: the single 832-bit probe reads as zeros while the design's own compares prove the
         // register non-zero at the check), and the word is the unit both the check and a reading of the stream work in
-        // — word `k` is the sample the window took `k + 1` shifts ago, newest first. `checked` is not watched beside it:
-        // nothing shifts the window between a check and the next round's read, so the check's own instant is one of
-        // these words' samples, and thirteen words of load are what the timer's carry chain can still afford.
+        // — word `k` is the sample the window took `k + 1` shifts ago, newest first.
         for k <- 0 until captureSamples / 4 do
             Probes.mark(f"captured$k%02d")(captured.asBits.bits(64 * k + 63, 64 * k).asUInt)
         Probes.mark("failTaps")(failTaps)
         Probes.mark("roundIn")(roundIn)
         // The bus's own account: how many accesses it has answered, whether one is in flight, what the last response
         // carried, and the mask the write staged (which is what says the strobe path is doing something).
-        Probes.mark("accesses")(accesses)
+        Probes.mark("accesses") {
+            val accesses = RegInit(0.U(32))
+            when(startAccess) { accesses := addWrap(accesses, 1.U(32), 32) }
+            accesses
+        }
         Probes.mark("respValid")(respValid)
         Probes.mark("respData")(respData)
         Probes.mark("dmOut")(dmOutReg)

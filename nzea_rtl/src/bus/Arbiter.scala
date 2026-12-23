@@ -39,7 +39,7 @@ private[bus] object Arbiter:
     ): Node[UInt] =
         mux1H(bits(oh), (0 until oh.size).map(i => i.U(width)), width)
 
-    private def lowest(cands: Seq[Referable[Bool]])(using
+    def lowest(cands: Seq[Referable[Bool]])(using
         Arena,
         Context,
         Block,

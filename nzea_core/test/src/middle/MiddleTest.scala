@@ -66,6 +66,7 @@ object MiddleTest extends TestSuite:
     private def movedPorts: Map[String, Int] = Map(
         "moved_valid" -> 1,
         "moved_ready" -> 1,
+        "mem_offset" -> 12,
         "moved_bits_pc" -> width,
         "moved_bits_next_pc" -> width,
         "moved_bits_pht_count" -> BpUpdate.phtCountBits,
@@ -140,7 +141,7 @@ object MiddleTest extends TestSuite:
                     "decoded_bits_srcs" -> Srcs.width,
                     "decoded_bits_backend" -> Backend.width,
                     "decoded_bits_op" -> OpWindow.width(config),
-                    "decoded_bits_csr_addr" -> 12,
+                    "decoded_bits_csr_code" -> CsrType.width,
                     "forward_commit_armed" -> 1,
                     "irq" -> 32,
                     "commit_valid" -> 1,
@@ -190,7 +191,8 @@ object MiddleTest extends TestSuite:
             assert(read.contains("forward_csr_offers_0_armed") && read.contains("forward_csr_offers_1_armed"))
             assert(read.contains("forward_commit_armed"))
             assert(read.contains("rs1_commit_hit") && read.contains("rs2_commit_hit"))
-            assert(read.contains("csr_read_commit_hit") && read.contains("csr_read_code"))
+            assert(read.contains("csr_read_commit_hit") && read("csr_read_code") == CsrType.width)
+            assert(read("decoded_csr_code") == CsrType.width && !read.contains("csr_read_addr"))
             val slotPriority = raw"slotHit(?:_\d+)?\s*\?\s*forward_arf_offers_0_armed".r
             assert(slotPriority.findAllIn(sv).size == 2)
 
@@ -223,7 +225,7 @@ object MiddleTest extends TestSuite:
             val body = sv.substring(start, sv.indexOf("endmodule", start))
             assert(!body.contains("always @(posedge"))
 
-        test("the file's boundary is the write port and the two reads"):
+        test("both file reads look up validity alongside ID/IS"):
             assert(arfSv.contains(s"module ${Arf.moduleName(arfParameter)}("))
             assert(
                 arfPorts == Map(
@@ -232,6 +234,9 @@ object MiddleTest extends TestSuite:
                     "write_valid" -> 1,
                     "write_bits_index" -> Gpr.indexWidth,
                     "write_bits_data" -> 64,
+                    "lookup_advance" -> 1,
+                    "lookup_rs1" -> Gpr.indexWidth,
+                    "lookup_rs2" -> Gpr.indexWidth,
                     "rs1_index" -> Gpr.indexWidth,
                     "rs1_data" -> 64,
                     "rs2_index" -> Gpr.indexWidth,
@@ -239,7 +244,9 @@ object MiddleTest extends TestSuite:
                 )
             )
 
-        test("the reads are the file's own muxes"):
-            // A forwarding mux would make the read select the write port's data; the read muxes only select registers.
-            assert(arfSv.contains("casez_tmp = xregs_"))
-            assert(!arfSv.contains("casez_tmp = write_bits_data"))
+        test("both asynchronous read ports share the commit write, without bypass inside the file"):
+            val ram = AsyncRamParameter(arfParameter.width, Gpr.depth)
+            val name = AsyncRamModule.moduleName(ram)
+            assert(arfSv.linesIterator.count(_.trim.startsWith(s"$name ")) == 2)
+            assert(arfSv.linesIterator.count(_.contains("write_bits_data")) == 3)
+            assert(AsyncRam.verilog(ram).contains("assign r_data = mem[r_addr];"))

@@ -2,6 +2,8 @@ package nzea_fpga
 
 import utest.*
 
+import nzea_core.config.CoreProfile
+import nzea_core.isa.Isa
 import nzea_device.devices.{Blink, BlinkParameter}
 import nzea_fpga.ip.{ClockOut, ClockPlan, ClockPrimitive, ClockingWizard, ClockingWizardParameter, Ila}
 import nzea_rtl.{DumpRegistry, TestFlow}
@@ -13,14 +15,21 @@ import nzea_rtl.{DumpRegistry, TestFlow}
   */
 object LxbArtix7ElaborateTest extends TestSuite:
 
-    /** The board as the bring-up build is made. */
-    private val parameter = TopParameter(Seq("*"))
+    private val parameter = TopParameter.default.copy(probes = Seq("*"))
 
-    private def configFlags(probes: Seq[String]): Seq[String] = probes.flatMap(probe => Seq("--probes", probe))
+    private def configFlags(parameter: TopParameter): Seq[String] =
+        Seq(
+            "--isa",
+            parameter.isa.name,
+            "--profile",
+            parameter.profile.name,
+            "--clockMHz",
+            parameter.clockMHz.toString
+        ) ++ parameter.probes.flatMap(probe => Seq("--probes", probe))
 
     private lazy val sv = TestFlow.lower(
         Top.moduleName(parameter),
-        cfg => Top.main(Array("config", cfg.toString) ++ configFlags(parameter.probes)),
+        cfg => Top.main(Array("config", cfg.toString) ++ configFlags(parameter)),
         cfg => Top.main(Array("design", cfg.toString))
     )
 
@@ -276,13 +285,15 @@ object LxbArtix7ElaborateTest extends TestSuite:
     /** How many signals one module declares watchable: one `mark_debug` per declaration. */
     private def markCount(name: String): Int = moduleText(name).split("mark_debug").length - 1
 
-    private def lowerTop(probes: Seq[String]): String =
-        val parameter = TopParameter(probes)
+    private def lowerTop(parameter: TopParameter): String =
         TestFlow.lower(
             Top.moduleName(parameter),
-            cfg => Top.main(Array("config", cfg.toString) ++ configFlags(probes)),
+            cfg => Top.main(Array("config", cfg.toString) ++ configFlags(parameter)),
             cfg => Top.main(Array("design", cfg.toString))
         )
+
+    private def lowerTop(probes: Seq[String]): String =
+        lowerTop(TopParameter.default.copy(probes = probes))
 
     val tests = Tests:
 
@@ -490,18 +501,20 @@ object LxbArtix7ElaborateTest extends TestSuite:
             // wiring statement that moved a grid would fail here instead of silently re-slotting the IP and the
             // constraints that name a grid by the slot the plan gives it.
             assert(plannedClocks == clockPlan.outputs)
-            val tcl = ClockingWizard.tcl(ClockingWizardParameter(Clocks.ipName, clockPlan))
+            val tcl = ipArtifacts._1
             assert(tcl.contains("module_name clk_wiz_0"))
             // The device's phases are what the plan needs, and the PLL has none to state — so the search serves this plan
             // with the MMCM.
             assert(tcl.contains("CONFIG.PRIMITIVE {MMCM}"))
             assert(tcl.contains("CONFIG.PRIM_IN_FREQ {50.000}"))
+            assert(tcl.contains("CONFIG.PRIM_SOURCE {No_buffer}"))
             assert(tcl.contains("CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {100.000}"))
             assert(tcl.contains("CONFIG.CLKOUT2_REQUESTED_OUT_FREQ {200.000}"))
             assert(ClockPlan.parse("50:100,200,200@45,400,400@90,200@180").exists(_ == clockPlan))
 
         test("the primitive is what the frequencies need, not a choice"):
             assert(ClockPlan(50.0, Seq(ClockOut(200.0, 0.0), ClockOut(100.0, 0.0))).primitive == ClockPrimitive.Pll)
+            assert(ClockPlan(50.0, Seq(ClockOut(140.0, 0.0))).primitive == ClockPrimitive.Pll)
             // The board's own build: the core's 100 MHz and the device's phased 200/400 MHz, all from the oscillator.
             assert(clockPlan.primitive == ClockPrimitive.Mmcm)
             // A fractional ratio is not what takes the PLL away: 148.5 = 27 × 33 / 6 is an integer solution (VCO 891).
@@ -512,11 +525,9 @@ object LxbArtix7ElaborateTest extends TestSuite:
             assert(ClockPlan(50.0, Seq(ClockOut(200.0, 0.0), ClockOut(400.0, 90.0))).primitive == ClockPrimitive.Mmcm)
             assert(ClockPrimitive.mmcmSolution(ClockPlan(50.0, Seq(ClockOut(400.0, 90.0)))).isDefined)
             // The wizard's IP is the same either way; only its configuration states which block.
-            assert(
-                ClockingWizard
-                    .tcl(ClockingWizardParameter("clk_wiz_0", ClockPlan(100.0, Seq(ClockOut(33.3, 0.0)))))
-                    .contains("CONFIG.PRIMITIVE {MMCM}")
-            )
+            val plan = ClockPlan(100.0, Seq(ClockOut(33.3, 0.0)))
+            val ip = ClockingWizardParameter("clk_wiz_0", plan, externalBuffer = false)
+            assert(ClockingWizard.tcl(ip).contains("CONFIG.PRIMITIVE {MMCM}"))
 
         test("the clock plan's flag spelling round-trips"):
             assert(ClockPlan.parse("50:100,200,200@45,400,400@90,200@180") == Right(clockPlan))
@@ -580,6 +591,7 @@ object LxbArtix7ElaborateTest extends TestSuite:
             assert(xdcList == "board.xdc\nddr3.xdc\nbusCdc.xdc\nuart.xdc\n")
             val board = xdcFiles("board")
             assert(board.contains("create_clock -period 20.000 -name CLK_50M [get_ports CLK_50M]"))
+            assert(board.contains("set_input_jitter [get_clocks CLK_50M] 0.200"))
             assert(board.contains("set_property PACKAGE_PIN J19 [get_ports CLK_50M]"))
             assert(board.contains("set_property PACKAGE_PIN L18 [get_ports RESET]"))
             assert(board.contains("set_property PACKAGE_PIN M18 [get_ports LED1]"))
@@ -597,7 +609,9 @@ object LxbArtix7ElaborateTest extends TestSuite:
             // handshake, so it is a multicycle; the flips are the synchronizer's).
             val busCdc = xdcFiles("busCdc")
             assert(
-                busCdc.contains("set_multicycle_path 2 -setup -from [get_cells -hierarchical {*nearReqPayload_*reg*}]")
+                busCdc.contains(
+                    "set_multicycle_path 2 -setup -end -from [get_cells -hierarchical {*nearReqPayload_*reg*}]"
+                )
             )
             assert(busCdc.contains("set_false_path -from [get_cells -hierarchical {*nearReqToggle_reg*}]"))
             // The line: the vendor's pins, on the fabric's receive direction and its transmit one.
@@ -615,15 +629,17 @@ object LxbArtix7ElaborateTest extends TestSuite:
             assert(xdcFiles.values.map(constrained).reduce(_ ++ _) == topPorts)
 
         test("the bodies the design instantiates but does not define are the dump's, at the shape it built"):
-            // The board's global buffer, the memory's pads and their delay controller, and the tile's own memories are
-            // written beside the RTL and listed in the emitted list (one pads module per pin count).
             assert(fileList.contains("Bufg.sv"))
             assert(fileList.contains("Ddr3IdelayCtrl.sv"))
             assert(fileList.contains("Ddr3DqPads.sv"))
             assert(fileList.contains("Ddr3DqsPads.sv"))
             assert(fileList.contains("Ddr3SdrPads15.sv"))
             assert(fileList.contains("Ddr3LevelPads.sv"))
-            assert(fileList.exists(_.startsWith("SyncRam_")))
+            for ram <- """SyncRam_\w+""".r.findAllIn(sv).toSet do assert(fileList.contains(s"$ram.sv"))
+
+        test("the baseline BTB keeps the payload read off the redirect path"):
+            val btb = moduleText("Btb")
+            assert(!btb.contains("SyncRam_"), btb.contains("readPc[3:2]"))
 
         test("a dump that keeps no probe carries no probe wire and no debug artifacts"):
             val quietSv = lowerTop(Seq.empty)
@@ -642,3 +658,87 @@ object LxbArtix7ElaborateTest extends TestSuite:
             assert(Ila.table.names == Seq("finished"))
             assert(someSv.contains("probe_finished"))
             assert(!someSv.contains("probe_bootState"))
+
+        test("non-default isa, profile and 120 MHz clock elaborate cleanly with a 7-output MMCM plan"):
+            val fast = TopParameter(Isa("riscv32im"), CoreProfile.Ppa, 120.0, Seq.empty)
+            val fastSv = lowerTop(fast)
+            assert(fastSv.contains("module Top("))
+            assert(fastSv.contains(".clk120_0"))
+            assert(Clocks.planned.head == ClockOut(120.0, 0.0))
+            assert(Clocks.planned.size == 7)
+            assert(!fastSv.contains("clk_wiz_core"))
+
+        test("160 MHz shares the 1200 MHz DDR VCO using only the first output's fractional divider"):
+            val grid = ClockOut(160.0, 0.0)
+            val outputs = grid +: clockPlan.outputs
+            val plan = ClockPlan(50.0, outputs)
+            val solution = ClockPrimitive.mmcmSolution(plan).get
+            assert(solution.inputDivide == 1, solution.mult == 24)
+            assert(solution.outputs.map(_.divide) == Seq(7.5, 12.0, 6.0, 6.0, 3.0, 3.0, 6.0))
+            assert(solution.outputs.map(_.phaseSteps) == Seq(0, 0, 0, 42, 0, 42, 168))
+            val integer = ClockPrimitive.mmcmSolution(ClockPlan(50.0, ClockOut(150.0, 0.0) +: clockPlan.outputs)).get
+            assert(integer.mult == 24, integer.outputs.head.divide == 8.0)
+            val fractionalOnly = ClockOut(128.0, 0.0)
+            assert(ClockPrimitive.mmcmSolution(ClockPlan(50.0, clockPlan.outputs :+ fractionalOnly)).isEmpty)
+            assert(ClockPrimitive.mmcmSolution(ClockPlan(50.0, ClockOut(128.0, 90.0) +: clockPlan.outputs)).isEmpty)
+            val sv = lowerTop(TopParameter(Isa("riscv32im"), CoreProfile.Baseline, grid.mhz, Seq.empty))
+            assert(Clocks.planned == outputs, Clocks.independentCore.isEmpty, !sv.contains("clk_wiz_core"))
+            val dir = os.temp.dir(prefix = "nzea-shared-mmcm")
+            try
+                DumpRegistry.emitAll(dir)
+                assert(os.read.lines(dir / "ipfiles.f") == Seq("ip_clk_wiz_0.tcl"))
+                val tcl = os.read(dir / "ip_clk_wiz_0.tcl")
+                assert(tcl.contains("CONFIG.PRIM_SOURCE {No_buffer}"), tcl.contains("CONFIG.OVERRIDE_MMCM {true}"))
+                assert(tcl.contains("CONFIG.MMCM_DIVCLK_DIVIDE {1}"), tcl.contains("CONFIG.MMCM_CLKFBOUT_MULT_F {24}"))
+                assert(tcl.contains("CONFIG.MMCM_CLKOUT0_DIVIDE_F {7.5}"))
+                for (divide, i) <- Seq(12, 6, 6, 3, 3, 6).zipWithIndex do
+                    assert(tcl.contains(s"CONFIG.MMCM_CLKOUT${i + 1}_DIVIDE {$divide}"))
+            finally os.remove.all(dir)
+
+        test("133 MHz uses fractional core counters without changing the DDR grid"):
+            val grid = ClockOut(133.0, 0.0)
+            assert(ClockPrimitive.fractionalCore(ClockPlan(50.0, Seq(grid))).contains((1, 16.625, 6.25)))
+            assert(ClockPrimitive.fractionalCore(ClockPlan(50.0, Seq(ClockOut(133.001, 0.0)))).isEmpty)
+            val sv = lowerTop(TopParameter(Isa("riscv32im"), CoreProfile.Baseline, grid.mhz, Seq.empty))
+            assert(sv.contains(".clk133_0"), Clocks.independentCore.contains(grid), Clocks.planned == clockPlan.outputs)
+            val dir = os.temp.dir(prefix = "nzea-core-mmcm")
+            try
+                DumpRegistry.emitAll(dir)
+                val core = os.read(dir / "ip_clk_wiz_core.tcl")
+                assert(core.contains("CONFIG.PRIMITIVE {MMCM}"))
+                assert(core.contains("CONFIG.MMCM_CLKFBOUT_MULT_F {16.625}"))
+                assert(core.contains("CONFIG.MMCM_CLKOUT0_DIVIDE_F {6.25}"))
+                assert(os.read(dir / "ip_clk_wiz_0.tcl").contains("CONFIG.MMCM_CLKFBOUT_MULT_F {24}"))
+            finally os.remove.all(dir)
+
+        test("125 MHz uses a buffered core PLL without splitting DDR phases or duplicating IP lists"):
+            val fastSv = lowerTop(TopParameter(Isa("riscv32im"), CoreProfile.Baseline, 125.0, Seq.empty))
+            assert(Clocks.planned == clockPlan.outputs)
+            assert(Clocks.outputName(ClockOut(125.0, 0.0)) == "clk_out1_clk_wiz_core")
+            assert(Clocks.outputName(ClockOut(200.0, 45.0)) == "clk_out3_clk_wiz_0")
+            assert(fastSv.contains("clk_wiz_core corePll ("))
+            assert(fastSv.matches("(?s).*\\.clk_in1\\s+\\(_clk50Buffer_O\\).*"))
+            for port <- Seq("clk125_0", "nearClock", "clock") do
+                assert(fastSv.matches(s"(?s).*\\.$port\\s+\\(_corePll_clk_out1\\).*"))
+            val dir = os.temp.dir(prefix = "nzea-core-pll")
+            try
+                DumpRegistry.emitAll(dir)
+                val names = Seq("clk_wiz_core", "clk_wiz_0")
+                assert(os.read.lines(dir / "ipfiles.f") == names.map(n => s"ip_$n.tcl"))
+                assert(os.read.lines(dir / "simfiles.f") == names.map(n => s"$n/${n}_sim_netlist.v"))
+                val cdc = nzea_fpga.logic.BusCdcXdc.text(syncStages = 2)
+                assert(
+                    cdc.contains("set_max_delay 5.0 -datapath_only -from [get_cells -hierarchical {*nearReqPayload_")
+                )
+                assert(cdc.contains("set_max_delay 8.0 -datapath_only -from [get_cells -hierarchical {*farRespHeld_"))
+                assert(!cdc.contains("set_multicycle_path"))
+                val ddr = os.read(dir / "ip_clk_wiz_0.tcl")
+                assert(ddr.contains("CONFIG.PRIM_SOURCE {No_buffer}"))
+                assert(ddr.contains("CONFIG.MMCM_CLKFBOUT_MULT_F {24}"))
+                assert(ddr.contains("CONFIG.MMCM_CLKOUT2_DIVIDE {6}"))
+                assert(ddr.contains("CONFIG.MMCM_CLKOUT3_DIVIDE {3}"))
+                val tcl = os.read(dir / "ip_clk_wiz_core.tcl")
+                assert(tcl.contains("CONFIG.PRIMITIVE {PLL}"))
+                assert(tcl.contains("CONFIG.PRIM_SOURCE {No_buffer}"))
+                assert(tcl.contains("CONFIG.CLKOUT1_REQUESTED_OUT_FREQ {125.000}"))
+            finally os.remove.all(dir)

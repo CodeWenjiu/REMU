@@ -94,7 +94,7 @@ object Div extends Generator[DivParameter, DivLayers, DivIO, DivProbe]:
 
         def negate(x: Referable[UInt]): Node[UInt] =
             val xBits: Node[Bits] = Node(x.asBits)
-            prefixAdder((~xBits).asUInt, BigInt(0).U(width), true.B, width)
+            addWrap((~xBits).asUInt, 1.U(width), width)
 
         val u = io.in
         val aBits: Node[Bits] = Node(u.opA.asBits)

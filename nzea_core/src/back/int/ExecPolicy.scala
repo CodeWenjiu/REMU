@@ -4,7 +4,7 @@ import mainargs.TokensReader
 import upickle.default.{readwriter, ReadWriter}
 
 enum AluStyle:
-    case Fast, Compact
+    case Fast, Compact, Carry
 
     def name: String = toString.toLowerCase
 
@@ -28,11 +28,13 @@ object AluStyle:
 enum MulStyle(val stages: Int, val pipelined: Boolean):
     case DeepPipe extends MulStyle(3, true)
     case Balanced extends MulStyle(3, true)
+    case Dsp extends MulStyle(3, true)
     case Iterative extends MulStyle(0, false)
 
     def name: String = this match
         case DeepPipe  => "deep-pipe"
         case Balanced  => "balanced"
+        case Dsp       => "dsp"
         case Iterative => "iterative"
 
 object MulStyle:

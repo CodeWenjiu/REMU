@@ -18,7 +18,7 @@ import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
   * The window holds a control register and the aggregates the harness reads afterwards:
   *
   * {{{
-  *   +0x0  write  START: the running counter clears and runs
+  *   +0x0  write  START: begin a new interval
   *   +0x4  write  STOP:  latch the interval and fold it into the aggregates
   *   +0x8  read   steps
   *   +0xc  read   last interval, in cycles
@@ -36,8 +36,8 @@ import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
   * aggregates; a median or p99 is then computed off the counters, at the resolution the buckets give.
   *
   * The interval is the number of cycles between the two stores as the device sees them. Both stores travel the same bus
-  * path, so their equal latency cancels; `last` is one more than the register's value because the start cycle itself
-  * counts. The first pair after reset is warmup and is dropped from the aggregates and the histogram.
+  * path, so their equal latency cancels. START seeds the interval with one: a STOP on the next cycle must record one
+  * without putting an increment ahead of the comparison and sum. The first pair after reset is dropped as warmup.
   */
 case class BenchTimerParameter(
     addrWidth: Int,
@@ -87,8 +87,10 @@ object BenchTimer extends Generator[BenchTimerParameter, BenchTimerLayers, Bench
         val wide = StatBox.Width
 
         val running = RegInit(false.B)
+        val seed = RegInit(false.B)
         val warm = RegInit(true.B)
-        val count = RegInit(0.U(wide))
+        val counter = RegInit(1.U(wide))
+        val interval = seed ? (1.U(wide), counter)
         val steps = RegInit(0.U(wide))
         val last = RegInit(0.U(wide))
         val maxCycles = RegInit(0.U(wide))
@@ -96,6 +98,7 @@ object BenchTimer extends Generator[BenchTimerParameter, BenchTimerLayers, Bench
         val sum = RegInit(0.U(wide))
 
         val respValid = RegInit(false.B)
+        val respWrite = RegInit(false.B)
         val respData = RegInit(0.U(width))
         val respUser = RegInit(0.U(parameter.userWidth))
         val respId = RegInit(0.U(parameter.idWidth))
@@ -104,32 +107,34 @@ object BenchTimer extends Generator[BenchTimerParameter, BenchTimerLayers, Bench
         val fire = io.bus.req.valid & io.bus.req.ready
         val offset = subWrap(io.bus.req.bits.addr, BigInt(parameter.base).U(parameter.addrWidth), parameter.addrWidth)
         val isWrite = io.bus.req.bits.wen
-        val interval = addWrap(count, 1.U(wide), wide)
+        def writeAt(offset: Int): Node[Bool] =
+            dontTouch(isWrite & (io.bus.req.bits.addr === (BigInt(parameter.base) + offset).U(parameter.addrWidth)))
+        val start = fire & writeAt(0)
+        val stopWrite = writeAt(4)
+        val stop = fire & stopWrite
+        val measured = fire & dontTouch(stopWrite & !warm)
+        val raiseMax = seed ? (maxCycles === 0.U(wide), counter > maxCycles)
+        val lowerMin = seed ? (minCycles > 1.U(wide), counter < minCycles)
 
-        when(running) {
-            count := addWrap(count, 1.U(wide), wide)
+        seed := start
+        when(running | seed) {
+            counter := addWrap(interval, 1.U(wide), wide)
         }
 
-        when(fire & isWrite) {
-            when(offset === 0.U(parameter.addrWidth)) {
-                running := true.B
-                count := 0.U(wide)
-            }.otherwise {
-                when(offset === 4.U(parameter.addrWidth)) {
-                    running := false.B
-                    // The first interval after reset is warmup (cold caches, cold branch history); it is dropped
-                    // here so the aggregates are the same distribution a host would keep.
-                    when(warm) {
-                        warm := false.B
-                    }.otherwise {
-                        last := interval
-                        steps := addWrap(steps, 1.U(wide), wide)
-                        sum := addWrap(sum, interval, wide)
-                        maxCycles := (interval > maxCycles) ? (interval, maxCycles)
-                        minCycles := (interval < minCycles) ? (interval, minCycles)
-                    }
-                }
-            }
+        when(start) {
+            running := true.B
+        }
+
+        when(stop) {
+            running := false.B
+            warm := false.B
+        }
+        when(measured) {
+            last := interval
+            steps := addWrap(steps, 1.U(wide), wide)
+            sum := addWrap(sum, interval, wide)
+            when(raiseMax) { maxCycles := interval }
+            when(lowerMin) { minCycles := interval }
         }
 
         val index = Node(offset.asBits).bits(4, 2).asUInt
@@ -141,7 +146,8 @@ object BenchTimer extends Generator[BenchTimerParameter, BenchTimerLayers, Bench
 
         when(fire) {
             respValid := true.B
-            respData := isWrite ? (0.U(width), readData)
+            respWrite := isWrite
+            respData := readData
             respUser := io.bus.req.bits.user
             respId := io.bus.req.bits.id
         }.otherwise {
@@ -151,15 +157,15 @@ object BenchTimer extends Generator[BenchTimerParameter, BenchTimerLayers, Bench
         }
 
         io.bus.resp.valid := respValid
-        io.bus.resp.bits.data := respData
+        io.bus.resp.bits.data := respWrite ? (0.U(width), respData)
         io.bus.resp.bits.user := respUser
         io.bus.resp.bits.id := respId
 
         if parameter.flow.counters then
             val stats = parameter.stats
-            val measured = fire & isWrite & (offset === 4.U(parameter.addrWidth)) & !warm
-            val bucket = (0 until Buckets).foldLeft[Referable[UInt]](0.U(5)): (acc, index) =>
-                (interval >= (BigInt(1) << index).U(wide)) ? (index.U(5), acc)
+            val countBucket = (0 until Buckets).foldLeft[Referable[UInt]](0.U(5)): (acc, index) =>
+                (counter >= (BigInt(1) << index).U(wide)) ? (index.U(5), acc)
+            val bucket = seed ? (0.U(5), countBucket)
 
             val stepsStat = stats.stat("steps", BusRegions.Bus, "control steps the timer recorded")
             stepsStat.set(true.B, steps)

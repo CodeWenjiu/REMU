@@ -8,7 +8,10 @@ import utest.*
 object AddressMapTest extends TestSuite:
 
     private val map = AddressMap(
-        masters = Seq(MasterPort("ibus", userWidth = 20, idWidth = 1), MasterPort("dbus", userWidth = 24, idWidth = 1)),
+        masters = Seq(
+            MasterPort("ibus", userWidth = 20, idWidth = 1, fetch = true),
+            MasterPort("dbus", userWidth = 24, idWidth = 1, fetch = false)
+        ),
         slaves = Seq(
             SlavePort(
                 "ram",
@@ -47,7 +50,7 @@ object AddressMapTest extends TestSuite:
         test("windows must not overlap; the duplicate is named"):
             val e = intercept[IllegalArgumentException]:
                 AddressMap(
-                    masters = Seq(MasterPort("m", 8, 1)),
+                    masters = Seq(MasterPort("m", 8, 1, fetch = false)),
                     slaves = Seq(
                         SlavePort("a", AddrRange(0x1000, 0x1000), SlaveKind.Memory),
                         SlavePort("b", AddrRange(0x1800, 0x1000), SlaveKind.Memory)

@@ -9,11 +9,17 @@ import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.isa.Gpr
+import nzea_rtl.stdlib.{AsyncRam, AsyncRamParameter}
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
 class ArfWrite(width: Int) extends Bundle:
     val index = Aligned(UInt(Gpr.indexWidth))
     val data = Aligned(UInt(width))
+
+class ArfLookup extends Bundle:
+    val advance = Aligned(Bool())
+    val rs1 = Aligned(UInt(Gpr.indexWidth))
+    val rs2 = Aligned(UInt(Gpr.indexWidth))
 
 class ArfReadPort(width: Int) extends Bundle:
     val index = Flipped(UInt(Gpr.indexWidth))
@@ -31,6 +37,7 @@ class ArfIO(parameter: ArfParameter) extends HWBundle(parameter):
     val clock = Flipped(Clock())
     val resetN = Flipped(Reset())
     val write = Flipped(ValidIO(new ArfWrite(width)))
+    val lookup = Flipped(new ArfLookup)
     val rs1 = Aligned(new ArfReadPort(width))
     val rs2 = Aligned(new ArfReadPort(width))
 
@@ -54,19 +61,27 @@ object Arf extends Generator[ArfParameter, ArfLayers, ArfIO, ArfProbe]:
 
         val width = parameter.width
 
-        // x0 is the hardwired zero: the file holds x1..x31, so no flop is allocated for a register the decoder cannot
-        // name. Every slot starts defined so the four-state sim sees the same reset state as the reference model.
-        val xregs = Reg(Vec(Gpr.depth - 1, UInt(width)))
-        val gprs = (0.U(width) +: (0 until Gpr.depth - 1).map(index => xregs.ref(index))).toVec
+        // Resetting the data array prevents LUTRAM inference. A simultaneous write still wins for its own row.
+        val written = Reg(Vec(Gpr.depth - 1, Bool()))
+        val valid = (false.B +: (0 until Gpr.depth - 1).map(index => written.ref(index))).toVec
+        val write = io.write.valid & (io.write.bits.index =/= 0.U(Gpr.indexWidth))
+        for index <- 1 until Gpr.depth do
+            when(!io.resetN.asBool) { written(index - 1) := false.B }
+            when(write & (io.write.bits.index === index.U(Gpr.indexWidth))) { written(index - 1) := true.B }
 
-        when(!io.resetN.asBool) {
-            for index <- 0 until Gpr.depth - 1 do xregs(index) := 0.U(width)
-        }
+        def read(port: Referable[ArfReadPort], next: Referable[UInt]): Unit =
+            // ID/IS can stall across a commit. Its cached validity must then follow the held row, not decode.
+            val present = Reg(Bool())
+            val arriving = (io.resetN.asBool & valid.ref(next)) | (write & (io.write.bits.index === next))
+            val held = (io.resetN.asBool & present) | (write & (io.write.bits.index === port.index))
+            present := io.lookup.advance ? (arriving, held)
+            val ram = AsyncRam.instantiate(AsyncRamParameter(width, Gpr.depth))
+            ram.io.clock := io.clock
+            ram.io.w_en := write
+            ram.io.w_addr := io.write.bits.index
+            ram.io.w_data := io.write.bits.data
+            ram.io.r_addr := port.index
+            port.data := present ? (ram.io.r_data, 0.U(width))
 
-        when(io.write.valid & (io.write.bits.index =/= 0.U(Gpr.indexWidth))) {
-            for index <- 0 until Gpr.depth - 1 do
-                when(io.write.bits.index === (index + 1).U(Gpr.indexWidth)) { xregs(index) := io.write.bits.data }
-        }
-
-        io.rs1.data := gprs.ref(io.rs1.index)
-        io.rs2.data := gprs.ref(io.rs2.index)
+        read(io.rs1, io.lookup.rs1)
+        read(io.rs2, io.lookup.rs2)

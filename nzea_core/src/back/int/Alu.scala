@@ -96,6 +96,9 @@ object Alu extends Generator[AluParameter, AluLayers, AluIO, AluProbe]:
 
         val signDiff: Referable[Bool] = aBitsFull.bit(width - 1) ^ bBits.bit(width - 1)
 
+        def reverseBits(x: Node[Bits]): Node[Bits] =
+            (0 until width).map(i => x.bit(i).asBits).reduce(_ ## _)
+
         val (add, sub, sll, srl, sra, slt, sltu): (
             Node[UInt],
             Node[UInt],
@@ -135,10 +138,7 @@ object Alu extends Generator[AluParameter, AluLayers, AluIO, AluProbe]:
                 )
                 (addF, subF, sllF, srlF, sraF, sltF, sltuF)
 
-            case AluStyle.Compact =>
-                def reverseBits(x: Node[Bits]): Node[Bits] =
-                    (0 until width).map(i => x.bit(i).asBits).reduce(_ ## _)
-
+            case AluStyle.Compact | AluStyle.Carry =>
                 val isSll: Referable[Bool] =
                     opBits.bit(AluOp.Sll.ordinal) | (if hasWord then opBits.bit(AluOp.Sllw.ordinal) else false.B)
                 val isSra: Referable[Bool] =
@@ -146,7 +146,8 @@ object Alu extends Generator[AluParameter, AluLayers, AluIO, AluProbe]:
                 val shiftSign: Referable[Bool] =
                     if hasWord then wordSel ? (aBitsFull.bit(wordWidth - 1), aBitsFull.bit(width - 1))
                     else aBitsFull.bit(width - 1)
-                val fillBit: Node[Bool] = Node(!isSll & isSra & shiftSign)
+                val splitShift = parameter.style == AluStyle.Carry && !hasWord
+                val fillBit: Node[Bool] = Node(if splitShift then isSra & shiftSign else !isSll & isSra & shiftSign)
                 val shiftRightSrc: Node[Bits] =
                     if hasWord then
                         wordSel ? (
@@ -155,32 +156,55 @@ object Alu extends Generator[AluParameter, AluLayers, AluIO, AluProbe]:
                             aBitsFull
                         )
                     else aBitsFull
-                val shiftIn: Node[Bits] = isSll ? (reverseBits(aBits), shiftRightSrc)
+                val shiftIn: Node[Bits] = if splitShift then shiftRightSrc else isSll ? (reverseBits(aBits), shiftRightSrc)
                 val shamtBits: Node[Bits] = Node(shamt.asBits)
-                val shiftedRight: Node[Bits] = (0 until log2Ceil(width)).foldLeft(shiftIn) { (cur, stage) =>
+                val stages = if splitShift then (0 until log2Ceil(width)).reverse else 0 until log2Ceil(width)
+                val shiftedRight = stages.foldLeft(shiftIn) { (cur, stage) =>
                     val dist = 1 << stage
-                    val next: Node[Bits] = Node(fill(dist, fillBit) ## cur.bits(width - 1, dist))
+                    val next = Node(fill(dist, fillBit) ## cur.bits(width - 1, dist))
                     shamtBits.bit(stage) ? (next, cur)
                 }
-                val sllC: Node[UInt] = reverseBits(shiftedRight).asUInt
-                val srC: Node[UInt] = shiftedRight.asUInt
+                val (sllC, srC) =
+                    if splitShift then
+                        val left = stages.foldLeft(aBits) { (cur, stage) =>
+                            val dist = 1 << stage
+                            val next = Node(cur.bits(width - 1 - dist, 0) ## 0.B(dist))
+                            shamtBits.bit(stage) ? (next, cur)
+                        }
+                        (left.asUInt, shiftedRight.asUInt)
+                    else (reverseBits(shiftedRight).asUInt, shiftedRight.asUInt)
 
-                val isSub: Referable[Bool] =
-                    opBits.bit(AluOp.Sub.ordinal) | (if hasWord then opBits.bit(AluOp.Subw.ordinal) else false.B)
-                val isCmp: Referable[Bool] = opBits.bit(AluOp.Slt.ordinal) | opBits.bit(AluOp.Sltu.ordinal)
-                val doSub: Node[Bool] = Node(isSub | isCmp)
-                val bEff: Node[UInt] = doSub ? (Node(~bBits).asUInt, io.in.opB)
-                val (addSub, carryOut) = prefixAdderCarry(io.in.opA, bEff, doSub, width)
-                val unsignedLt: Node[Bool] = Node(!carryOut)
+                val (addC, subC, unsignedLt) =
+                    if parameter.style == AluStyle.Carry then
+                        val sum =
+                            if width == 32 then
+                                val loA = aBitsFull.bits(15, 0).pad(17).asUInt
+                                val loB = bBits.bits(15, 0).pad(17).asUInt
+                                val lo = addWrap(loA, loB, 17).asBits
+                                val hiA = aBitsFull.bits(31, 16).asUInt
+                                val hiB = bBits.bits(31, 16)
+                                val withoutCarry = addWrap(hiA, hiB.asUInt, 16)
+                                // Subtracting the complement folds the speculative +1 into the same carry chain.
+                                val withCarry = subWrap(hiA, Node(~hiB).asUInt, 16)
+                                val hi = lo.bit(16) ? (withCarry, withoutCarry)
+                                (hi.asBits ## lo.bits(15, 0)).asUInt
+                            else addWrap(io.in.opA, io.in.opB, width)
+                        val diff = subWrap(aBitsFull.pad(width + 1).asUInt, bBits.pad(width + 1).asUInt, width + 1)
+                        val bits = Node(diff.asBits)
+                        (sum, bits.bits(width - 1, 0).asUInt, bits.bit(width))
+                    else
+                        val isSub: Referable[Bool] =
+                            opBits.bit(AluOp.Sub.ordinal) | (if hasWord then opBits.bit(AluOp.Subw.ordinal)
+                                                             else false.B)
+                        val isCmp: Referable[Bool] = opBits.bit(AluOp.Slt.ordinal) | opBits.bit(AluOp.Sltu.ordinal)
+                        val doSub: Node[Bool] = Node(isSub | isCmp)
+                        val bEff: Node[UInt] = doSub ? (Node(~bBits).asUInt, io.in.opB)
+                        val (addSub, carryOut) = prefixAdderCarry(io.in.opA, bEff, doSub, width)
+                        (addSub, addSub, Node(!carryOut))
                 val sltuC = Node(BigInt(0).B(width - 1) ## unsignedLt.asBits)
                 val sltC = Node(BigInt(0).B(width - 1) ## (signDiff ? (aBitsFull.bit(width - 1), unsignedLt)).asBits)
-                (addSub, addSub, sllC, srC, srC, sltC, sltuC)
+                (addC, subC, sllC, srC, srC, sltC, sltuC)
 
-        // The result: one flat one-hot select. No group/class decode sits between the values and the select — every
-        // value is built and gated by its own bit, and the gates are ORed as one balanced tree: one selection cone
-        // where a group mux feeding a class mux made two, and the execute loop's src-to-src bypass cone is exactly
-        // where those two cones landed, in series. The word forms reuse their base twin's value sign-extended from
-        // bit 31 — wiring, not gates — which retires the result-side word mux.
         val signExtWord: Referable[Bits] => Node[Bits] =
             v => Node(fill(width - wordWidth, v.bit(wordWidth - 1)) ## v.bits(wordWidth - 1, 0))
         val values: Seq[Referable[Bits]] =
@@ -205,4 +229,14 @@ object Alu extends Generator[AluParameter, AluLayers, AluIO, AluProbe]:
             "the flat select reads the op field positionally; a gated set must only drop a trailing block"
         )
         io.sum := add
-        io.data := mux1H(opBits.asUInt, values, width).asUInt
+        if parameter.style == AluStyle.Carry && !hasWord then
+            val arithmetic = mux1H(opBits.bits(1, 0).asUInt, values.take(2), width)
+            val logic = mux1H(opBits.bits(4, 2).asUInt, values.slice(2, 5), width)
+            val cmp = mux1H(opBits.bits(9, 8).asUInt, values.drop(8), width)
+            val left = opBits.bit(AluOp.Sll.ordinal)
+            val right = opBits.bit(AluOp.Srl.ordinal) | opBits.bit(AluOp.Sra.ordinal)
+            // A multi-hot input also exposes the reversed left result on the shared right port.
+            val shifts = (fill(width, left) & sll.asBits) | (fill(width, !left & right) & srl.asBits) |
+                (fill(width, left & right) & reverseBits(Node(sll.asBits)))
+            io.data := (arithmetic | dontTouch(logic | cmp) | shifts).asUInt
+        else io.data := mux1H(opBits.asUInt, values, width).asUInt

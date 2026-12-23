@@ -29,6 +29,8 @@ def main [] {
                 cd $out
                 ^iverilog -g2012 -s local_ram_tb -o local_ram.vvp -f filelist.f ($here | path join local_ram_tb.sv)
                 run-test local_ram local_ram.log 4 '^LocalRam PASS'
+                ^iverilog -g2012 -s fetch_order_tb -o fetch_order.vvp -f filelist.f ($here | path join fetch_order_tb.sv)
+                run-test fetch_order fetch_order.log 4 '^FetchOrder PASS'
             }
         }
         for name in [tcm_step tcm_irq] { check-program $name $out ($cached | into int) }

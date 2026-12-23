@@ -31,11 +31,9 @@ enum BufferPolicy:
   * ([[BufferPolicy]]) the shape. The registers land in the caller's scope, named after `name` (`<name>Valid`,
   * `<name>Head`/`<name>Tail`), so waveforms, event files and timing reports read them as the boundary they are.
   *
-  * `flush` is the caller's statement that what this buffer holds is speculative: held requests are dropped and nothing
-  * held is presented, because the stream that made them is gone. It is the caller's promise to make — a dropped request
-  * is never answered, which leaves no one waiting only if the caller is the one that would have given up on the answer
-  * anyway. A fetch may say it (the redirect's epoch already digests its responses); a store may not (its write is the
-  * only copy).
+  * A flush discards speculative requests at the edge. A Slice also withdraws its offer combinationally. A Skid must not
+  * put the redirect on the fabric's valid path: its head can still transfer on that edge. The caller must drain that
+  * response by epoch, just like an earlier accepted fetch. Writes must never use flush.
   */
 def bufferConnect[T <: HardwareDataType](
     in: Referable[DecoupledIO[T]],
@@ -54,8 +52,6 @@ def bufferConnect[T <: HardwareDataType](
     sourcecode.Line,
     InstanceContext
 ): Unit =
-    // A flush is one cycle's event, and the buffer's state is what it drops: a request accepted this cycle never leaves
-    // the buffer's register, so it dies with the rest, and one already presented is withdrawn (`out.valid`).
     val flushing = flush.getOrElse(false.B)
     policy match
         case BufferPolicy.Slice =>
@@ -99,32 +95,25 @@ def bufferConnect[T <: HardwareDataType](
                 given sourcecode.Name.Machine = sourcecode.Name.Machine(s"${name}Tail")
                 Reg(in.bits.getType)
 
-            // Ready is `!full` — the buffer's own state — so the producer's fire never waits on the fabric.
-            val full = headValid & tailValid
-            in.ready := !full
-            out.valid := headValid & !flushing
+            in.ready := !tailValid
+            out.valid := headValid
             out.bits :<= headBits
 
-            // Payload writes to invalidated slots are harmless. Only the valid bits need the late redirect.
-            val push = in.valid & in.ready
-            val shift = headValid & out.ready
-            val fillHead = !headValid | shift
-            when(shift & tailValid) { headBits :<= tailBits }.otherwise {
-                when(push & fillHead) { headBits :<= in.bits }
-            }
-            when(push & !fillHead) { tailBits :<= in.bits }
-            headValid := !flushing & (push | (headValid & !shift) | tailValid)
-            tailValid := !flushing & !shift & (tailValid | (push & headValid))
+            // A free slot can sample a bubble. Only the valid bits need the late offer and redirect.
+            when(!headValid | out.ready) { headBits :<= (tailValid ? (tailBits, in.bits)) }
+            when(!tailValid) { tailBits :<= in.bits }
+            headValid := !flushing & (in.valid | (headValid & !out.ready) | tailValid)
+            tailValid := !flushing & !out.ready & (tailValid | (in.valid & headValid))
 
 /** The boundary register on a bus's response channel — the mirror of [[bufferConnect]].
   *
   * A response's producer is the slave, and the answer it hands over must not wait on the consumer: an in-order core's
-  * readiness is the whole pipeline's back-pressure cone, and a slave whose own handover — a cache's promote, an engine's
-  * ack — reads it would drag that cone into the slave's arbitration. So `in.ready` is the buffer's own state (`!full`),
-  * two entries absorb a consumer's stall, and an answer that finds the buffer empty bypasses it, which keeps the common
-  * case at the same latency. A response is never speculative, so there is no flush.
+  * readiness is the whole pipeline's back-pressure cone, and a slave whose own handover — a cache's promote, an
+  * engine's ack — reads it would drag that cone into the slave's arbitration. So `in.ready` is the buffer's own state
+  * (`!full`), two entries absorb a consumer's stall, and an answer that finds the buffer empty bypasses it, which keeps
+  * the common case at the same latency. A response is never speculative, so there is no flush.
   *
-  * Consumer readiness reaches only the occupancy flags and pointers. The registered read pointer selects the payload.
+  * Bypassing advances both pointers. This keeps the consumer's ready off the slot writes, including their clock gates.
   */
 def responseConnect[T <: HardwareDataType](
     in: Referable[DecoupledIO[T]],
@@ -162,12 +151,10 @@ def responseConnect[T <: HardwareDataType](
 
     val empty = !occupied
     in.ready := !full
-    // An answer that finds the buffer empty goes straight out; one that does not is deposited and delivered later.
-    val bypass = in.valid & empty & out.ready
-    out.valid := !empty | (in.valid & empty)
+    out.valid := occupied | in.valid
     out.bits :<= (empty ? (in.bits, (rdPtr ? (slot1, slot0))))
-    val push = in.valid & in.ready & !bypass
-    val pop = !empty & out.ready
+    val push = in.valid & in.ready
+    val pop = out.valid & out.ready
 
     when(push) {
         when(wrPtr) { slot1 :<= in.bits }.otherwise { slot0 :<= in.bits }

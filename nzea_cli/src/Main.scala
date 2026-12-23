@@ -43,7 +43,7 @@ case class CliArgs(
     flow: RtlFlow = CliArgs.coreBaseline.flow,
     @arg(doc = "the design's clock, in Hz; the UART and CLINT derive their timing from it")
     clockHz: Int = CliArgs.tileBaseline.clockHz,
-    @arg(doc = "core or tile optimization profile: baseline, area, ppa, freq or ipc")
+    @arg(doc = "core, tile or fpga optimization profile: baseline, area, ppa, freq or ipc")
     profile: CoreProfile = CoreProfile.Baseline,
     @arg(doc = "forwarding depth: none, commit or execute (overrides --profile)")
     bypass: Option[BypassLevel] = None,
@@ -77,6 +77,7 @@ case class CliArgs(
         CacheChoice.of(CliArgs.tileBaseline.dcache),
     @arg(doc = "enable 32 KiB ITCM and 16 KiB DTCM on tile") tcm: Boolean = CliArgs.tileBaseline.tcm,
     @arg(doc = "the FPGA board (--target fpga)") board: String = "lxb_artix7",
+    @arg(doc = "core clock frequency in MHz (--target fpga)") clockMHz: Double = 100.0,
     @arg(doc = "probe names or globs to keep in an fpga dump; empty keeps none (--target fpga)") probes: String = "",
     @arg(doc = "output dir; defaults to build/<target>/<platform>/<isa>") outDir: String = ""
 ):
@@ -159,8 +160,8 @@ object Main:
     def main(args: Array[String]): Unit =
         val cli = ParserForClass[CliArgs].constructOrExit(args.toSeq)
         require(
-            cli.profile == CoreProfile.Baseline || cli.target == "core" || cli.target == "tile",
-            "--profile requires --target core or tile"
+            cli.profile == CoreProfile.Baseline || cli.target == "core" || cli.target == "tile" || cli.target == "fpga",
+            "--profile requires --target core, tile or fpga"
         )
         require(
             cli.bypass.isEmpty || cli.target == "core" || cli.target == "tile",
@@ -221,11 +222,11 @@ object Main:
     private def dumpFpga(cli: CliArgs, outDir: os.Path): Unit =
         require(cli.board == "lxb_artix7", s"unknown --board '${cli.board}' (ported: lxb_artix7)")
         val probes = cli.probes.split(",").iterator.map(_.trim).filter(_.nonEmpty).toSeq
-        val parameter = TopParameter(probes)
+        val parameter = TopParameter(cli.config.core.isa, cli.profile, cli.clockMHz, probes)
         FpgaElaborate.withLinked(parameter): circuit =>
             Elaborate.verilogInto(circuit, outDir, Lowering.of(RtlFlow.Yosys))
             DumpRegistry.emitAll(outDir)
-        println(s"elaborated fpga:${cli.board} into $outDir")
+        println(s"elaborated fpga:${cli.board}:${cli.isaName} (profile=${cli.profile.name}, clock=${cli.clockMHz} MHz) into $outDir")
 
     /** The counter schema, written beside the RTL it belongs to: a simulator reads the counters through VPI and
       * interprets them through the schema. It is the one artifact that stays in the CLI's hands, because it is the one

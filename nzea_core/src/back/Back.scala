@@ -11,11 +11,11 @@ import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.back.int.{ExecPolicy, IntPath, IntPathParameter}
 import nzea_core.back.mem.{MemPath, MemPathParameter, MemPolicy}
 import nzea_core.config.{BpuConfig, BypassLevel, CoreConfig, CsrPath, PowerPolicy}
-import nzea_core.isa.Isa
+import nzea_core.isa.{Backend, Isa}
 import nzea_core.stats.Regions
 import nzea_rtl.RtlFlow
 import nzea_rtl.stat.StatScope
-import nzea_rtl.stdlib.{pipelineConnect, FlushBus, FlushHandover, ForwardOffer}
+import nzea_rtl.stdlib.{fill, pipelineConnect, FlushBus, FlushHandover}
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
 case class BackParameter(
@@ -47,6 +47,7 @@ class BackIO(parameter: BackParameter) extends HWBundle(parameter):
     val resetN = Flipped(Reset())
 
     val moved = Flipped(Decoupled(new ExecSlot(parameter.config)))
+    val mem_offset = Flipped(UInt(Back.memOffsetWidth))
     val flush = Flipped(new FlushBus(width))
     val redirect = Aligned(new FlushBus(width))
     val retire = Aligned(Decoupled(new RetireEvent(width)))
@@ -75,6 +76,7 @@ object Back extends Generator[BackParameter, BackLayers, BackIO, BackProbe]:
 
     /** The block name the back's statistics are attributed to; the parent's scope takes it as a segment. */
     val Source: String = "back"
+    val memOffsetWidth: Int = 12
 
     def architecture(parameter: BackParameter) =
         val io = summon[Interface[BackIO]]
@@ -84,7 +86,7 @@ object Back extends Generator[BackParameter, BackLayers, BackIO, BackProbe]:
         val c = parameter.config
         val backStats = parameter.stats.child(Back.Source)
 
-        val dispatch = Dispatch.instantiate(DispatchParameter(c.isa, c.defaultPc, parameter.power))
+        val dispatch = Dispatch.instantiate(DispatchParameter(c.isa, c.defaultPc))
         val completion =
             Completion.instantiate(
                 CompletionParameter(
@@ -112,15 +114,18 @@ object Back extends Generator[BackParameter, BackLayers, BackIO, BackProbe]:
                 )
             )
         val mem = MemPath.instantiate(
-            MemPathParameter(c.isa, c.defaultPc, parameter.mmioRanges, parameter.mem, parameter.lsqDepth)
+            MemPathParameter(
+                c.isa,
+                c.defaultPc,
+                parameter.mmioRanges,
+                parameter.mem,
+                parameter.lsqDepth,
+                parameter.exec.alu
+            )
         )
 
-        dispatch.io.clock := io.clock
-        dispatch.io.resetN := io.resetN
         completion.io.clock := io.clock
         completion.io.resetN := io.resetN
-        forward.io.clock := io.clock
-        forward.io.resetN := io.resetN
         int.io.clock := io.clock
         int.io.resetN := io.resetN
         mem.io.clock := io.clock
@@ -154,6 +159,23 @@ object Back extends Generator[BackParameter, BackLayers, BackIO, BackProbe]:
         int.io.memDrained := mem.io.drained
         int.io.path :<>= dispatch.io.int
         mem.io.path :<>= dispatch.io.mem
+
+        // I/S offsets come from ID/IS, not the forwarded operand shared with integer instructions.
+        val offset = io.mem_offset.asBits
+        val signedOffset = (fill(c.width - memOffsetWidth, offset.bit(memOffsetWidth - 1)) ## offset).asUInt
+        if parameter.power.operandIsolation then
+            // Match the ISEX payload enable: fire would put the branch redirect back on all three operands.
+            val memSrc = Reg(io.moved.bits.src.getType)
+            when(io.moved.ready & (io.moved.bits.backend === Backend.MEM.lit.U(Backend.width))) {
+                memSrc.ref(0) := io.moved.bits.src.ref(0)
+                memSrc.ref(1) := signedOffset
+                memSrc.ref(2) := io.moved.bits.src.ref(2)
+            }
+            mem.io.path.issue.bits.src :<= memSrc
+        else
+            val memOffset = Reg(UInt(c.width))
+            when(io.moved.ready) { memOffset := signedOffset }
+            mem.io.path.issue.bits.src.ref(1) := memOffset
 
         completion.io.merged :<>= dispatch.io.merged
         completion.io.long.zip(int.io.long).foreach((queue, unit) => queue :<>= unit)

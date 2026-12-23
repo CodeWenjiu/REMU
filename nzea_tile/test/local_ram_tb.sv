@@ -2,16 +2,17 @@ module local_ram_tb;
     reg clock = 0, resetN = 0, req = 0, take = 0, write = 0, id = 0;
     reg [31:0] addr, data;
     reg [3:0] mask;
-    reg [101:0] tag;
+    localparam UserWidth = 6;
+    reg [UserWidth-1:0] tag;
     wire ready, valid, resp_id;
     wire [31:0] result;
-    wire [101:0] resp_tag;
+    wire [UserWidth-1:0] resp_tag;
     always #5 clock = !clock;
     LocalRam_32_32768 dut(.clock(clock), .resetN(resetN), .bus_req_valid(req), .bus_req_ready(ready),
         .bus_req_bits_addr(addr), .bus_req_bits_wdata(data), .bus_req_bits_wstrb(mask), .bus_req_bits_wen(write),
         .bus_req_bits_user(tag), .bus_req_bits_id(id), .bus_resp_valid(valid), .bus_resp_ready(take),
         .bus_resp_bits_data(result), .bus_resp_bits_user(resp_tag), .bus_resp_bits_id(resp_id));
-    task automatic check_response(input [31:0] value, input [101:0] user_tag, input response_id);
+    task automatic check_response(input [31:0] value, input [UserWidth-1:0] user_tag, input response_id);
         if ({valid, result, resp_tag, resp_id} !== {1'b1, value, user_tag, response_id})
             $fatal(1, "unexpected response %b %h %h %b", valid, result, resp_tag, resp_id);
     endtask

@@ -1,39 +1,77 @@
 module staged_order #(parameter XLEN = 32, EARLY = 0);
-    localparam U = 3*XLEN+6;
-    localparam [XLEN-1:0] A = 'h80000000, IRQ = A + 'h400;
-    localparam [31:0] BACK = 32'hfe000ee3;
+    localparam [XLEN-1:0] A = 'h80000000, IRQ = A + 'h400, WORD_MASK = ~(XLEN/8-1);
+    localparam [31:0] BACK = 32'hfe000ee3, NOP = 32'h00000013;
     reg clock = 0, resetN = 0, fetch = 0, valid = 0, ready = 1, flush = 0, issued = 0, train = 0, taken = 0;
-    reg [XLEN-1:0] restart = A, writer = A, data = BACK;
-    reg [U-1:0] response, younger;
-    wire [U-1:0] request;
-    wire [XLEN-1:0] prediction;
-    wire requesting, delivered;
+    reg [XLEN-1:0] restart = A, writer = A, data = 0;
+    reg [3:0] epoch = 0, response, branch, younger, stale, resumed;
+    wire [3:0] request;
+    wire [XLEN-1:0] addr, pc, prediction;
+    wire [31:0] inst;
+    wire [1:0] count;
+    wire requesting, resp_ready, delivered;
     always #5 clock = ~clock;
     Ifu dut(.clock(clock), .resetN(resetN), .ibus_req_ready(fetch), .ibus_req_valid(requesting),
-        .ibus_req_bits_user(request), .ibus_resp_valid(valid), .ibus_resp_bits_data(data),
+        .ibus_req_bits_addr(addr), .ibus_req_bits_user(request), .ibus_resp_ready(resp_ready),
+        .ibus_resp_valid(valid), .ibus_resp_bits_data(data),
         .ibus_resp_bits_user(response), .ibus_resp_bits_id(1'b0), .redirect_valid(flush),
         .redirect_next_pc(restart), .bp_update_valid(train), .bp_update_bits_conditional(1'b1),
-        .bp_update_bits_pc(writer), .bp_update_bits_taken(taken), .bp_update_bits_target(A-4),
+        .bp_update_bits_pc(writer), .bp_update_bits_taken(taken), .bp_update_bits_target(A-XLEN'(4)),
         .bp_update_bits_pht_count(2'b0), .issued(issued), .out_ready(ready), .out_valid(delivered),
-        .out_bits_next_pc(prediction));
+        .out_bits_pc(pc), .out_bits_inst(inst), .out_bits_next_pc(prediction), .out_bits_pht_count(count));
 
-    task automatic issue_fetch;
+    task automatic check_request(input [XLEN-1:0] at);
+        if (requesting !== 1 || addr !== (at & WORD_MASK) || request !== epoch)
+            $fatal(1, "fetch %h epoch=%h: valid=%b addr=%h user=%h", at, epoch, requesting, addr, request);
+    endtask
+
+    task automatic issue_fetch(input [XLEN-1:0] at, output [3:0] tag);
         begin
             fetch = 1;
-            #1;
-            if (!requesting || request[2*XLEN+4 +: XLEN] !== A || request[4 +: XLEN] !== A+4)
-                $fatal(1, "expected sequential fast prediction");
-            response = request;
+            @(posedge clock);
+            check_request(at);
+            tag = request;
             @(negedge clock);
             fetch = 0;
         end
     endtask
 
-    task automatic answer(input [XLEN-1:0] target);
+    task automatic redirect(input [XLEN-1:0] target);
         begin
-            valid = 1;
+            restart = target;
+            flush = 1;
+            @(negedge clock);
+            flush = 0;
+            epoch = epoch + 1'b1;
             #1;
-            if (delivered !== 1 || prediction !== target) $fatal(1, "got %h expected %h", prediction, target);
+            check_request(target);
+        end
+    endtask
+
+    task automatic answer(input [3:0] tag, input [XLEN-1:0] at, input [31:0] word,
+                          input [XLEN-1:0] target, input [1:0] expected_count);
+        begin
+            response = tag;
+            data = XLEN'(word) << ((XLEN == 64 && at[2]) ? 32 : 0);
+            valid = 1;
+            @(posedge clock);
+            if (resp_ready !== ready || delivered !== 1 || pc !== at || inst !== word ||
+                prediction !== target || count !== expected_count)
+                $fatal(1, "pc=%h inst=%h got=%h count=%h expected=%h count=%h ready=%b valid=%b",
+                    pc, inst, prediction, count, target, expected_count, resp_ready, delivered);
+            @(negedge clock);
+            if (ready) valid = 0;
+        end
+    endtask
+
+    task automatic discard(input [3:0] tag, input expect_request);
+        begin
+            response = tag;
+            data = {XLEN/32{NOP}};
+            valid = 1;
+            @(posedge clock);
+            if (resp_ready !== 1 || delivered !== 0 || request !== epoch || requesting !== expect_request)
+                $fatal(1, "bad restart handshake: epoch=%h response=%h requesting=%b delivered=%b",
+                    request, tag, requesting, delivered);
             @(negedge clock);
             valid = 0;
         end
@@ -42,14 +80,13 @@ module staged_order #(parameter XLEN = 32, EARLY = 0);
     initial begin
         repeat (2) @(negedge clock);
         resetN = 1;
-        issue_fetch();
-        answer(A+4);
+        issue_fetch(A, branch);
+        check_request(A+4);
+        answer(branch, A, BACK, A+4, 0);
         issued = 1;
         @(negedge clock);
         issued = 0;
-        flush = 1;
-        @(negedge clock);
-        flush = 0;
+        redirect(A);
         train = 1;
         taken = 1;
         @(negedge clock);
@@ -59,42 +96,54 @@ module staged_order #(parameter XLEN = 32, EARLY = 0);
         train = 0;
         repeat (2) @(negedge clock);
 
-        issue_fetch();
-        fetch = 1;
-        younger = request;
+        issue_fetch(A, branch);
         if (EARLY) begin
-            @(negedge clock);
-            fetch = 0;
+            issue_fetch(A+4, younger);
+            if (requesting !== 0) $fatal(1, "snapshot queue overflow");
         end
         ready = 0;
-        answer(A-4);
-        fetch = 0;
-        if (requesting !== 0) $fatal(1, "snapshot queue overflow");
+        fork
+            if (!EARLY) issue_fetch(A+4, younger);
+            answer(branch, A, BACK, A-4, 1);
+        join
         repeat (2) begin
-            if (EARLY && (request[3:0] !== response[3:0] || request[2*XLEN+4 +: XLEN] !== A-4))
+            if (requesting !== 0) $fatal(1, "snapshot queue overflow");
+            if (request !== branch || (EARLY && addr !== ((A-4) & WORD_MASK)))
                 $fatal(1, "stalled correction changed epoch or lost target");
-            answer(A-4);
+            answer(branch, A, BACK, A-4, 1);
         end
         ready = 1;
-        answer(A-4);
-        valid = 1;
-        response = younger;
-        #1;
-        if (delivered || requesting !== EARLY[0]) $fatal(1, "bad restart handshake");
-        if (EARLY && request[2*XLEN+4 +: XLEN] !== A-4) $fatal(1, "late restart");
-        @(negedge clock);
-        if (delivered || request[2*XLEN+4 +: XLEN] !== A-4) $fatal(1, "stale response or bad restart");
-        valid = 0;
-        flush = 1;
-        @(negedge clock);
-        flush = 0;
-        issue_fetch();
-        answer(A-4);
-        flush = 1;
-        restart = IRQ;
-        @(negedge clock);
-        flush = 0;
-        if (request[2*XLEN+4 +: XLEN] !== IRQ) $fatal(1, "override won over redirect");
+        fork
+            if (!EARLY) issue_fetch(A+8, stale);
+            answer(branch, A, BACK, A-4, 1);
+        join
+
+        // Registered restart drains one younger response before the epoch changes.
+        if (!EARLY) discard(younger, 0);
+        epoch = epoch + 1'b1;
+        fork
+            issue_fetch(A-4, resumed);
+            discard(EARLY ? younger : stale, 1);
+        join
+        answer(resumed, A-4, NOP, A, 0);
+
+        // A and A+4 share an RV64 bus address. Non-branches expose the saved fast prediction without correction.
+        issue_fetch(A, branch);
+        issue_fetch(A+4, younger);
+        answer(branch, A, NOP, A+4, 1);
+        answer(younger, A+4, NOP, A+8, 0);
+
+        redirect(A);
+        issue_fetch(A, branch);
+        check_request(A+4);
+        answer(branch, A, BACK, A-4, 1);
+        if (EARLY) begin
+            epoch = epoch + 1'b1;
+            check_request(A-4);
+        end
+        redirect(IRQ);
+        issue_fetch(IRQ, resumed);
+        answer(resumed, IRQ, NOP, IRQ+4, 1);
         $display("STAGED_ORDER PASS");
         $finish;
     end

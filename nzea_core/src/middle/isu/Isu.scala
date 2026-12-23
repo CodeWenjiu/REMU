@@ -86,8 +86,6 @@ object Isu extends Generator[IsuParameter, IsuLayers, IsuIO, IsuProbe]:
                 OperandReadParameter(parameter.isa, parameter.defaultPc, parameter.lsqDepth, parameter.csrPath)
             )
 
-        read.io.clock := io.clock
-        read.io.resetN := io.resetN
         read.io.decoded :<= io.decoded.bits
         io.arf_read.ref(0).index := read.io.rs1_index
         io.arf_read.ref(1).index := read.io.rs2_index

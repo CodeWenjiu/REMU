@@ -204,18 +204,13 @@ object Btb extends Generator[BtbParameter, BtbLayers, BtbIO, BtbProbe]:
         )
         readPc := io.lookup_pc
 
-        /** The stored tag against the outstanding read's, in four-bit groups under a kept tree.
-          *
-          * The compare is the fetch loop's longest single cone — the loop is one cycle by construction, so its depth is
-          * the whole budget — and a mapper left to itself reads a wide equality as one function and folds it into a
-          * weak two-input chain. The groups are the equality's own depth written down, and `dontTouch` keeps the
-          * mapping from re-reading them whole.
-          */
         def tagMatch(stored: Node[UInt], lookup: Node[UInt]): Node[Bool] =
             val storedBits: Node[Bits] = Node(stored.asBits)
             val lookupBits: Node[Bits] = Node(lookup.asBits)
+            // A LUT6 compares three bit pairs. A kept binary reduction after the row mux costs extra LUT levels.
+            val groupBits = if parameter.useRegs then 3 else 4
             def group(lo: Int): Node[Bool] =
-                val hi = math.min(lo + 3, tagBits - 1)
+                val hi = math.min(lo + groupBits - 1, tagBits - 1)
                 dontTouch(storedBits.bits(hi, lo).asUInt === lookupBits.bits(hi, lo).asUInt)
             def tree(parts: Seq[Node[Bool]]): Node[Bool] =
                 if parts.sizeIs == 1 then parts.head
@@ -226,7 +221,8 @@ object Btb extends Generator[BtbParameter, BtbLayers, BtbIO, BtbProbe]:
                             .map(pair => dontTouch(if pair.sizeIs == 1 then pair.head else pair(0) & pair(1)))
                             .toSeq
                     )
-            tree((0 until (tagBits + 3) / 4).map(i => group(i * 4)).toSeq)
+            val groups = (0 until tagBits by groupBits).map(group)
+            if parameter.useRegs then groups.reduce(_ & _) else tree(groups)
 
         def returnHit(pop: Referable[Bool]): Node[Bool] =
             // A hot branch can keep a return out of the small BTB indefinitely. Train its tag even on rejected fills.
@@ -267,7 +263,7 @@ object Btb extends Generator[BtbParameter, BtbLayers, BtbIO, BtbProbe]:
             when(enable & io.resetN.asBool) { valid.ref(write) := true.B }
             // Early restart cannot drive the tag mux before the clock edge. Compare all sets after it
             // and recover the pre-write tag on a collision to match the read-first payload.
-            val delayed = parameter.useRegs && parameter.earlyRestart
+            val delayed = parameter.useRegs && (ways == 1 || parameter.earlyRestart)
             val readValid = if delayed then
                 val previous = Reg(Vec(entries, Bool()))
                 for j <- 0 until entries do previous(j) := valid(j) & io.resetN.asBool

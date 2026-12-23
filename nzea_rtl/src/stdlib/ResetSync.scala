@@ -25,9 +25,8 @@ class ResetSyncIO(parameter: ResetSyncParameter) extends HWBundle(parameter):
 
 class ResetSyncProbe(parameter: ResetSyncParameter) extends DVBundle[ResetSyncParameter, ResetSyncLayers](parameter)
 
-/** An asynchronous reset, asserted asynchronously and released synchronously: the two flops sample the raw level, and
-  * the raw level also holds them cleared while it is low — so a release is de-metastabilized, and a press takes effect
-  * at once. The flops' init is the asserted state, which is where a board's power-up lands anyway.
+/** Only the asynchronous clears see the raw reset tree. Sampling it on D as well puts combinational logic before the
+  * synchronizer (Vivado CDC-10). Release still takes two rising edges.
   */
 @generator
 object ResetSync extends Generator[ResetSyncParameter, ResetSyncLayers, ResetSyncIO, ResetSyncProbe]:
@@ -39,7 +38,7 @@ object ResetSync extends Generator[ResetSyncParameter, ResetSyncLayers, ResetSyn
         given ResetScope = ResetScope.asyncActiveLow(io.rawN)
 
         val stage0 = RegInit(false.B)
-        stage0 := io.rawN.asBool
+        stage0 := true.B
         val stage1 = RegInit(false.B)
         stage1 := stage0
         io.syncN := stage1.asReset

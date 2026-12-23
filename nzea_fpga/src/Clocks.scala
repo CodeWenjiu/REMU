@@ -12,14 +12,13 @@ import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
 import scala.collection.mutable
 
-/** The design's clock requests, and the one wizard that serves them: the requests *are* the plan (the set of clocks a
-  * design uses is the set of asks), and the plan's order is the wizard's port order (`clk_out1` first), so
-  * [[materialize]] runs once, after the last caller has asked. A grid the board's oscillator already is (the 50 MHz
-  * itself) is refused there rather than built as a second net at the same frequency.
+/** The design's clock requests and their primary wizard: the requests *are* the plan (the set of clocks a design uses
+  * is the set of asks), and the plan's order is the wizard's port order (`clk_out1` first), so [[materialize]] runs
+  * once, after the last caller has asked. A grid the board's oscillator already is (the 50 MHz itself) is refused there
+  * rather than built as a second net at the same frequency.
   *
-  * One wizard, not one per caller: a phase relationship only exists between outputs of one VCO, so two generators would
-  * put an unknown phase between the grids that must keep one. A plan past what one primitive serves fails loudly here
-  * instead of being split.
+  * All phase-related grids must stay on one VCO. Only the core/loader grid, isolated by LiteBusCdc, may be supplied
+  * separately when its frequency cannot share that VCO.
   *
   * [[clock]] hands the caller the wire the grid lands on. A logic that is a module of its own cannot be handed a wire
   * after it exists — its clocks are its ports — so it states the grids its instances run on in its needs, and the level
@@ -38,11 +37,14 @@ object Clocks:
     /** The wires [[clock]] handed its callers: the grids whose connection the caller writes itself. */
     private val wires = mutable.LinkedHashMap.empty[ClockOut, Wire[Clock]]
 
+    private val coreIpName = "clk_wiz_core"
+    private var corePllGrid = Option.empty[ClockOut]
     private var materialized = false
 
     DumpRegistry.onReset: () =>
         plan.clear()
         wires.clear()
+        corePllGrid = None
         materialized = false
 
     /** Ask for a grid and take the wire it lands on, for a caller writing the connection itself: the same key is the
@@ -97,13 +99,40 @@ object Clocks:
         grids.map(grid => grid -> io.field[Clock](portName(grid))).toMap
 
     /** The plan's outputs, `clk_out1` first — what the wizard is built from and what [[outputName]] names. */
-    def planned: Seq[ClockOut] = plan.toSeq
+    def planned: Seq[ClockOut] = plan.toSeq.filterNot(corePllGrid.contains)
+
+    def independentCore: Option[ClockOut] = corePllGrid
+
+    def corePllIfNeeded(core: ClockOut, inputMHz: Double, buffered: Referable[Clock], reset: Referable[Bool])(using
+        Arena,
+        Context,
+        Block,
+        sourcecode.File,
+        sourcecode.Line,
+        sourcecode.Name.Machine,
+        InstanceContext
+    ): Option[Ref[Bool]] =
+        require(!materialized && corePllGrid.isEmpty && plan.contains(core))
+        if ClockPrimitive.mmcmSolution(ClockPlan(inputMHz, planned)).isDefined then None
+        else
+            val corePlan = ClockPlan(inputMHz, Seq(core))
+            require(
+                corePlan.primitive == ClockPrimitive.Pll || ClockPrimitive.fractionalCore(corePlan).isDefined,
+                s"no exact core clock for ${core.mhz} MHz from $inputMHz MHz"
+            )
+            val pll = ClockingWizard.instantiate(ClockingWizardParameter(coreIpName, corePlan, externalBuffer = true))
+            pll.io.field[Clock]("clk_in1") := buffered
+            pll.io.field[Bool]("reset") := reset
+            wires(core) := pll.io.field[Clock]("clk_out1")
+            corePllGrid = Some(core)
+            Some(pll.io.field[Bool]("locked"))
 
     /** What a constraint has to spell to name a grid: the clock the wizard's IP creates for it (`clk_out1` is the
       * plan's first output). A constraint for a grid the design never asked for fails here rather than binding nothing
       * in Vivado.
       */
     def outputName(grid: ClockOut): String =
+        if corePllGrid.contains(grid) then return s"clk_out1_$coreIpName"
         val slot = planned.indexOf(grid)
         require(
             slot >= 0,
@@ -143,13 +172,14 @@ object Clocks:
             s"the phases asked for are not on the MMCM's fine phase grid (1/${ClockPrimitive.PhaseSteps} of a VCO " +
                 s"period): ${plan.outputs.map(out => s"${out.mhz}@${out.phase}").mkString(", ")}"
         )
-        val wizard = ClockingWizard.instantiate(ClockingWizardParameter(ipName, plan))
+        // The oscillator also feeds the board BUFG. A wizard-owned IBUF redefines CLK_50M on clk_in1 (TIMING-4/27).
+        val wizard = ClockingWizard.instantiate(ClockingWizardParameter(ipName, plan, externalBuffer = true))
         wizard.io.field[Clock]("clk_in1") := input
         wizard.io.field[Bool]("reset") := reset
         val grid = plan.outputs.zipWithIndex
             .map((out, slot) => out -> wizard.io.field[Clock](s"clk_out${slot + 1}"))
             .toMap
-        for (out, wire) <- wires do wire := grid(out)
+        for (out, clock) <- grid do wires(out) := clock
         materialized = true
         Wizard(wizard.io.field[Bool]("locked"))
 

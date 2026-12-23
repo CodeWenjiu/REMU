@@ -91,8 +91,6 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
         val isBru = selects(IntOp.bru)
         val isSysu = selects(IntOp.sysu)
 
-        val fallThrough: Referable[UInt] = ExecSlot.fallThrough(u, parameter.config)
-
         /** The cycle a branch resolves: a per-instruction event on the uop's first cycle — the combinational unit holds
           * its uop for the whole residence, so counting the level would count one branch once per cycle it is held. A
           * named wire on purpose: the counters, the predictor's training and the waveform's event file (`branch.pulse`
@@ -103,6 +101,7 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
 
         val aluIn = u.viewOf[AluInput](parameter.config)
         val bruIn = u.viewOf[BruInput](parameter.config)
+        val fallThrough = bruIn.fallThrough
         val sysuIn = u.viewOf[SysuInput](parameter.config)
         val jal = bruIn.op === BruOp.JAL.lit.U(BruOp.width)
         val jalr = bruIn.op === BruOp.JALR.lit.U(BruOp.width)
@@ -112,8 +111,12 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
 
         val alu = Alu.instantiate(AluParameter(parameter.config.isa, parameter.config.defaultPc, parameter.exec.alu))
         alu.io.in :<= aluIn
+        val earlyAluSelect = parameter.exec.alu == AluStyle.Carry && width == 32
+        if earlyAluSelect then
+            // A zero op clears data without masking the independent sum used by JALR.
+            alu.io.in.op := selects(IntOp.alu) ? (aluIn.op, 0.U(AluOp.set(parameter.isa).width))
 
-        val bru = Bru.instantiate(BruParameter(width, parameter.bpu))
+        val bru = Bru.instantiate(BruParameter(width, parameter.exec.alu))
         bru.io.in :<= bruIn
         bru.io.in.jalrSum := alu.io.sum
 
@@ -207,19 +210,18 @@ object IntPath extends Generator[IntPathParameter, IntPathLayers, IntPathIO, Int
           * unit has to know the slot's pace.
           */
         def result(): Unit =
-            // Every unit's value is built and the tag picks between them: the union owns that mux, and its entries are the
-            // configured cases, so the two cannot drift apart. The order decides the shape only (the tags are exclusive):
-            // the ALU's value is the deep one — a whole execute cone behind it — so it is registered last, at the mux's
-            // shallow end, and the register-fed values take the depth instead.
             val unitData: IntOp => Referable[UInt] =
-                case IntOp.Alu(_)  => alu.io.data
+                case IntOp.Alu(_)  => if earlyAluSelect then 0.U(width) else alu.io.data
                 case IntOp.Bru(_)  => fallThrough
                 case IntOp.Sysu(_) => sysuIn.csrRdata
                 case IntOp.Mul(_)  => mulData
                 case IntOp.Div(_)  => divData
             val (aluCases, otherCases) = ops.cases.partition { case IntOp.Alu(_) => true; case _ => false }
+            // dispatch uses the first case as the default, then tests the rest in priority order.
+            val order = otherCases.take(1) ++ aluCases ++ otherCases.drop(1)
+            val selected = ops.dispatch(op)(order.map(c => c -> ((_: Node[UInt]) => unitData(c)))*)
             val data: Referable[UInt] =
-                ops.dispatch(op)((otherCases ++ aluCases).map(c => c -> ((_: Node[UInt]) => unitData(c)))*)
+                if earlyAluSelect then (alu.io.data.asBits | dontTouch(selected.asBits)).asUInt else selected
             val csrNone: Referable[UInt] = CsrType.None.lit.U(CsrType.width)
 
             // The serial units report a pulse; hold it for as long as the same uop stays in the slot. The hold belongs

@@ -7,33 +7,27 @@ import me.jiuyang.zaozi.default.{*, given}
 import me.jiuyang.zaozi.reftpe.*
 import me.jiuyang.zaozi.valuetpe.*
 import nzea_core.back.{ExecSlot, FuView}
-import nzea_core.config.{BpuConfig, CoreConfig}
+import nzea_core.config.CoreConfig
 import nzea_rtl.stdlib.*
 import org.llvm.mlir.scalalib.capi.ir.{Block, Context}
 
-case class BruParameter(width: Int, bpu: Option[BpuConfig]) extends Parameter
+case class BruParameter(width: Int, style: AluStyle) extends Parameter
 
 given upickle.default.ReadWriter[BruParameter] = upickle.default.macroRW
 
 class BruLayers(parameter: BruParameter) extends LayerInterface(parameter):
     def layers = Seq.empty
 
-/** The branch unit's own input: its op, the target's base and offset, the two compared registers, and the fetch's two
-  * carried pcs. The base arrives placed by the instruction's form — the pc every jump and branch bases on, the register
-  * operand JALR bases on — so the unit never selects it, which is what keeps its op decode off the adder's path.
-  */
 class BruInput(width: Int) extends Bundle:
     val op = Aligned(UInt(BruOp.width))
     val base = Aligned(UInt(width))
     val offset = Aligned(UInt(width))
 
-    /** The compared operands, from the pool's third and fourth slots: the branch's two registers. A jump compares
-      * nothing, so its form leaves those slots zero and what they carry is never selected.
-      */
     val rs1 = Aligned(UInt(width))
     val rs2 = Aligned(UInt(width))
     val predNextPc = Aligned(UInt(width))
     val fallThrough = Aligned(UInt(width))
+    val fallMismatch = Aligned(Bool())
     val jalrSum = Aligned(UInt(width))
 
 object BruInput:
@@ -58,7 +52,10 @@ object BruInput:
             in.rs1 := u.src.ref(0)
             in.rs2 := u.src.ref(2)
             in.predNextPc := u.next_pc
+            val step =
+                u.is_rvc.fold[Referable[UInt]](4.U(config.width))(rvc => rvc ? (2.U(config.width), 4.U(config.width)))
             in.fallThrough := ExecSlot.fallThrough(u, config)
+            in.fallMismatch := !sumMatches(u.pc, step, u.next_pc, config.width, 0)
             in.jalrSum := 0.U(config.width)
             in
 
@@ -91,18 +88,25 @@ object Bru extends Generator[BruParameter, BruLayers, BruIO, BruProbe]:
         val rs2Bits: Node[Bits] = Node(io.in.rs2.asBits)
 
         // JALR clears bit zero after addition; its rs1+imm sum arrives in parallel from the ALU adder.
-        val isJalr = Node(op.asBits).bit(BruOp.JALR.ordinal)
-        val pcSum = prefixAdder(io.in.base, io.in.offset, false.B, width)
+        val flags = Node(op.asBits)
+        val isJalr = flags.bit(BruOp.JALR.ordinal)
+        val pcSum =
+            if parameter.style == AluStyle.Carry then addWrap(io.in.base, io.in.offset, width)
+            else prefixAdder(io.in.base, io.in.offset, false.B, width)
         val rawTarget: Referable[UInt] = isJalr ? (io.in.jalrSum, pcSum)
         val target = (Node(rawTarget.asBits).bits(width - 1, 1) ## 0.B(1)).asUInt
-        val lessU = lessThan(io.in.rs1, io.in.rs2, width)
+        val lessU =
+            if parameter.style == AluStyle.Carry then Node(io.in.rs1 < io.in.rs2)
+            else lessThan(io.in.rs1, io.in.rs2, width)
         val signDiff: Referable[Bool] = rs1Bits.bit(width - 1) ^ rs2Bits.bit(width - 1)
         val equal: Referable[Bool] = io.in.rs1 === io.in.rs2
-        // Opposite signs reverse unsigned ordering. Resolve both outcomes before the borrow arrives.
-        def takenFor(less: Referable[Bool]): Node[Bool] =
-            val signed = less ^ signDiff
-            mux1H(op, Seq(true.B, true.B, equal, !equal, signed, !signed, less, !less))
-        val taken = lessU ? (takenFor(true.B), takenFor(false.B))
+        val jump = isJalr | flags.bit(BruOp.JAL.ordinal)
+        val lt = flags.bit(BruOp.BLT.ordinal)
+        val ge = flags.bit(BruOp.BGE.ordinal)
+        val onLess = jump | flags.bit(BruOp.BLTU.ordinal) | (signDiff ? (ge, lt))
+        val onGe = jump | flags.bit(BruOp.BGEU.ordinal) | (signDiff ? (lt, ge))
+        val equality = equal ? (flags.bit(BruOp.BEQ.ordinal), flags.bit(BruOp.BNE.ordinal))
+        val taken = equality | (lessU ? (onLess, onGe))
 
         io.taken := taken
         io.target := target
@@ -111,7 +115,6 @@ object Bru extends Generator[BruParameter, BruLayers, BruIO, BruProbe]:
         val predicted = io.in.predNextPc
         val pcMismatch = !sumMatches(io.in.base, io.in.offset, predicted, width, 1)
         val jalrMismatch = !sumMatches(io.in.rs1, io.in.offset, predicted, width, 1)
-        val tgtMismatch = Node(predicted.asBits).bit(0) | (isJalr ? (jalrMismatch, pcMismatch))
-        val fallMismatch: Referable[Bool] = io.in.fallThrough =/= io.in.predNextPc
-        val mispredict: Referable[Bool] = taken ? (tgtMismatch, fallMismatch)
-        io.mispredict := mispredict
+        val odd = Node(predicted.asBits).bit(0)
+        val targetMismatch = odd | (isJalr ? (jalrMismatch, pcMismatch))
+        io.mispredict := taken ? (targetMismatch, io.in.fallMismatch)

@@ -136,6 +136,7 @@ object Core extends Generator[CoreParameter, CoreLayers, CoreIO, CoreProbe]:
         middle.io.irq := io.irq
 
         back.io.moved :<>= middle.io.moved
+        back.io.mem_offset := middle.io.mem_offset
         middle.io.retire :<>= back.io.retire
         middle.io.forward :<= back.io.forward
 
@@ -143,7 +144,7 @@ object Core extends Generator[CoreParameter, CoreLayers, CoreIO, CoreProbe]:
         front.io.bp_update.zip(back.io.bp_update).foreach((port, training) => port :<= training)
 
         io.ibus :<>= front.io.ibus.buffered("ibusBuffer", BufferPolicy.Skid, Some(redirect.valid))
-        io.dbus :<>= back.io.dbus.buffered("dbusBuffer", BufferPolicy.Slice)
+        io.dbus :<>= back.io.dbus.buffered("dbusBuffer", BufferPolicy.Skid)
         io.fp_trace.zip(middle.io.fp_trace).foreach((out, trace) => out :<= trace)
         io.commit_msg :<= middle.io.commit
         io.trap_report :<= middle.io.trap_report

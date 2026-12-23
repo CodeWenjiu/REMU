@@ -42,9 +42,9 @@ class LessThanProbe(parameter: PrefixArithParameter)
 /** Kogge-Stone prefix adder: `sum = a + b + cin` with O(log2 n) carry depth instead of a ripple chain.
   *
   * The sum is `(a ^ b) ^ carries`, the carries a prefix network over per-bit generate/propagate. Each level is written
-  * in the inverting shape a standard cell actually is — `~(g & (p | g'))` is one OAI21, `~(g | (p & g'))` one AOI21 — so
-  * a level costs one gate level, where a plain AND-then-OR pair costs two. The pair therefore alternates polarity, and
-  * `cin` is folded into bit 0's generate so it travels the network like any other carry.
+  * in the inverting shape a standard cell actually is — `~(g & (p | g'))` is one OAI21, `~(g | (p & g'))` one AOI21 —
+  * so a level costs one gate level, where a plain AND-then-OR pair costs two. The pair therefore alternates polarity,
+  * and `cin` is folded into bit 0's generate so it travels the network like any other carry.
   */
 @generator
 object PrefixAdder extends Generator[PrefixArithParameter, PrefixArithLayers, PrefixAdderIO, PrefixAdderProbe]:
@@ -164,8 +164,8 @@ private def shiftWithFill(x: Node[Bits], distance: Int, width: Int, fill: Boolea
   * alignment is assumed — the fetch's `pc + 4` is this with `c = 4`.
   *
   * Only powers of two are carried: that is the class the direct carry formula above was measured to keep. A constant
-  * with runs of ones composes the same formula per run (ORs inside a run, ANDs across the gaps); a caller that needs one
-  * writes it then, and measures its shape first the way this one was.
+  * with runs of ones composes the same formula per run (ORs inside a run, ANDs across the gaps); a caller that needs
+  * one writes it then, and measures its shape first the way this one was.
   */
 def constAdder(x: Referable[UInt], c: BigInt, width: Int)(using
     Arena,
@@ -196,7 +196,7 @@ def constAdder(x: Referable[UInt], c: BigInt, width: Int)(using
     Node(xBits ^ carry).asUInt
 
 // A candidate sum fixes every incoming carry via a ^ b ^ sum. Checking adjacent carries in parallel avoids
-// putting a wide equality reduction after the adder. Only the carry into the compared slice needs a prefix.
+// putting a wide equality reduction after the adder. The discarded bits carry iff x > (2^low - 1) - y.
 def sumMatches(a: Referable[UInt], b: Referable[UInt], expected: Referable[UInt], width: Int, low: Int)(using
     Arena,
     Context,
@@ -206,6 +206,16 @@ def sumMatches(a: Referable[UInt], b: Referable[UInt], expected: Referable[UInt]
     sourcecode.Name.Machine,
     InstanceContext
 ): Node[Bool] =
+    sumMatchesGrouped(a, b, expected, width, low, _ => 6)
+
+def sumMatchesGrouped(
+    a: Referable[UInt],
+    b: Referable[UInt],
+    expected: Referable[UInt],
+    width: Int,
+    low: Int,
+    groupBits: Int => Int
+)(using Arena, Context, Block, sourcecode.File, sourcecode.Line, sourcecode.Name.Machine, InstanceContext): Node[Bool] =
     require(low >= 0 && low < width)
     val x = Node(a.asBits)
     val y = Node(b.asBits)
@@ -215,9 +225,19 @@ def sumMatches(a: Referable[UInt], b: Referable[UInt], expected: Referable[UInt]
     val incoming: Referable[Bool] =
         if low == 0 then false.B
         else if low == 1 then x.bit(0) & y.bit(0)
-        else prefixAdderCarry(x.bits(low - 1, 0).asUInt, y.bits(low - 1, 0).asUInt, false.B, low)._2
-    val actual = if low == width - 1 then Node(incoming.asBits) else Node(generated.bits(width - 2, low) ## incoming.asBits)
-    Node(carries.bits(width - 1, low).asUInt === actual.asUInt)
+        else x.bits(low - 1, 0).asUInt > Node(~y.bits(low - 1, 0)).asUInt
+    // Keep the late carry out of the wide equality reduction.
+    val boundary = Node(!(carries.bit(low) ^ incoming))
+    if low == width - 1 then boundary
+    else
+        // Partition from the MSB so overlapping address windows share upper checks, not a wide carry reduction.
+        def groups(hi: Int): List[Node[Bool]] =
+            val count = groupBits(hi)
+            require(count > 0)
+            val lo = math.max(low + 1, hi - count + 1)
+            val check = dontTouch(carries.bits(hi, lo).asUInt === generated.bits(hi - 1, lo - 1).asUInt)
+            if lo == low + 1 then List(check) else check :: groups(lo - 1)
+        Node(groups(width - 1).reduce(_ & _) & boundary)
 
 def constAdderAnchor(c: BigInt): Int =
     require(c > 0 && (c & (c - 1)) == 0, s"constAdder needs a power-of-two constant, got $c")

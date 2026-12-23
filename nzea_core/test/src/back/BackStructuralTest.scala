@@ -81,6 +81,7 @@ object BackStructuralTest extends TestSuite:
     private def movedPorts: Map[String, Int] = Map(
         "moved_valid" -> 1,
         "moved_ready" -> 1,
+        "mem_offset" -> 12,
         "moved_bits_pc" -> width,
         "moved_bits_next_pc" -> width,
         "moved_bits_pht_count" -> BpUpdate.phtCountBits,
@@ -147,7 +148,9 @@ object BackStructuralTest extends TestSuite:
     private val memWindow = "0x20000000:0x1000"
 
     private val memModule =
-        MemPath.moduleName(MemPathParameter(Isa("riscv32i"), 0x80000000L, Seq(memWindow), MemPolicy.baseline, 0))
+        MemPath.moduleName(
+            MemPathParameter(Isa("riscv32i"), 0x80000000L, Seq(memWindow), MemPolicy.baseline, 0, ExecPolicy.baseline.alu)
+        )
 
     /** Lowerings are memoized per configuration: a generator object elaborates a given parameter once per process
       * (`elaboratedModules`), so a second lowering of the same parameters writes no module and the link would fail.
@@ -213,7 +216,9 @@ object BackStructuralTest extends TestSuite:
                     "--mem",
                     MemPolicy.baseline.name,
                     "--lsqDepth",
-                    "0"
+                    "0",
+                    "--alu",
+                    ExecPolicy.baseline.alu.name
                 )
             ),
         cfg => MemPath.main(Array("design", cfg.toString))
