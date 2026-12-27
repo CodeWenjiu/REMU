@@ -1,0 +1,10 @@
+[package]
+name = "nzea_platform"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+nzea_rtl.workspace = true
+
+[lints]
+workspace = true

@@ -19,7 +19,7 @@ All four RV32IM runs use the same four TAGE banks, 64 base counters, eight snaps
 
 Ahead reads raised fetch corrections from 2,131 to 2,295 and added 328 cycles. Compression preserved the cycle counts and saved 4.60% of mapped Core area with ahead reads. The full target configuration exceeded 1 GHz. The compressed configuration met the 105,000 area and 55.4 µs limits but fell short of 1 GHz. Its longest path runs from the instruction response buffer occupancy to the registered lookup PC. The default remains unchanged.
 
-All four runs matched 56 reference words and 42,925 retired instructions. Both ahead runs also matched under intermittent fetch backpressure and passed 50,001 randomized BTB cycles each. The Core suite passed 91 tests across 74 integer configurations, including [set mismatches, collisions and wraparound](../nzea_core/test/ahead_order.sv). Run the [control profiles](../nzea_core/test/control/check.nu) and reproduce the compressed ahead measurement in the development shell with the following commands.
+All four runs matched 56 reference words and 42,925 retired instructions. Both ahead runs also matched under intermittent fetch backpressure and passed 50,001 randomized BTB cycles each. The Core suite passed 91 tests across 74 integer configurations, including [set mismatches, collisions and wraparound](../crates/nzea/core/tests/core/ahead_order.sv). Run the [control profiles](../crates/nzea/core/tests/control/check.nu) and reproduce the compressed ahead measurement in the development shell with the following commands.
 
 ```bash
 just test nzea_core
@@ -36,7 +36,7 @@ The recorded reports are under `build/control/rtl-<suffix>/` in `synth/NzeaCore.
 
 The [IFU](../nzea_core/src/front/ifu/Ifu.scala) records the fast direction alongside staged TAGE evidence. It compares the saved prediction and fall-through in parallel with the tagged lookup. During a stalled correction the PC can move to the target while requests remain suppressed. Only acceptance advances the epoch and discards younger snapshots. A backend redirect still wins. Speculative history for the tagged lookup uses registered branch enables. The [register BTB](../nzea_core/src/front/ifu/bp/Btb.scala) compares sets in parallel for early restart and retains the old tag on replacement. [Pipelined training](../nzea_core/src/front/ifu/bp/Direction.scala) registers writes after allocation and forwards them to both read ports.
 
-The [control profiles](../nzea_core/test/control/check.nu) use the same 42,925 retired instructions on RV32IM. Times divide simulated cycles by each pre-layout STA frequency in MHz. Area covers the whole mapped Core. The earlier results below this section describe the preceding implementation.
+The [control profiles](../crates/nzea/core/tests/control/check.nu) use the same 42,925 retired instructions on RV32IM. Times divide simulated cycles by each pre-layout STA frequency in MHz. Area covers the whole mapped Core. The earlier results below this section describe the preceding implementation.
 
 | Profile | Configuration | MHz | Cell area | IPC | Cycles | Estimated µs |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -62,7 +62,7 @@ Use `--bpu tage:64:32:3:2:8/4/5,8/8/6+ras:2+returns:4+predecode:pair+btb:regs+ta
 | v32-i | RV32I | 984.9 | 951.4 |
 | vxor | RV32IM | 970.8 | 932.0 |
 
-Run `CONTROL_DIRECTION=1 just test-control` for the profiles. All six added runs matched 56 reference output words and the retirement trace. The v32 and vxor traces also matched with intermittent instruction backpressure. The Core suite passed 91 tests across 70 integer configurations including [stalled corrections](../nzea_core/test/staged_order.sv). Randomized BTB checks passed 25,001 cycles each for v16 and vxor. Frequency and area reports are under `build/control/rtl-<profile>/{synth,io350}/NzeaCore.rpt` and `synth/synth_stat.txt`. The synthesis directories wbim, wreg and wram correspond to control runs mid4, midtage and earlytage.
+Run `CONTROL_DIRECTION=1 just test-control` for the profiles. All six added runs matched 56 reference output words and the retirement trace. The v32 and vxor traces also matched with intermittent instruction backpressure. The Core suite passed 91 tests across 70 integer configurations including [stalled corrections](../crates/nzea/core/tests/core/staged_order.sv). Randomized BTB checks passed 25,001 cycles each for v16 and vxor. Frequency and area reports are under `build/control/rtl-<profile>/{synth,io350}/NzeaCore.rpt` and `synth/synth_stat.txt`. The synthesis directories wbim, wreg and wram correspond to control runs mid4, midtage and earlytage.
 
 ## Pipelined BTB fills and early restart
 
@@ -97,13 +97,13 @@ For this workload, `mid4` was the fastest measured profile meeting the 1 GHz pre
 | midtage-i | RV32I | 65,786.28 | +18 ps | +8 ps | +67 ps |
 | midtage | RV32IM | 86,430.40 | +6 ps | +6 ps | +67 ps |
 
-All 13 new [profiles](../nzea_core/test/control/check.nu) matched the reference 42,925 retirements and 56 output words. The early four-bank TAGE trace also matched under intermittent fetch backpressure. The Core suite passed 91 tests covering 66 integer configurations. Separate randomized checks compared 25,001 cycles each of register and RAM BTB traffic against a round-robin model. Run `CONTROL_DIRECTION=1 just test-control` for the one-cycle memory comparisons and `just test nzea_core` for the [replacement](../nzea_core/test/ways_order.sv) and [restart](../nzea_core/test/staged_order.sv) cases. Reports are under `build/control/rtl-<profile>/{synth,io350}/NzeaCore.rpt` with cell area in `synth/synth_stat.txt`.
+All 13 new [profiles](../crates/nzea/core/tests/control/check.nu) matched the reference 42,925 retirements and 56 output words. The early four-bank TAGE trace also matched under intermittent fetch backpressure. The Core suite passed 91 tests covering 66 integer configurations. Separate randomized checks compared 25,001 cycles each of register and RAM BTB traffic against a round-robin model. Run `CONTROL_DIRECTION=1 just test-control` for the one-cycle memory comparisons and `just test nzea_core` for the [replacement](../crates/nzea/core/tests/core/ways_order.sv) and [restart](../crates/nzea/core/tests/core/staged_order.sv) cases. Reports are under `build/control/rtl-<profile>/{synth,io350}/NzeaCore.rpt` with cell area in `synth/synth_stat.txt`.
 
 ## Staged TAGE lookup
 
 The optional `+lookup:staged` mode uses the base PHT, BTB and return stack for the initial fetch. The [predictor](../nzea_core/src/front/ifu/bp/Bpu.scala) registers the lookup PC and history before the tagged read and delays the base direction to match. [Fetch](../nzea_core/src/front/ifu/Ifu.scala) reserves a snapshot when a request transfers. The following cycle supplies the tagged evidence and direction through a bypass or writes the reserved slot for a delayed response. A conditional instruction can redirect to its decoded B-immediate target even on a BTB miss. On a direction change, decode and speculative history see the corrected path. Only an accepted response schedules a correction. An older redirect wins.
 
-The [RV32IM profiles](../nzea_core/test/control/check.nu) use the same control workload and timing constraints as the direction comparison below. The monitor checked each staged prediction against the longest matching bank or its saved base prediction, then checked the decoded branch destination and training snapshot. All six new runs matched 56 output words and 42,925 retired instructions. The conditional redirect count includes only execution-stage redirects. Early corrections also discard work, and some are flushed before execution.
+The [RV32IM profiles](../crates/nzea/core/tests/control/check.nu) use the same control workload and timing constraints as the direction comparison below. The monitor checked each staged prediction against the longest matching bank or its saved base prediction, then checked the decoded branch destination and training snapshot. All six new runs matched 56 output words and 42,925 retired instructions. The conditional redirect count includes only execution-stage redirects. Early corrections also discard work, and some are flushed before execution.
 
 | Profile | BTB and TAGE configuration | Cycles | Early branch corrections | Conditional redirects | Core cell area | Setup at 1 GHz |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -117,11 +117,11 @@ The [RV32IM profiles](../nzea_core/test/control/check.nu) use the same control w
 
 With the compact tables, staging saved 439 cycles and raised mapped area by 12.85%. Of the early corrections that reached execution, 1,907 corrected a wrong fast prediction and 372 reversed a correct prediction. With four ways, staging cost 580 cycles and 5.68% area while improving setup by 350 ps. Its worst path ends at the BTB replacement pointer. The previous four-way Bimodal profile remains cheaper and faster on this input.
 
-The compact option is `--bpu tage:64:8:3:2:8/4/5,8/8/6+ras:2+returns:4+predecode:pair+btb:regs+targets:conditional+train:pipe+snapshots:4+lookup:staged`. Its RV32I build measured 60,569.32 area and +9 ps setup. Hold slack was +67 ps on RV32I and RV32IM. An extra 350 ps delay on the 136 instruction response inputs left the same worst setup slacks for both, and +37 ps for RV32IM fast8. These are pre-layout sensitivity checks. A 1 ps margin gives little room for routing. Reports are in `build/control/rtl-<profile>/{synth,io350}/NzeaCore.rpt`, with `compact-i` for RV32I. Run `CONTROL_DIRECTION=1 just test-control` for the instruction traces and `just test nzea_core` for the [stall and redirect checks](../nzea_core/test/staged_order.sv).
+The compact option is `--bpu tage:64:8:3:2:8/4/5,8/8/6+ras:2+returns:4+predecode:pair+btb:regs+targets:conditional+train:pipe+snapshots:4+lookup:staged`. Its RV32I build measured 60,569.32 area and +9 ps setup. Hold slack was +67 ps on RV32I and RV32IM. An extra 350 ps delay on the 136 instruction response inputs left the same worst setup slacks for both, and +37 ps for RV32IM fast8. These are pre-layout sensitivity checks. A 1 ps margin gives little room for routing. Reports are in `build/control/rtl-<profile>/{synth,io350}/NzeaCore.rpt`, with `compact-i` for RV32I. Run `CONTROL_DIRECTION=1 just test-control` for the instruction traces and `just test nzea_core` for the [stall and redirect checks](../crates/nzea/core/tests/core/staged_order.sv).
 
 ## Direction prediction and BTB allocation
 
-The default stays at `bimodal:64:4`. The [direction profiles](../nzea_core/test/control/check.nu) use the same RV32IM CQ4 Core, Execute bypass, one-cycle memory model and control program as the earlier measurements. All direction profiles matched the 56 host output words and the reference trace of 42,925 retirements. [The history monitor](../nzea_core/test/control/control.sv) checked each training snapshot against the original request through flushes and predecode corrections. Each history profile trained on 5,304 conditional branches.
+The default stays at `bimodal:64:4`. The [direction profiles](../crates/nzea/core/tests/control/check.nu) use the same RV32IM CQ4 Core, Execute bypass, one-cycle memory model and control program as the earlier measurements. All direction profiles matched the 56 host output words and the reference trace of 42,925 retirements. [The history monitor](../crates/nzea/core/tests/control/control.sv) checked each training snapshot against the original request through flushes and predecode corrections. Each history profile trained on 5,304 conditional branches.
 
 | Profile | Direction and target allocation | Cycles | Conditional redirects | All execution redirects | Cell area | Setup at 1 GHz |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -153,7 +153,7 @@ At 32 targets, four-way Bimodal saved 1,288 cycles over `cond` for 5.19% more ma
 
 The `low` profile uses `bimodal:64:8+ras:2+returns:4+predecode:pair+btb:regs+targets:conditional`. It saves 5.47% of total cycles at 8.95% more area than the default. Compared with `pair` it saves only 132 cycles and increases both measured kernel totals slightly. RV32I area was 51,702.28 with +17 ps setup. Both XLEN-32 builds had +67 ps hold. These are pre-layout results under the standard timing constraints. The input delay sweep above covers the staged profiles indicated there.
 
-Run `CONTROL_DIRECTION=1 just test-control` to include the direction profiles. Set `CONTROL_RAS=1` as well for the older comparisons. See `build/control/summary.json` and `build/control/rtl-<profile>/synth/{synth_stat.txt,NzeaCore.rpt}`. The RV32I directory is `rtl-low-i`. The Core suite passed 91 tests including 58 integer configurations with [direction checks](../nzea_core/test/direction_order.sv) and [BTB replacement checks](../nzea_core/test/ways_order.sv) on both XLENs.
+Run `CONTROL_DIRECTION=1 just test-control` to include the direction profiles. Set `CONTROL_RAS=1` as well for the older comparisons. See `build/control/summary.json` and `build/control/rtl-<profile>/synth/{synth_stat.txt,NzeaCore.rpt}`. The RV32I directory is `rtl-low-i`. The Core suite passed 91 tests including 58 integer configurations with [direction checks](../crates/nzea/core/tests/core/direction_order.sv) and [BTB replacement checks](../crates/nzea/core/tests/core/ways_order.sv) on both XLENs.
 
 ```bash
 export CLK_FREQ_MHZ=1000
@@ -193,7 +193,7 @@ Options may appear in any order. Duplicate or unsupported options fail parsing. 
 
 The [BTB](../nzea_core/src/front/ifu/bp/Btb.scala) compares full word tags and reads the previous value on a simultaneous write. A multiway BTB uses a register tag directory and one target array per way. Updates refresh a matching way in place. Each set advances its round-robin pointer only on allocation. Changing associativity changes the set index width and therefore also the PC slices used by XOR indexing. The index hash for separate return tags and the register stages are fixed. RAM here denotes the RTL storage model. Physical mapping depends on the synthesis flow.
 
-[JumpPredecode](../nzea_core/src/front/ifu/bp/JumpPredecode.scala) examines accepted fetch responses whose original prediction was sequential. Pair mode tracks a nonzero AUIPC destination until the next accepted instruction and checks the JALR source and function. The correction is registered, discards younger responses by changing the epoch and yields to an older redirect. [jump_order.sv](../nzea_core/test/jump_order.sv) checks stalls, stale responses, signed offsets, JALR alignment, prior predictions and redirect priority on both XLENs.
+[JumpPredecode](../nzea_core/src/front/ifu/bp/JumpPredecode.scala) examines accepted fetch responses whose original prediction was sequential. Pair mode tracks a nonzero AUIPC destination until the next accepted instruction and checks the JALR source and function. The correction is registered, discards younger responses by changing the epoch and yields to an older redirect. [jump_order.sv](../crates/nzea/core/tests/core/jump_order.sv) checks stalls, stale responses, signed offsets, JALR alignment, prior predictions and redirect priority on both XLENs.
 
 | RV32IM configuration | Cycles | Fetch corrections | Execution redirects | Worst FOC | Worst contact | Cell area |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -218,7 +218,7 @@ nu synth/flow/sta.nu "$d/synth"
 
 ## Return prediction and queue occupancy
 
-On 2026-12-17 the optional `bimodal:64:4+ras:2` configuration saved 2,269 cycles (3.45%) over the default RV32IM Core on the [control workload](../nzea_core/test/control/check.nu). Both used CQ4 and Execute bypass. The default stays at `bimodal:64:4`. Enabling the stack and return tags increased mapped area by 4.50% on RV32IM and 6.50% on RV32I.
+On 2026-12-17 the optional `bimodal:64:4+ras:2` configuration saved 2,269 cycles (3.45%) over the default RV32IM Core on the [control workload](../crates/nzea/core/tests/control/check.nu). Both used CQ4 and Execute bypass. The default stays at `bimodal:64:4`. Enabling the stack and return tags increased mapped area by 4.50% on RV32IM and 6.50% on RV32I.
 
 | RV32IM predictor | Cycles | Redirects | Return misses / 761 | Worst FOC | Worst contact |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -226,7 +226,7 @@ On 2026-12-17 the optional `bimodal:64:4+ras:2` configuration saved 2,269 cycles
 | RAS(2) with return bits in the BTB, before the queue change | 65,701 | 4,778 | 743 | 9,453 | 7,605 |
 | RAS(2) with independent tags | 63,503 | 4,228 | 193 | 9,137 | 7,342 |
 
-A protected BTB slot can reject a return for many iterations. With a RAS and at most four BTB slots, [Btb](../nzea_core/src/front/ifu/bp/Btb.scala) now trains a separate return tag on every taken pop. The index mixes the word index with the low page number bits. Those page bits remain in the tag, so the index and tag still identify the full word address. A lookup sees the old tag on a simultaneous update. An empty stack falls back to the ordinary prediction. Larger tables keep a pop bit per BTB entry. [return_order.sv](../nzea_core/test/return_order.sv) exercises rejected fills, aliases, simultaneous updates, pop with push, stack clear, fallback and reset.
+A protected BTB slot can reject a return for many iterations. With a RAS and at most four BTB slots, [Btb](../nzea_core/src/front/ifu/bp/Btb.scala) now trains a separate return tag on every taken pop. The index mixes the word index with the low page number bits. Those page bits remain in the tag, so the index and tag still identify the full word address. A lookup sees the old tag on a simultaneous update. An empty stack falls back to the ordinary prediction. Larger tables keep a pop bit per BTB entry. [return_order.sv](../crates/nzea/core/tests/core/return_order.sv) exercises rejected fills, aliases, simultaneous updates, pop with push, stack clear, fallback and reset.
 
 The timing comparison includes the immediate decoder below and the CSR fix in `f7f35214`. With the previous occupancy counter, the default RV32I path from the execution operands to the counter missed 1 GHz by 7 ps. [CompletionQueue](../nzea_core/src/back/completion/CompletionQueue.scala) now derives empty and full from the entry valid bits. A full queue can still accept a replacement on retirement. Yosys SAT induction on both generated CQ4 variants proved acceptance and empty status equivalent to a reference counter from an empty queue, assuming `slotRelease` implies `canAccept`.
 
@@ -262,10 +262,10 @@ On 2026-12-17 [Idu](../nzea_core/src/front/idu/Idu.scala) changed from selecting
 
 Both [default pre-layout runs](#reproduction-and-checks) had zero setup and hold TNS and zero Yosys check problems. The separate [input delay sweep](#fetch-and-decode-latency) used the same 136 `ibus_resp_*` inputs as before. At 350 ps RV32IM gained 20 ps of setup margin on the worst path, which now ends at ID/IS immediate bit 11. Its default setup margin dropped by 3 ps. Both Cores still fail at 500 ps. Tile arrival times and post-route margins remain open.
 
-Yosys SAT proved all combinational Idu outputs equivalent to the previous RTL for every input on RV32I, RV32IM, RV64I, RV64IM and RV32IMF. The independent [immediate check](../nzea_core/test/imm_decode.sv) passed on all five. It covers arbitrary payloads for one instruction per format and a reserved opcode. After generating RTL, run this example in the development shell. Set `XLEN` to 64 for RV64.
+Yosys SAT proved all combinational Idu outputs equivalent to the previous RTL for every input on RV32I, RV32IM, RV64I, RV64IM and RV32IMF. The independent [immediate check](../crates/nzea/core/tests/core/imm_decode.sv) passed on all five. It covers arbitrary payloads for one instruction per format and a reserved opcode. After generating RTL, run this example in the development shell. Set `XLEN` to 64 for RV64.
 
 ```bash
-yosys -Q -p "read_verilog -sv build/core/yosys/riscv32i/Idu.sv nzea_core/test/imm_decode.sv; chparam -set XLEN 32 imm_decode; prep -top imm_decode -flatten; opt_clean -purge; sat -verify -prove mismatch 0 -show-inputs"
+yosys -Q -p "read_verilog -sv build/core/yosys/riscv32i/Idu.sv crates/nzea/core/tests/core/imm_decode.sv; chparam -set XLEN 32 imm_decode; prep -top imm_decode -flatten; opt_clean -purge; sat -verify -prove mismatch 0 -show-inputs"
 ```
 
 All 89 tests in `just test nzea_core` passed, including 26 integer simulation configurations. The default RV32I, RV32IM, RV64I and RV64IM issue tests still took 52, 93, 54 and 127 cycles including drain. In `just test-control`, execution traces, retirement traces and all 56 output words matched the prior run byte for byte for both profiles. RV32IM took 65,772 cycles for 42,925 commits and RV32IMF took 12,697 cycles for 1,461 commits. RV32IMF timing was outside this run.
@@ -285,7 +285,7 @@ For tables of up to four entries, [Btb](../nzea_core/src/front/ifu/bp/Btb.scala)
 | Longest measured FOC / contact step | 9,828 / 7,957 | 9,453 / 7,605 |
 | Nested call test cycles / return misses | 247 / 13 | 227 / 10 |
 
-The 583 fewer redirects account for all 2,332 saved cycles. In `just test-control` both IM and IMF matched the 56 host output words and their respective baseline retirement traces byte for byte. IMF took 12,697 cycles, down from 12,711. The separate nested call test uses `+calls` in [issue_order.sv](../nzea_core/test/issue_order.sv). Protecting the very first fill in an earlier trial increased that test to 251 cycles. [btb_order.sv](../nzea_core/test/btb_order.sv) checks cold fills, repeated targets, collision limits, read-first behavior, reset and cross-page aliases.
+The 583 fewer redirects account for all 2,332 saved cycles. In `just test-control` both IM and IMF matched the 56 host output words and their respective baseline retirement traces byte for byte. IMF took 12,697 cycles, down from 12,711. The separate nested call test uses `+calls` in [issue_order.sv](../crates/nzea/core/tests/core/issue_order.sv). Protecting the very first fill in an earlier trial increased that test to 251 cycles. [btb_order.sv](../crates/nzea/core/tests/core/btb_order.sv) checks cold fills, repeated targets, collision limits, read-first behavior, reset and cross-page aliases.
 
 | Default Core at 1 GHz | Main path MHz | Setup / hold (ps) | Gating setup / hold (ps) | Cell area vs shortened front end | Setup at 350 / 500 ps input delay (ps) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -296,7 +296,7 @@ Both integer netlists passed the [default pre-layout checks](#reproduction-and-c
 
 ## Fetch and decode latency
 
-On 2026-12-17 the default CQ4 Core removed the IF/ID register after the instruction response buffer. The comparison starts at `4cccc5ba` with Execute bypass, bimodal 64:4 and no RAS. With an unstalled fetch bus the gap from a mispredicted return to the next instruction entering execution fell from five idle cycles to four. The `+calls` case in [issue_order.sv](../nzea_core/test/issue_order.sv) checks the upper bound on each miss.
+On 2026-12-17 the default CQ4 Core removed the IF/ID register after the instruction response buffer. The comparison starts at `4cccc5ba` with Execute bypass, bimodal 64:4 and no RAS. With an unstalled fetch bus the gap from a mispredicted return to the next instruction entering execution fell from five idle cycles to four. The `+calls` case in [issue_order.sv](../crates/nzea/core/tests/core/issue_order.sv) checks the upper bound on each miss.
 
 | ISA | Issue cycles through MMIO | Control cycles | Main path MHz | Setup / hold (ps) | Gating setup / hold (ps) | Cell area |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -322,7 +322,7 @@ Pulse matched all `(next_pc, rd, value, mmio, csr)` retirement samples through t
 
 ```bash
 target/release/pulse_cli --wave build/ipc/after/trace.vcd eval \
-  --event nzea_core/src/middle/isu/issue.pulse tb.dut.middle.isu I \
+  --event crates/nzea/core/src/middle/issue-legacy.pulse tb.dut.middle.isu I \
   --eval 'sample(I.uop_move && I.decoded_bits_rd_index == 5,cycle)' \
   --eval 'sample(I.uop_move && I.decoded_bits_rd_index == 18,cycle)' \
   --eval 'sample(commit && mmio,cycle+1)'
@@ -397,8 +397,8 @@ The following tests use the default generated RV32I modules. The SAT check prove
 root=$PWD
 (
   cd build/core/yosys/riscv32i || exit 1
-  yosys -p "read_verilog -sv PrefixAdder*.sv LessThan_width32.sv Bru.sv MemPath.sv $root/nzea_core/test/address_match.sv; prep -top address_match -flatten; opt_clean -purge; sat -verify -prove mismatch 0 -show-inputs"
-  iverilog -g2012 -s pht_lookup -o /tmp/nzea-pht.vvp Pht.sv "$root/nzea_core/test/pht_lookup.sv"
+  yosys -p "read_verilog -sv PrefixAdder*.sv LessThan_width32.sv Bru.sv MemPath.sv $root/crates/nzea/core/tests/core/address_match.sv; prep -top address_match -flatten; opt_clean -purge; sat -verify -prove mismatch 0 -show-inputs"
+  iverilog -g2012 -s pht_lookup -o /tmp/nzea-pht.vvp Pht.sv "$root/crates/nzea/core/tests/core/pht_lookup.sv"
   vvp /tmp/nzea-pht.vvp
 )
 ```
@@ -487,7 +487,7 @@ The A2 tests above require one response per accepted write as well as per read. 
 
 `just test-control` builds both ISAs and compares the emitted output words against a host build. `A0_RTL=build/a0/rv32im CONTROL_RAS=1 just test-control` includes the saved WB-redirect Core and six predictor variants. Omit `A0_RTL` when the archived dump is unavailable. Logs, disassembly, hashes, execute and commit traces, raw windows and floor(log2(cycles)) histograms are under `build/control/` and `summary.json`. Verilator drives the Yosys Core with separate one-cycle instruction and data responses, no caches, the existing two-entry fetch skid buffer, CQ4 and Execute bypass. Timing uses accepted writes to the BenchTimer start and stop addresses. Each simulation has a five-second wall limit.
 
-[step.cpp](../nzea_core/test/control/step.cpp) uses four inputs from the historical FOC loop and four fixed tool positions for the robot contact, sensor lag and displacement calculation. The first step of each kernel warms up the machine. The FOC window omits input generation and checksum. Both builds retain the FOC square root iteration and use 14 Newton iterations for the contact radius in place of the robot library square root. This sample excludes IK, world simulation and physical I/O. Its cycle counts have different boundaries from the historical whole programs.
+[step.cpp](../crates/nzea/core/tests/control/step.cpp) uses four inputs from the historical FOC loop and four fixed tool positions for the robot contact, sensor lag and displacement calculation. The first step of each kernel warms up the machine. The FOC window omits input generation and checksum. Both builds retain the FOC square root iteration and use 14 Newton iterations for the contact radius in place of the robot library square root. This sample excludes IK, world simulation and physical I/O. Its cycle counts have different boundaries from the historical whole programs.
 
 Clang 21.1.8 uses `-O2 -ffp-contract=off -ffreestanding -fno-exceptions -fno-rtti -mno-relax`, with rust-lld and the project shell's RV32IM compiler builtins. The host uses g++ with contraction off. All 56 output words matched bit for bit in all six runs. The RV32IM runs have identical 42,925-row traces including 1,428 M instructions. Trace fields are next PC, GPR destination and effective data, MMIO and qualified CSR writes, from reset to finisher acceptance. RV32IMF retired 1,461 instructions including 1,080 F instructions. These are local comparisons with no remu difftest.
 
@@ -518,11 +518,11 @@ Whole-run branch losses pair each retired instruction with its first execute cyc
 
 ### A5 floating point
 
-`nzea_core/test/fp32/check.nu` has a standalone HardFloat probe with SoftFloat comparison. The recorded run passed 62,336 vectors and synthesized through the repository Yosys flow. The current standalone probe in `build/fp32/synth/` uses the classic mapping. Its area is 19,709.76 and setup/hold slack is −0.070/+0.072 ns at 2 ns (482.989 MHz equivalent). The earlier staged probe had area 19,950 and slack −0.324/+0.078 ns at 2 ns. Keep two other runs separate. The earlier registered implementation (`registered.rpt` and `registered-stat.txt`) has area 18,095 and setup slack −3.911 ns. The alternate mapping (`remap/`) has area 22,554.28 and slack −0.193/+0.081 ns at 2 ns. A standalone CVFPU probe used official `openhwfoundation/cvfpu` develop commit `e02e0ad8d9871d0ac3ba032151d9049141a2ea27` with `common_cells` 1.40.0. It provides the `RV32F` feature set, selectable `TH32` divider and valid/ready interface. The project Yosys 0.68 flow rejects `fpnew_pkg.sv` at line 50 (`unexpected '['`), before elaboration. This candidate therefore fails the current synthesis-flow gate. The probe and dependency were kept in `/tmp`.
+`crates/nzea/core/tests/fp32/check.nu` has a standalone HardFloat probe with SoftFloat comparison. The recorded run passed 62,336 vectors and synthesized through the repository Yosys flow. The current standalone probe in `build/fp32/synth/` uses the classic mapping. Its area is 19,709.76 and setup/hold slack is −0.070/+0.072 ns at 2 ns (482.989 MHz equivalent). The earlier staged probe had area 19,950 and slack −0.324/+0.078 ns at 2 ns. Keep two other runs separate. The earlier registered implementation (`registered.rpt` and `registered-stat.txt`) has area 18,095 and setup slack −3.911 ns. The alternate mapping (`remap/`) has area 22,554.28 and slack −0.193/+0.081 ns at 2 ns. A standalone CVFPU probe used official `openhwfoundation/cvfpu` develop commit `e02e0ad8d9871d0ac3ba032151d9049141a2ea27` with `common_cells` 1.40.0. It provides the `RV32F` feature set, selectable `TH32` divider and valid/ready interface. The project Yosys 0.68 flow rejects `fpnew_pkg.sv` at line 50 (`unexpected '['`), before elaboration. This candidate therefore fails the current synthesis-flow gate. The probe and dependency were kept in `/tmp`.
 
 `just test-fp32` uses SHA-256 pinned Berkeley HardFloat Release 1 and SoftFloat 3e. The generator caches the archives under `build/fp32/` and extracts them in a temporary directory. The probe tests five rounding modes, exceptional values, subnormals, conversions, comparisons, fused operations, stalled returns and cancellation. Only the imported vendor source has Verilator width diagnostics disabled.
 
-The RV32IMF front end adds 26 decode rows. [FpIssue](../nzea_core/src/back/fp/FpIssue.sv) waits for older instructions to retire and holds one reservation through writeback. Arithmetic, FLW/FSW and FP CSR accesses share this serialization point. Only retirement updates the 32 × 32 FPR file, FCSR, accrued flags and FS dirty state. GPR x0 stays hardwired and FPR f0 is writable. The FP trace reports the destination, write enable, data, post-retirement FCSR and dirty event. Disabled FS and reserved rounding modes take a synchronous illegal-instruction trap.
+The RV32IMF front end adds 26 decode rows. [FpIssue](../crates/nzea/core/src/fp/FpIssue.sv) waits for older instructions to retire and holds one reservation through writeback. Arithmetic, FLW/FSW and FP CSR accesses share this serialization point. Only retirement updates the 32 × 32 FPR file, FCSR, accrued flags and FS dirty state. GPR x0 stays hardwired and FPR f0 is writable. The FP trace reports the destination, write enable, data, post-retirement FCSR and dirty event. Disabled FS and reserved rounding modes take a synchronous illegal-instruction trap.
 
 `just test-fp-retire` checks 43 ordered FP events, four illegal-instruction traps, wrong-path suppression and a timer interrupt coincident with FDIV retirement. The handler reads f25 before MRET and the resumed code reads accumulated flags. The ELF (`5ac269087aa55cb3aed56a86bd710ad8c80698e001802d3db8d7f0dfb3e091f1`) took 1,614 cycles on the cacheless TCM Tile with CQ4 and 1,613 with depth zero and 64/16 + RAS8. The Verilator Core with counters also passed lint. External F difftest support was not assumed.
 
@@ -590,7 +590,7 @@ The original combinational I2C read invoked the DPI function 125 times during on
   → 1.128（ISU 抽取）→ **1.136**（两级寄存器归 Middle）；riscv64i：1.285 → 1.427 → 1.410 → 1.321 → **1.323**。
   各步 ±0.1 ns 量级的跳变都是 yosys-sta 对（逻辑等价的）网表做的映射/驱动选择差异，不是逻辑变化。
 - IPC（microbench `test`）：riscv32im 0.3412 / riscv32i 0.3711 / riscv64im 0.3332（差异来自相邻依赖对多等一拍）。
-  确定性探针 `nzea_core/test/asm/branch_loop.S`（32 迭代的 taken 回边 + 一次 load/store）：463 拍 / 167 条 /
+  确定性探针 `crates/nzea/core/tests/asm/branch_loop.S`（32 迭代的 taken 回边 + 一次 load/store）：463 拍 / 167 条 /
   ipc 0.3607，改动前后逐拍一致。
 - difftest：remu `--platform nzea --sim-opt target=core`，microbench `test` 10/10（32i / 32im / 64im），
   CSR 读写汇编回归 32im / 64im 通过。

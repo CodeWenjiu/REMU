@@ -1,0 +1,18 @@
+[package]
+name = "nzea_tile"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+nzea.workspace = true
+nzea_cache.workspace = true
+nzea_core.workspace = true
+nzea_device.workspace = true
+nzea_platform.workspace = true
+nzea_rtl.workspace = true
+
+[dev-dependencies]
+nzea_test.workspace = true
+
+[lints]
+workspace = true

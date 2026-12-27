@@ -8,7 +8,10 @@ def main [name: string, shared: path, out: path] {
         | where { |line| $line != '' and not ($line starts-with '#') }
         | each { |line| $dir | path join $line }
     let boundary = [IbusDpiDevice BusDpiDevice BenchTimer Clint] | each { |module| $shared | path join $'($module).sv' }
-    let sources = $local ++ $boundary
+    let rust_dpi = [NzeaDpiIbusRead NzeaDpiBusRead NzeaDpiBusWrite]
+        | each { |module| $shared | path join $'($module).sv' }
+        | where { |file| $file | path exists }
+    let sources = $local ++ $boundary ++ $rust_dpi
     let stats = glob ($dir | path join '*.stats.toml')
     let boxes = glob ($shared | path join 'stat_*.sv')
     if ($stats | is-empty) or ($boxes | is-empty) { error make {msg: 'Missing stats metadata or RTL'} }

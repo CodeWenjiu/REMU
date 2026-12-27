@@ -1,7 +1,7 @@
 #!/usr/bin/env nu
 
-use ../../nzea_core/test/control/build.nu
-use ../../nzea_core/test/control/run-core.nu
+use ../../crates/nzea/core/tests/control/build.nu
+use ../../crates/nzea/core/tests/control/run-core.nu
 
 def main [
   --isa: string = "riscv32im"
@@ -63,7 +63,9 @@ def main [
     } else {
       let short_isa = $isa | str replace "riscv" "rv"
       let tag = $"profile-($profile)"
-      run-core $out_dir $tag $short_isa
+      let check_dir = $root | path join $profile control-rtl
+      ^just dump --target core --flow yosys --isa $isa --profile $profile --keep-ports --outDir $check_dir
+      run-core $check_dir $tag $short_isa
       let log = open --raw $"build/control/($tag)/run.log" | lines
       let done_line = $log | where { $in starts-with "done " } | last
       let total = ($done_line | parse -r 'cycles=([0-9]+)' | get capture0.0 | into int)

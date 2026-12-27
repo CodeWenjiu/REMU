@@ -25,20 +25,21 @@ knowledge (Vivado is not on PATH, runs in an FHS nix shell) and the exact comman
    command-line pattern. (Measured: `pgrep -f vivado` also matches the shell running the check, so a build that had
    finished at 12:38 looked "still running" for the next fifty minutes while a `sleep` loop polled it.)
 
-**Current state (2026-10-19)**: the board carries the tile — `nzea_fpga/src/Top.scala` *is* the board's top (the module
-named `Top` owns every pin) = the oscillator's global buffer, the clocking wizard (`Clocks`, one grid per ask), the reset
-network (`nzea_rtl/src/stdlib/Resets.scala`: named reasons, one synchronizer per domain), the serial boot loader
-(`src/logic/BootDdr.scala`: the host frames `magic (0xB007B007) + addr + size + words` at 115200, the core is held until
-the frame's last word has landed), the memory the loader writes and the core fetches through
-(`src/logic/DdrMemory.scala`: the board's DDR3, one domain crossing and the whole-burst adaptation), the tile itself
-(`nzea_tile`: the riscv32i core at 25 MHz, no caches, finisher/CLINT, and
-the 16550 the loaded program prints through — its `txd` leaves this level on the `UART_TX` pin), the LED panel
-(`src/logic/Blinkers.scala`), and an ILA debug core the netlist flow creates — so the pipeline below ends at "the LEDs
-say the design is alive, `just probe load` loads a program, and its printing arrives on `just probe monitor`". A scenario
-reaches into the design as `dut.<instance>` (`dut` is the top itself; there is no wrapper above it). The DDR3 device
-(`src/device/ddr3/`) is instantiated inside `logic/DdrMemory.scala`; the bring-up self-test
-(`src/logic/Ddr3Soak.scala`) stays in the tree but is *not* instantiated (`README_zh.md` §12 records the split of
-transport and test, and `DEBUG_SCAFFOLDING.md` says what of it is scaffolding).
+**Current state (2026-12-28)**: the board carries the tile — the generated `Top.sv` (`crates/nzea/fpga/src/pads.rs`) wraps
+`BoardLogic` (`crates/nzea/fpga/src/board.rs`) and owns every pin: the oscillator's global buffer, the clocking wizard
+(`Clocks` in `crates/nzea/fpga/src/clocks.rs` and `ClockingWizard` in `crates/nzea/fpga/src/ip/clocking_wizard.rs`),
+the reset network (`BoardLogic`'s `ResetSync` instances in `board.rs`: named reasons, one synchronizer per domain), the serial
+boot loader (`crates/nzea/fpga/src/boot.rs`, `BootDdr`: the host frames `magic (0xB007B007) + addr + size + words` at
+115200, the core is held until the frame's last word has landed), the memory the loader writes and the core fetches through
+(`crates/nzea/fpga/src/memory.rs` and `memory/adapter.rs`, `DdrPath`: the board's DDR3, one domain crossing and the
+whole-burst adaptation), the tile itself (`crates/nzea/tile/src/lib.rs`: the riscv32i core at the configured board clock,
+no caches, finisher/CLINT, and the 16550 the loaded program prints through — its `txd` leaves this level on the `UART_TX`
+pin), the LED panel (`Blinkers` in `crates/nzea/fpga/src/boot.rs`), and an ILA debug core the netlist flow creates —
+so the pipeline below ends at "the LEDs say the design is alive, `just probe load` loads a program, and its printing
+arrives on `just probe monitor`". A scenario reaches into the design as `dut.<instance>` (`dut` is the top itself; there
+is no wrapper above it; the board logic is under `dut.boardLogic.*`). The DDR3 device controller
+(`crates/nzea/fpga/src/ddr3.rs` and `ddr3/controller.rs`) is instantiated inside `BoardLogic`; its pad wrappers live
+in `crates/nzea/fpga/src/pads/ddr3.rs`.
 
 ## The pipeline (one command per stage)
 
@@ -68,7 +69,7 @@ just fpga sim
 
 `just fpga build` regenerates the Vivado project from the dumped RTL first — the project's file list follows the
 dump — so the only RTL step to remember is `just dump --target fpga`. To regenerate the project alone, the
-underlying `nzea_fpga/scripts/vivado-project.nu` can still be run directly.
+underlying `crates/nzea/fpga/scripts/vivado-project.nu` can still be run directly.
 
 Success signals: `just fpga build` ends with `Bitstream generation completed` and writes
 `build/fpga/lxb_artix7/<isa>/vivado/nzea_fpga.bit`; `just fpga program` prints
@@ -84,7 +85,7 @@ Vivado 2023.2 is **not on PATH** and will not run from a plain shell:
 
 - Install root: `/mnt/data/tools/Xilinx/Vivado/2023.2`
 - It is a Linux binary with a `/bin/bash` shebang, but NixOS has no `/bin/bash`, so it must run inside an FHS
-  environment: `nix-shell nzea_fpga/scripts/vivado-batch.nix`
+  environment: `nix-shell crates/nzea/fpga/scripts/vivado-batch.nix`
 - `vivado-batch.nix` is a copy of the Xilinx `shell.nix` (full library set) with the **blocking GUI launch
   stripped** from the profile. The original `shell.nix` ends with a bare `vivado` that starts the GUI and blocks
   forever — never use it for batch work.
@@ -95,7 +96,7 @@ Vivado 2023.2 is **not on PATH** and will not run from a plain shell:
 The working pattern is to **pipe commands via stdin**, which is what `vivado-flow.nu` / `ila-capture.nu` do:
 
 ```bash
-nix-shell nzea_fpga/scripts/vivado-batch.nix <<NIXEOF
+nix-shell crates/nzea/fpga/scripts/vivado-batch.nix <<NIXEOF
 cd "$VIVADO_DIR"
 vivado -mode batch -source build_all.tcl -nolog -nojournal
 NIXEOF
@@ -110,14 +111,13 @@ board as the platform: `build/fpga/lxb_artix7/<isa>/`. Under it:
 
 | Path | Written by | Purpose |
 |------|-----------|---------|
-| `*.sv`, `filelist.f` | `just dump --target fpga` (firtool) | the design's RTL and its file list |
-| `layers-*.sv` | same, only when the design has layer blocks | the `bind` fragments; the dump adds the roots to `filelist.f` (see the probe section) |
-| `Bufg.sv` | `just dump --target fpga` (`Bufg.emitModules`) | the global clock buffer's body, listed in `filelist.f` |
-| `Ddr3*Pads.sv`, `Ddr3IdelayCtrl.sv` | same (`Ddr3Pads.emitModules`) | the DDR3 I/O cells' bodies — one module per pad group the design instantiated — listed in `filelist.f`; only present while the design carries the DDR3 bus |
-| `ila_debug.tcl`, `ila_capture.tcl`, `ila_probes.map` | same (`Ila.emit`) | the debug script (what the impl run sources), the capture script and the VCD rename map |
-| `ip_*.tcl` | same (`ClockingWizard.emit`) | one snippet per instantiated vendor IP, listed in `ipfiles.f` |
-| `board.xdc`, `uart.xdc`, `ddr3.xdc`, `xcdfiles.f` | same (`XdcRegistry`, registered by `BoardXdc` / `UartXdc` / `Ddr3Xdc`) | the constraints, one file per part of the design that declares pins — the level's own pins, the serial line, the DDR3 bus (the last two only while something registers them) — listed in `xcdfiles.f`; edit the Scala, not the tree |
-| `simfiles.f` | same (`ClockingWizard.emit`) | the IP's simulation sources, paths under the generated-IP root (see the xsim section) |
+| `*.sv`, `filelist.f` | `just dump --target fpga` (`nzea_cli` + `firtool`) | the design's RTL and its file list |
+| `Top.sv`, `Bufg.sv`, `TopResetSync.sv`, `Ddr3IdelayCtrl.sv`, `Ddr3DqPads.sv`, `Ddr3DqsPads.sv`, `Ddr3CkPads.sv`, `Ddr3SdrPads15.sv`, `Ddr3SdrPads3.sv`, `Ddr3SdrPads1.sv`, `Ddr3DmPads.sv`, `Ddr3LevelPads.sv` | `just dump --target fpga` (`fpga::pads::emit` and `pads/bufg.rs` / `pads/ddr3.rs`) | the board top and hand-written primitive bodies, listed in `filelist.f` |
+| `ila_debug.tcl`, `ila_capture.tcl`, `ila_probes.map` | same (`ProbeTable::emit` in `fpga/ila.rs`) | the debug script (what the impl run sources), the capture script and the VCD rename map; written only when probes are kept |
+| `ip_*.tcl`, `ipfiles.f` | same (`ClockingWizard::emit` in `fpga/ip/clocking_wizard.rs`) | one snippet per instantiated vendor IP, listed in `ipfiles.f` |
+| `board.xdc`, `uart.xdc`, `ddr3.xdc`, `busCdc.xdc`, `xcdfiles.f` | same (`XdcRegistry` in `fpga/xdc.rs`, registered by `boards/lxb_artix7.rs` `BoardXdc`, `pads/xdc.rs`, `memory/xdc.rs`) | the constraints, one file per part of the design that declares pins or timing exceptions — the level's own pins, the serial line, the DDR3 bus, the bus CDC — listed in `xcdfiles.f`; edit the Rust, not the tree |
+| `simfiles.f` | same (`ClockingWizard::emit`) | the IP's simulation sources, paths under the generated-IP root (see the xsim section) |
+| `resolved-config.json` | same (`nzea_cli`) | the explicit generator/config record; the xsim flow requires `"generator": "nzea-rust"` |
 | `vivado/build_all.tcl` | `just fpga build` (its first step, edalize) | one-shot: project → synthesis → impl → bitstream |
 | `vivado/program.tcl` | same | JTAG programming, attaching the impl's `.ltx` probes file |
 | `vivado/nzea_fpga.bit` | `build_all.tcl` | the bitstream |
@@ -130,40 +130,38 @@ Both `build_all.tcl` and `program.tcl` `cd` to the work root first (edalize's sc
 e.g. run.tcl copies the bitstream to `[pwd]/nzea_fpga.bit`), so they work wherever Vivado is launched.
 
 **Pitfall: `just fpga build` does NOT regenerate RTL.** It regenerates the Vivado project and synthesizes the
-`.sv` files already under `build/fpga/.../`. After any Scala/zaozi change you must re-run `just dump --target fpga`
-first, or you build a bitstream from stale RTL.
+`.sv` files already under `build/fpga/.../`. After any RTL change under `crates/nzea/` you must re-run
+`just dump --target fpga` first, or you build a bitstream from stale RTL.
 
 ## IP: how it is created, and where the facts live
 
-The project is generated by `nzea_fpga/tools/vivado/vivado-project.py` (**edalize**, run through `uv`), which:
+The project is generated by `crates/nzea/fpga/tools/vivado/vivado-project.py` (**edalize**, run through `uv`), which:
 
 - reads the RTL through the dump's `filelist.f` (not a directory glob — a glob would pick up modules a previous
   dump left behind);
 - `source`s the vendor-IP snippets the dump listed in `ipfiles.f`;
 - writes `build_all.tcl` and `program.tcl`.
 
-The IPs themselves are generated by the modules that instantiate them (`nzea_fpga/src/ip/`: `ClockingWizard.scala`):
-`instantiate` records the parameter in a registry, `emit` writes `ip_<name>.tcl` at dump time and adds
-it to `ipfiles.f`, so the IP's ports and its configuration cannot disagree with the RTL. `ClockPlan`
-(`inMHz:outMHz[@deg,…]`) is the clocking fact, and the **primitive is derived from it**, never stated: the PLL when a
-PLL configuration expresses the plan exactly (a small integer search against the PLL's own ranges), the MMCM — the
-superset — otherwise. The plan itself is not stated by anyone: the design asks for each grid where it needs it
-(`nzea_fpga/src/Clocks.scala`, key = frequency+phase, so `200@0` and `200@45` are two grids), and the wizard is built
-once from those asks. A logic that owns a device and is a module of its own does not ask with `clock` at all: it states
-the grids its instances run on in its `LogicNeeds` (`nzea_fpga/src/Logic.scala`), the level above asks for them and
-connects the ports it declared (`Logics.connect`), and inside the logic the device reads them off those ports
-(`Clocks.ports`; `src/device/ddr3/Ddr3Clocks.scala` + `Ddr3Side`). The module is named after the IP
-(`clk_wiz_0`), because a `VerilogWrapper` only merges with the generated IP when `moduleName` and `verilogModuleName` are
-equal.
+The IPs themselves are generated by the Rust modules that instantiate them
+(`crates/nzea/fpga/src/ip/clocking_wizard.rs`, driven by `Clocks` in `crates/nzea/fpga/src/clocks.rs`):
+`ClockingWizard::emit` writes `ip_<name>.tcl` at dump time and adds it to `ipfiles.f`, so the IP's ports and its
+configuration cannot disagree with the RTL. `ClockPlan` (`inMHz:outMHz[@deg,…]`) is the clocking fact, and the
+**primitive is derived from it**, never stated: the PLL when a PLL configuration expresses the plan exactly (a small
+integer search against the PLL's own ranges), the MMCM — the superset — otherwise. The plan itself is not stated by
+anyone: `Clocks` collects each requested grid (key = frequency+phase, so `200@0` and `200@45` are two grids), and
+`fpga::pads::emit` materializes the wizard once from those asks (splitting a non-exact core clock onto its own
+`clk_wiz_core` PLL/MMCM when needed, see `Clocks::core_pll_if_needed`). The module is named after the IP
+(`clk_wiz_0`, and `clk_wiz_core` for a split core clock), so the generated snippet and the wrapper match by
+construction.
 
-**The clock path is the design's, and it matters** (`Top.scala`): the oscillator feeds the wizard's input *as it is* —
-a clock generator's input wants the IO buffer's own path, which is what its compensation is about — and the design's own
-logic (both blinkers, the reset synchronizer, the ILA's clock) runs off a **global buffer** of it (`nzea_fpga/src/
-primitives/Bufg.scala`, a hand-written `BUFG` body the dump emits like `SyncRam`'s). Letting the tool insert that buffer
-instead puts it on the generator's input too, and a **PLL then fails the IO-clock DRC** (`REQP-1712: ... with
-COMPENSATION mode ZHOLD must be driven by a clock capable IO`) — the pin itself is fine (J19 is an MRCC); the buffer on
-the input path is not. The MMCM's rule tolerates it, which is how the design got away with it until the plan derived a
-PLL.
+**The clock path is the design's, and it matters** (`crates/nzea/fpga/src/pads.rs`): the oscillator feeds the
+main wizard's input *as it is* (`clk_in1` on raw `CLK_50M`) — a clock generator's input wants the IO buffer's own path,
+which is what its compensation is about — and the design's own logic (both blinkers, the reset synchronizers, the
+ILA's clock) runs off a **global buffer** of it (`Bufg` in `crates/nzea/fpga/src/pads/bufg.rs`; `Top.sv`
+instantiates `Bufg clk50Buffer`). Letting the tool insert that buffer instead puts it on the generator's input too,
+and a **PLL then fails the IO-clock DRC** (`REQP-1712: ... with COMPENSATION mode ZHOLD must be driven by a clock
+capable IO`) — the pin itself is fine (J19 is an MRCC); the buffer on the input path is not. The MMCM's rule
+tolerates it, which is how the design got away with it until the plan derived a PLL.
 
 The ILA is **not** an IP here: it is a debug core the implementation run creates on the synthesized netlist — and
 only when the dump kept a probe (see below), so nothing about it goes through the IP machinery.
@@ -171,73 +169,63 @@ only when the dump kept a probe (see below), so nothing about it goes through th
 ## ILA: probes, capture, and pulse
 
 - **The ILA is a debug core the netlist flow creates, not RTL — and only for a debug build.** The RTL only states
-  what *could* be watched: a signal is *declared* where it lives — `Probes.declare("<name>")(<value>)`
-  (`nzea_rtl.probe`, one line in the owning module, e.g. `Blink`'s counter in `nzea_device`) — and *bound* where the
-  instance is named, `Probes.watch(<instance>, "<name>")`, which makes one probe of that instance, shown as
-  `<instance>_<name>`. `Probes.mark("<name>")(<value>)` is the one-line form of both, for a signal whose instance is
-  known where it lives (the top's own).
-  **What is kept is the dump's selection**: `--probes` matches the declared names (globs, `*` any run), and a
-  declaration outside it creates neither the wire nor a table entry. With no `--probes` the dump has no `probe_`
-  wires, no `ila_clock`, no `ila_*.tcl`/`ila_probes.map`, and the implementation inserts no ILA core — the production
-  bitstream carries neither the area nor the timing cost. A dump that never selects keeps everything (a bare module's
-  dump carries what its body declares); the board's top always states its own selection, empty by default.
-  A kept declaration holds a wire named `probe_<name>` carrying `(* mark_debug = "true" *)` (what Vivado preserves a
-  net by) and takes the value's **own width**.
-  **Current probes (19, with `--probes '*'`)**: the reset network's seven — three reasons (`buttonPin`, `pllLocked`,
-  `bootHoldN`, each 1 = the reason does not hold) and four domains (`board50Reset`, `board100Reset`, `bootReset`,
-  `coreReset`, each 1 = in reset), marked where `Resets` declares them (`nzea_rtl/src/stdlib/Resets.scala`) — the
-  loader's seven (`bootState`, `bootMagic`, `bootAddr`, `bootWords`, `bootWritten`, marked in `logic/BootDdr.scala`;
-  and the receiver's `data`/`valid`, declared in `UartRx` and bound at the loader's instance, read as
-  `rx_data`/`rx_valid`), the DDR3 device's own account of its bus, the core-visible access counters in
-  `logic/DdrMemory.scala` (`ddrLatLast`, `ddrLatMax`, `ddrGapLast`, `ddrGapMax`), and the top's own (`finished`, the
-  tile finisher's level); depth 1024, sampled on the design's buffered 50 MHz clock (kept as the wire
-  `ila_clock`). The table's order is the order the statements were made, so a probe's index moves if that order does;
-  the rename map keeps the queries by name. A declared name must also not *contain* another (the leaf search is a
-  substring match, so both searches would find both nets): the elaboration refuses it rather than a build failing on
-  the count twenty minutes later.
-- **Declarations are gated by the dump's selection; the consumer is the level's.** They are collected in a dump-level
-  table (`nzea_rtl.probe.Probes`, cleared by `DumpRegistry` like the rest of a dump's state), and the fpga level's
-  consumer is `nzea_fpga.ip.Ila` — `Ila("<core>", <depth>)`, `Ila.clock(<net>)` for the anchor, `Ila.emit(<dir>)` for
-  the three artifacts. `Ila.emit` with an empty table also *removes* an earlier dump's artifacts, because the project
-  generator hooks the implementation run on the debug script's presence. A level with no consumer simply carries the
-  kept wires; a future consumer (a simulator, another vendor's flow) reads the same `Probes.table` its own way.
-- **Why two steps**: a module body is shared by every instance, so it cannot say *which* instance a probe means — the
-  binding is stated where the instance is named. **A module instantiated once does not need the split**: `Probes.mark`
-  declares and binds in the same statement, and the name is the address (this board's own modules — `Top`, `BootDdr` —
-  are all marks). The split is the *library's* convention: a `nzea_device` body declares beside its signals (`Blink`'s
-  `count`, `UartRx`'s `data`/`valid`) and whoever instantiates it binds them (`BootDdr` binds the receiver's two as
-  `rx_data`/`rx_valid`; nothing binds `Blink`'s today, so a selection that keeps it carries a marked, unwatched net
-  per instance). If such a module ever gains a second instance, the marked names would have to
-  grow a prefix: two nets with the same name fail the build loudly (the count check), never silently. Declaration names
-  are one namespace and must be unique in the design.
-- **A declaration can sit beside its signal at any depth — no port threading — which is the point of the mechanism.** The
-  layer/probe mechanism (`nzea_rtl/test/src/probe/ProbeLayerTest.scala` pins it) is *not* usable for a board ILA: it
-  lowers to SystemVerilog `bind`, and **Vivado synthesis silently drops `bind`** — the bound module never reaches the
-  netlist (verified with a minimal `dont_touch`-marked tap that came out of `synth_design` as nothing, and by a board
-  build whose only clue was `CRITICAL WARNING: Could not find module 'u_ila_0'`). The fpga test asserts the board dump
-  contains no `bind` and no RTL ILA instance.
+  what *could* be watched: a signal is marked where it lives — `nzea_fpga::ila::mark("<name>", value)`
+  (`crates/nzea/fpga/src/ila.rs`, one line in the owning module) — and the sampled domain's net is kept with
+  `ila::clock(value)`. `mark` creates a wire named `probe_<name>` carrying `(* mark_debug = "true" *)` (what Vivado
+  preserves a net by) and takes the value's **own width**; `clock` keeps the wire `ila_clock`.
+  **What is kept is the dump's selection**: `--probes` matches the declared names (comma/whitespace separated globs,
+  `*` any run), and a declaration outside it creates neither the wire nor a table entry. The CLI wraps elaboration in
+  `ila::with_probes(args.probes, || …)`; with no `--probes` the dump has no `probe_` wires, no `ila_clock`, no
+  `ila_*.tcl`/`ila_probes.map`, and the implementation inserts no ILA core — the production bitstream carries neither
+  the area nor the timing cost. A kept declaration holds a wire named `probe_<name>` carrying
+  `(* mark_debug = "true" *)` and takes the value's own width.
+  **Current probes**: with `--probes '*'`, the board's marked signals include the reset/status group from
+  `BoardLogic` in `board.rs` (`buttonPin`, `pllLocked`, `ddr3TapsReady`, `ddr3Ready`, `ddr3Reset`, `bootHoldN`,
+  `bootReset`, `coreReset`, `timeReset`, `board50Reset`, `board100Reset`, `finished`), the loader's seven in
+  `boot.rs` (`bootState`, `bootMagic`, `bootAddr`, `bootWords`, `bootWritten`, `rx_data`, `rx_valid`), the memory
+  path's four in `memory.rs` (`ddrLatLast`, `ddrLatMax`, `ddrGapLast`, `ddrGapMax`), and the DDR3 controller's
+  probes in `ddr3/controller.rs` (state, calibration, alignment and bus forensics, including `calibrated`, `state`,
+  `tap`, `captured00`…`captured12`, `failTaps`, `accesses`, …). Depth is 1024, sampled on the design's buffered
+  50 MHz clock (kept as the wire `ila_clock`). The table's order is the order the statements were made, so a probe's
+  index moves if that order does; the rename map keeps the queries by name. A declared name must also not *contain*
+  another (the leaf search is a substring match, so both searches would find both nets): the elaboration refuses it
+  rather than a build failing on the count twenty minutes later.
+- **Declarations are gated by the dump's selection; the consumer is `ProbeTable::emit`.** The session is collected
+  by `ila::with_probes` in `crates/nzea/fpga/src/ila.rs` and cleared per dump; the CLI calls
+  `probes.emit(dir)` after `pads::emit`. `ProbeTable::emit` writes the three artifacts (`ila_debug.tcl`,
+  `ila_capture.tcl`, `ila_probes.map`) and, with an empty table, *removes* an earlier dump's artifacts, because the
+  project generator hooks the implementation run on the debug script's presence. `emit` also rejects a kept table
+  whose clock was never kept (`ila::clock` missing). The Rust tests in `crates/nzea/fpga/tests/ila.rs` pin selection,
+  `mark_debug` lowering, widths, the clock requirement and the artifact lifecycle.
+- **Do not use SystemVerilog `bind` for board probes.** Vivado synthesis silently drops `bind` — the bound module
+  never reaches the netlist (verified with a minimal `dont_touch`-marked tap that came out of `synth_design` as nothing,
+  and by a board build whose only clue was `CRITICAL WARNING: Could not find module 'u_ila_0'`). The board path keeps
+  marked nets as plain wires and connects them in the netlist debug script instead.
 - **The debug script is the dump's `ila_debug.tcl`, and `build_all.tcl` attaches it to the implementation run** as
-  `STEPS.OPT_DESIGN.TCL.PRE` on `impl_1` (presence-driven: no file, no hook). The impl run sources it with the
-  *synthesized* netlist open, where `create_debug_core` exists; the core is implemented by the run itself (opt_design
-  implements debug cores automatically — do **not** call `implement_debug_core` there, it demands a saved design).
-- **The script finds every net by name, in the mode the binding made**: a marked signal by leaf through the hierarchy
-  (`get_nets -hier` — which is what lets a declaration sit at any depth), a bound one at the instance's own level by
-  path (`get_nets` *without* `-hier`, e.g. `*blink50/probe_count*`; `-hier` matches leaf names only, so a path is the
-  only way to tell a shared body's instances apart). A declared bus survives synthesis bit by bit
-  (`probe_count[0]` … `[25]`) and is connected in index order; the clock is kept as its own wire (`ila_clock`, the
-  sampled domain's net) and resolved like a mark. A search that does not come back with the number of nets the width
-  declares fails the build loudly (`ILA: '…' matched N nets`), never silently.
-- `just fpga capture` (e.g. `... 'finished=1'`, or `'bootState=6'` for "a load just ended") drives the
-dump-generated `ila_capture.tcl` in the same batch FHS env: it finds the part,
-  attaches the impl `.ltx` (required — without it `get_hw_ilas` is empty), sets `TRIGGER_POSITION` to `depth/4`,
-  and triggers — immediately by default, or armed on one probe's compare value
-  (`just fpga capture lxb_artix7 riscv32i '<probe>[=<value>]'`; the probe is the semantic name, resolved through
-  `ila_probes.map` to the manager's net name, the value decimal or `0x…`, default 1) — uploads the window and
-  writes `capture.vcd`. Then `probe vcd-rename` applies `ila_probes.map` → `capture.named.vcd`.
-- **The rename map keys on the declared nets, not on `probeN`.** Vivado's export names the probes after the *nets* the
-  core samples (`reset` for `probe_reset`; a bound bus as `blink50/probe_count[25:0]`), so the map's net keys do the
-  renaming; the bare `probeN` keys beside them catch an export that names the signal after the core's port. Every key
-  is generated from the declarations, so a rename cannot make the map and the RTL drift apart.
+  `STEPS.OPT_DESIGN.TCL.PRE` on `impl_1` (presence-driven: no file, no hook). The implementation run sources it with
+  the *synthesized* netlist open, where `create_debug_core` exists; the core is implemented by the run itself
+  (opt_design implements debug cores automatically — do **not** call `implement_debug_core` there, it demands a saved
+  design).
+- **The script finds every net by name.** `ila_leaf` searches marked nets by leaf (`get_nets` first, then
+  `get_nets -hier`; the shallower matches win when synthesis copied a net deeper), excluding the debug core's own nets
+  (`NAME !~ u_ila_0*`: connecting a probe makes the tool insert `<core>_<net>`, and a declared name can be a prefix of
+  a longer one such as `probe_locked` / `probe_lockedPlane`, whose search would otherwise find the core's net too).
+  `ila_path` searches a bound instance's own level by path. A declared bus survives synthesis bit by bit
+  (`probe_count[0]` … `[25]`) and `ila_bits` connects its bits in index order; a search that does not come back with
+  the number of nets the width declares fails the build loudly (`ILA: '…' matched N nets`), never silently. The clock
+  is kept as its own wire (`ila_clock`, the sampled domain's net) and resolved like a mark.
+- `just fpga capture` (e.g. `... 'finished=1'`, or `'bootState=6'` for "a load just ended") drives the dump-generated
+  `ila_capture.tcl` in the same batch FHS env: it finds the part, attaches the impl `.ltx` (required — without it
+  `get_hw_ilas` is empty), sets `TRIGGER_POSITION` to `depth/4`, and triggers — immediately by default (empty or
+  `snapshot`), or armed on one probe's compare value (`just fpga capture lxb_artix7 riscv32i '<probe>[=<value>]'`;
+  the probe is the semantic name, resolved through `ila_probes.map` to the manager's net name, the value decimal or
+  `0x…`, default 1, and must fit the probe width) — uploads the window and writes `capture.vcd`. Then the capture
+  script runs `probe vcd-rename` (`cargo run --release --quiet -p probe_cli -- vcd-rename`) applying
+  `ila_probes.map` → `capture.named.vcd`.
+- **The rename map keys on the declared nets, not on `probeN`.** Vivado's export names the probes after the *nets*
+  the core samples (`probe_<name>`, or an instance path for a bound place), so the map's net keys do the renaming;
+  the bare `probeN` keys beside them catch an export that names the signal after the core's port. Every key is
+  generated from the declarations, so a rename cannot make the map and the RTL drift apart.
 - **pulse semantics for this export**: the VCD's timescale is `1 ps` and timestamps are per-sample (10 ns step
   at 50 MHz); there is no clock signal in the dump, so analyze with `value`/`property` at sample indices rather
   than the default posedge-clock `--on`. `_TRIGGER`/`_WINDOW`/`_GAP` marker signals are included.
@@ -259,30 +247,30 @@ Board-only debug of anything touching a vendor IP is the slowest loop there is; 
 against the IP's official models under xsim. It works from the dump alone — no bitstream, no board:
 
 ```sh
-just fpga sim                                    # run the default scenario (TopSmoke)
+just fpga sim                                    # run the default scenario (TopSmoke) from build/fpga/<board>/<isa>
 just fpga sim TopSmoke lxb_artix7 riscv32i 1     # ...and let it dump a waveform
-nu nzea_fpga/scripts/xsim.nu --list              # enumerate the scenarios
+just fpga sim-rust BootLoad riscv32i 900         # ...or from the isolated build/rust/<isa>/fpga tree, 900 s timeout
+nu crates/nzea/fpga/scripts/xsim.nu --list              # enumerate the scenarios
 ```
 
 **The scenario's own wall-clock budget is a flag, and the recipe's default is short.** `xsim.nu --timeout <seconds>`
 kills a run that takes longer (a hung scenario must fail, not hang the recipe); its default is 300 s, and `just fpga sim`
-does not pass one — so anything but the smoke scenarios must go through the script directly. The soak
-(`Ddr3Bringup`, the whole bring-up plus the soak's 40-step plan: 88 accesses, ~7 min of xsim under the log's own
-verbosity) takes ~20–25 min:
+does not pass one — `just fpga sim-rust` defaults to 900 s. Anything but the smoke scenarios should go through the script
+directly and can raise the budget, for example:
 
 ```sh
-nu nzea_fpga/scripts/xsim.nu --name Ddr3Bringup --board lxb_artix7 --isa riscv32i --timeout 5400
+nu crates/nzea/fpga/scripts/xsim.nu --rust --name BootLoad --isa riscv32i --timeout 5400
 ```
 
-The DDR3 bring-up scenarios are **dormant**: they reach into the design as `u_top.soak.*`, and the top does not
-instantiate the soak (`Top.scala`'s `logics` is `Seq(DdrMemory, BootDdr)`), so a run fails to elaborate. `BootLoad` is
-the scenario that covers the boot path today; the bring-up scenarios come back when a mechanism change needs their
-pattern campaign.
+`just fpga sim` and `just fpga sim-rust` run against the dump tree named by `resolved-config.json`; the flow requires
+a Rust-native dump (`"generator": "nzea-rust"`), not just a matching directory name. `Ddr3Bringup` is excluded from
+the scenario list: it reaches into the design as `u_top.soak.*`, and the old soak master is absent from the boot top,
+so the run would fail to elaborate. `BootLoad` is the scenario that covers the boot path today.
 
 A killed run exits 124 and its log simply stops (a 300 s kill looks like a hang until you read the exit code). Run it in
 the foreground per the hard rules above: it is long, not unattended.
 
-What a scenario is (`nzea_fpga/sim/<name>.sv`, module name = file stem):
+What a scenario is (`crates/nzea/fpga/sim/<name>.sv`, module name = file stem):
 
 - **self-checking**: `$fatal` on failure, and print `<name>: PASS` on success — the flow fails a run whose log lacks
   that line, and the recipe fails with the flow;
@@ -291,13 +279,18 @@ What a scenario is (`nzea_fpga/sim/<name>.sv`, module name = file stem):
 - it never hand-writes an IP model: the simulation must run the vendor's own files (that is xsim's whole point). A
   vendor TB that ships with an IP is reused verbatim, with only the name of the instantiated module changed.
 
-The flow compiles three lists in `build/fpga/<board>/<isa>/xsim/<name>/`:
+Scenario-specific sources live in `<name>.f` beside it: one `<path> [xvlog flags]` entry per line, relative to the
+repo root, `#` starting a comment; vendor models live there rather than in the IP emitter.
+
+The flow compiles these lists in `build/fpga/<board>/<isa>/xsim/<name>/` (or under `build/rust/<isa>/fpga[-fast-boot]/`
+for `sim-rust`):
 
 - the design: the dump's `filelist.f` (the same list the board build compiles);
 - the IP's simulation sources: the dump's `simfiles.f` — one path per line, under the generated-IP root — elaborated
   with `-L unisims_ver -L secureip`. The flow generates its own copy of the IP project under `xsim/ipgen/`, keyed by
-  the snippets' content (a changed snippet regenerates; nothing else does);
-- the scenario itself, plus `glbl.v`.
+  the snippets' content (a changed snippet regenerates; nothing else does), running `generate_target all` and
+  `synth_ip` to produce the simulation netlists;
+- the scenario itself, its `<name>.f` sources, and `glbl.v`.
 
 Reading the waveform: the VCD carries the real timescale and, unlike an ILA export, every module's `clock` port —
 so pulse's default clock (`posedge clock`) may pick the wrong one. Give it the scenario's own when querying:
@@ -335,13 +328,14 @@ own startup is what clears what it needs, exactly as under remu's loader.
 What the program may assume (the contract is the tool's, not documented anywhere else): a store of one byte to the
 16550's THR at `0x1000_0000` prints it — no polling, no divisor programming (the divisor is hardware's, fixed at
 `clockHz/115200`); the finisher window is at `0x0010_0000` (writing it steadies LED2); programs are linked at
-`0x8000_0000` (`asm2hex`'s default). At the 25 MHz grid the core is slower than the line, so a `putc` loop cannot
-overrun the byte time (87 µs); with caches enabled it could — poll LSR.THRE before that day.
+`0x8000_0000` (`asm2hex`'s default). The tile's 16550 (`crates/nzea/device/src/uart.rs`) is a single-byte
+transmitter with no FIFO, and the board's default core clock is 100 MHz (`just dump --target fpga`), so a program
+that issues back-to-back `putc` stores can outrun the line; poll LSR.THRE (or rely on the bus wait) when that matters.
 
 Note: `probe` and `pulse` are members of one repo-level Cargo workspace (`Cargo.toml` at the repo root, members
-under `crates/probe/` and `crates/pulse/`); `linkedProjects` in `.zed/settings.json` lists that single manifest, and it disables
-rust-analyzer auto-discovery — a *new, separate* Rust workspace would have to be added there or rust-analyzer will
-silently not load it.
+under `crates/probe/` and `crates/pulse/`); `linkedProjects` in `.zed/settings.json` lists that single manifest, and
+it disables rust-analyzer auto-discovery — a *new, separate* Rust workspace would have to be added there or
+rust-analyzer will silently not load it.
 
 ## Troubleshooting
 
@@ -361,9 +355,9 @@ silently not load it.
   `lsusb` (the Digilent cable shows as `0403:…`, the CH340 as `1a86:…`).
 - **A constraint on a missing port** — an XDC line for a port the top does not declare is an error in Vivado. The
   constraints are now generated with the dump, one file per part of the design that declares pins (`board.xdc` for the
-  level's own pins, `uart.xdc` for the serial line, `ddr3.xdc` for the DDR3 bus; all listed in `xcdfiles.f`), so they
-  follow the top by construction: add the lines in the Scala beside the pads —
-  `nzea_fpga/src/boards/lxb_artix7/BoardXdc.scala`, `nzea_fpga/src/device/uart/UartXdc.scala`,
-  `nzea_fpga/src/device/ddr3/Ddr3Xdc.scala` — and re-dump. The board's full pin map (UART, HDMI, …) stays the vendor's
-  `A7_lite.xdc` beside them, kept as reference.
+  level's own pins, `uart.xdc` for the serial line, `ddr3.xdc` for the DDR3 bus, `busCdc.xdc` for the bus CDC; all
+  listed in `xcdfiles.f`), so they follow the top by construction: add the lines in the Rust beside the pads —
+  `crates/nzea/fpga/src/boards/lxb_artix7.rs` (`BoardXdc`), `crates/nzea/fpga/src/pads/xdc.rs` (UART/DDR3
+  pins), `crates/nzea/fpga/src/memory/xdc.rs` (bus CDC) — and re-dump. The board's full pin map (UART, HDMI, …)
+  stays the vendor's `A7_lite.xdc` beside them, kept as reference.
 - **Vivado residue files** (`vivado.jou`, `vivado_pid*.str`, `*.backup.log`) are gitignored; delete freely.

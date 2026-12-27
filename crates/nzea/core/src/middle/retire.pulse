@@ -1,0 +1,13 @@
+-- Write-back stage's retire events, relative to its scope (TOP.NzeaCore.core.middle.wbu).
+--
+-- These are the events the retire counters cannot answer: the counters say how many, these say when and in what order.
+-- The issue-stage events live beside it, `crates/nzea/core/src/middle/issue-legacy.pulse`; bind both when the question spans the
+-- read and the commit:
+--   pulse property --event crates/nzea/core/src/middle/retire.pulse <WB> Wbu \
+--       --eval 'Wbu.commit_fire || Wbu.redirect' --cycles 0-500
+
+-- One instruction retired: register write-back, CSR write and the commit trace all ride this pulse.
+commit_fire = commit_valid
+
+-- Only interrupts and MRET redirect at retirement. Branch redirects belong to Back.int_0.
+redirect = flush_valid

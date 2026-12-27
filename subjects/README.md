@@ -6,7 +6,7 @@
 
 ## 1. 与 core / tile 的区别
 
-`core`、`tile`、`fpga` 是 nzea 自己生成 RTL 的层级（zaozi → MLIR → firtool）。`subject` 不生成被测设计：设计来自外部仓库，nzea 只提供边界 RTL、校验目录并整理成运行侧能加载的目录。
+`core`、`tile`、`fpga` 是 nzea 自己生成 RTL 的层级（Rust nzea DSL → CIRCT/MLIR → firtool）。`subject` 不生成被测设计：设计来自外部仓库，nzea 只提供边界 RTL、校验目录并整理成运行侧能加载的目录。
 
 因此 `subject` 不继承 `NzeaCoreParameter` 或 `NzeaTileParameter` 的字段。它自己的字段只有顶层、复位 PC、时钟、存储模型和统计 schema。
 

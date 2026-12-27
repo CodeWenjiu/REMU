@@ -1,0 +1,7 @@
+[package]
+name = "nzea_circt"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true

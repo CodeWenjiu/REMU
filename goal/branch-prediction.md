@@ -138,7 +138,7 @@ hello_world 64im 与四条 difftest 全过。
   候选修法（预计算 target+4 / fallThrough+4 两枚寄存器，或先修 select 链）留在§六。500 MHz 目标 (2 ns) 不受影响。
 
 复现命令：`just dump --target core --isa riscv32i --flow yosys`（+64i）→ `mill nzea_core.test` →
-remu 探针与 microbench（命令同 `nzea_core/test/asm/branch_loop.S` 头注）→ `just sta --target core --isa riscv32i`（+64i）。
+remu 探针与 microbench（命令同 `crates/nzea/core/tests/asm/branch_loop.S` 头注）→ `just sta --target core --isa riscv32i`（+64i）。
 
 ### 取指环整形（2026-10-01，顺延值的 +4 离开 select 之后）
 

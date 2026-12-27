@@ -155,8 +155,8 @@ Named events make queries reusable and let one `--eval` span multiple scopes.
 An event set binds a source to a scope and gives it a namespace name:
 
     pulse property \
-        --event nzea_cache/src/cache.pulse            TOP.NzeaTile.icache          Cache \
-        --event nzea_core/src/middle/wbu/retire.pulse TOP.NzeaTile.core.middle.wbu Wbu \
+        --event crates/nzea/cache/src/cache.pulse            TOP.NzeaTile.icache          Cache \
+        --event crates/nzea/core/src/middle/retire.pulse TOP.NzeaTile.core.middle.wbu Wbu \
         --eval "Wbu.commit_fire && Cache.blocked" \
         --cycles 0-3000 --max 10 --json
 
@@ -486,10 +486,10 @@ domains collapse, which is the ILA-export convention.
 - An on-board capture (`build/fpga/<board>/<isa>/vivado/capture.named.vcd`) is a
   flat export: query it with `--scope dut` and the path names, e.g.
   `pulse property --scope dut --eval 'ddr3/state == 25' --count`.
-- Event files live next to their modules: `nzea_cache/src/cache.pulse` covers both caches; the core's are one
-  per module — `nzea_core/src/front/ifu/fetch.pulse`, `nzea_core/src/middle/isu/issue.pulse`,
-  `nzea_core/src/middle/wbu/retire.pulse`, `nzea_core/src/back/uop.pulse`,
-  `nzea_core/src/back/int/branch.pulse`, `nzea_core/src/back/mem/mem.pulse`. Signals in those files are
+- Event files live next to their modules: `crates/nzea/cache/src/cache.pulse` covers both caches; the core's are one
+  per module — `crates/nzea/core/src/front/fetch.pulse`, `crates/nzea/core/src/middle/issue.pulse` (use `issue-legacy.pulse` for old ISU traces),
+  `crates/nzea/core/src/middle/retire.pulse`, `crates/nzea/core/src/back/uop.pulse`,
+  `crates/nzea/core/src/back/int/branch.pulse`, `crates/nzea/core/src/back/mem.pulse`. Signals in those files are
   relative to the scope you bind with `--event`.
 - The binary is `target/release/pulse_cli`, repo-root relative — nothing puts a `pulse` on `PATH`, and a stale
   binary is *silent*: it rejects what the source accepts (a flat export's `boot/bootState` inside `--eval` or

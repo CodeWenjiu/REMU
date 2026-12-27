@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/bench/*",
+    "crates/nzea/*",
     "crates/nzea_macro",
     "crates/probe/*",
     "crates/pulse/*",
@@ -12,6 +13,17 @@ anyhow = "1.0.102"
 asm2hex = { path = "crates/probe/asm2hex" }
 clap = { version = "4.6.4", features = ["derive", "color", "env"] }
 libc = "0.2"
+nzea = { path = "crates/nzea/dsl" }
+nzea_cache = { path = "crates/nzea/cache" }
+nzea_circt = { path = "crates/nzea/circt" }
+nzea_core = { path = "crates/nzea/core" }
+nzea_device = { path = "crates/nzea/device" }
+nzea_fpga = { path = "crates/nzea/fpga" }
+nzea_platform = { path = "crates/nzea/platform" }
+nzea_rtl = { path = "crates/nzea/rtl" }
+nzea_sim = { path = "crates/nzea/sim" }
+nzea_tile = { path = "crates/nzea/tile" }
+nzea_test = { path = "crates/nzea/test" }
 nzea_macro = { path = "crates/nzea_macro" }
 object = { version = "0.40", default-features = false, features = ["read", "std"] }
 proptest = "1"

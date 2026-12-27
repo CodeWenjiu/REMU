@@ -14,10 +14,7 @@
     nixGL.inputs.nixpkgs.follows = "nixpkgs";
     nixGL.inputs.flake-utils.follows = "utils";
 
-    # Scala 3 / zaozi toolchain for the core. The submodule at ./.zaozi holds the
-    # sources we publish locally (`just z-publish`); keep its commit in sync with
-    # this pin.
-    zaozi.url = "github:CodeWenjiu/zaozi";
+    circt-nix.url = "github:xinpian-tech/circt-nix/xinpian-main";
   };
 
   outputs =
@@ -25,7 +22,7 @@
       nixpkgs,
       utils,
       rust-overlay,
-      zaozi,
+      circt-nix,
       nixGL,
       ...
     }:
@@ -37,8 +34,22 @@
           overlays = [ (import rust-overlay) ];
         };
 
-        # zaozi's pins (JDK 25, Mill, CIRCT/MLIR with shared libraries, jextract).
-        zpkgs = zaozi.legacyPackages.${system};
+        # The Rust FFI needs matching shared C APIs from the same LLVM/CIRCT build.
+        native = circt-nix.packages.${system};
+        libllvm = native.libllvm.override { buildSharedLibs = true; };
+        mlir = native.mlir.override { buildSharedLibs = true; };
+        circt = native.circt.override {
+          inherit libllvm mlir;
+          buildSharedLibs = true;
+        };
+        circtInstall = pkgs.symlinkJoin {
+          name = "circt-install";
+          paths = [ circt circt.lib circt.dev ];
+        };
+        mlirInstall = pkgs.symlinkJoin {
+          name = "mlir-install";
+          paths = [ libllvm mlir mlir.dev ];
+        };
 
         # The course's LaTeX report template: medium TeX Live plus the packages
         # main.tex pulls in beyond the medium scheme.
@@ -78,22 +89,16 @@
             }
           } -C $out --strip-components=1
         '';
+
       in
       {
         devShells.default = pkgs.mkShell {
           packages = [
+            pkgs.just
             pkgs.nushell
-
-            # === Scala 3 / zaozi ===
-            zpkgs.jdk25
-            zpkgs.mill
-            zpkgs.scalafmt
-            zpkgs.circt-install # firtool + libCIRCT
-            zpkgs.mlir-install # libMLIR
-            zpkgs.jextract
-            zpkgs.lit
-            zpkgs.z3
-            zpkgs.scala-cli
+            pkgs.clang.cc
+            circtInstall
+            mlirInstall
 
             # === RTL simulation / analysis ===
             pkgs.iverilog # 4-state simulation
@@ -138,16 +143,9 @@
             PDK_PATH = icsprout55;
             SRAM_PATH = ics55Sram;
 
-            CIRCT_INSTALL_PATH = "${zpkgs.circt-install}";
-            MLIR_INSTALL_PATH = "${zpkgs.mlir-install}";
-            JEXTRACT_INSTALL_PATH = "${zpkgs.jextract}";
-            LIBC_INCLUDE_PATH = "${zpkgs.stdenv.cc.libc.dev}/include";
-            LIT_INSTALL_PATH = "${zpkgs.lit}";
-            Z3_LIB = "${zpkgs.z3.lib}/lib/libz3.so";
-            # typst reads fonts from here; the host's fontconfig is not this shell's.
+            CIRCT_INSTALL_PATH = circtInstall;
+            MLIR_INSTALL_PATH = mlirInstall;
             TYPST_FONT_PATHS = "${pkgs.noto-fonts-cjk-sans}/share/fonts:${pkgs.noto-fonts-cjk-serif}/share/fonts";
-            # Share Mill outputs with the BSP so the language server sees SemanticDB.
-            MILL_NO_SEPARATE_BSP_OUTPUT_DIR = "1";
           };
         };
       }

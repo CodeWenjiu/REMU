@@ -1,18 +1,33 @@
 _default:
     @just --list
 
-# 安装编辑器所需的 BSP 元数据。
+# 准备 Rust 工作区依赖并检查 RTL 生成器。
 init:
-    @mill --no-server mill.bsp.BSP/install
+    @cargo fetch --locked
+    @cargo check --locked -j 2 -p nzea_cli
 
 # 模拟器调用的是 `just dump --target core --isa riscv32im [--outDir <dir>]`，所以 flag 直接透传给 CLI（默认值在那边）；
 # 不给 --outDir 时布局是 build/<target>/<platform>/<isa> —— 板级则是 build/fpga/<board>/<isa>，
 # 即 Vivado 工作根所在的目录。`--target` 选层：core / tile / fpga，另有 `subject` 只生成外部对象要摆的边界 RTL。
 
-# 把一个设计生成 Verilog。
+# 用 Rust 和 CIRCT 生成 Verilog。
 [group('build')]
+[positional-arguments]
 dump *ARGS:
-    @mill --no-server nzea_cli.runMain nzea_cli.Main {{ ARGS }}
+    @cargo run --locked --quiet -j 2 -p nzea_cli -- --workspace-layout "$@"
+
+# 用同一个生成器输出到隔离的 build/rust 树。
+[group('build')]
+[positional-arguments]
+dump-rust *ARGS:
+    @cargo run --locked --quiet -j 2 -p nzea_cli -- "$@"
+
+
+# 用 Rust 生成外部核的总线与计时边界并装配设计。
+[group('build')]
+subject-rust name:
+    @just dump-rust --target subject
+    @nu -n subjects/assemble.nu {{ quote(name) }} build/rust/subject-rtl build/rust/subject/{{ quote(name) }}
 
 # 把 subjects/<name> 整理成一个自包含目录。
 [group('build')]
@@ -35,86 +50,109 @@ sta *ARGS:
     @nu synth/flow/synth.nu {{ ARGS }}
     @nu synth/flow/sta.nu {{ ARGS }}
 
+# 综合 Rust 生成的核心或 Tile 并对网表跑 STA。
+[group('build')]
+sta-rust target='core' isa='riscv32i':
+    @just dump-rust --target {{ quote(target) }} --isa {{ quote(isa) }} --flow yosys
+    @nu synth/flow/synth.nu --target {{ quote(target) }} --isa {{ quote(isa) }} build/rust/{{ quote(isa) }}/{{ quote(target) }}
+    @nu synth/flow/sta.nu --target {{ quote(target) }} --isa {{ quote(isa) }} build/rust/{{ quote(isa) }}/{{ quote(target) }}/synth
+
 # 首次运行下载并校验 Berkeley HardFloat 和 SoftFloat，缓存于 build/fp32/。
 
 # 对照 SoftFloat 验证独立 FP32 运算单元并综合测时序。
 [group('test')]
 test-fp32:
-    @nu -n nzea_core/test/fp32/check.nu
+    @nu -n crates/nzea/core/tests/fp32/check.nu
 
 # 比较 RV32IM 与 RV32IMF 的短控制段输出和逐步周期数。
 [group('test')]
 test-control:
-    @nu -n nzea_core/test/control/check.nu
+    @nu -n crates/nzea/core/tests/control/check.nu
 
 # 逐拍核对发射级的 Pulse 事件与 RTL 计数器。
 [group('test')]
 test-issue-events:
-    @timeout 90s just dump --target core --isa riscv32imf --flow verilator --outDir build/issue-events/rtl
-    @cargo build --release --quiet -p pulse_cli
-    @nu -n nzea_core/test/issue/check.nu build/issue-events/rtl
+    @just dump --target core --isa riscv32imf --flow verilator --keep-ports --outDir build/issue-events/rtl
+    @cargo build --locked -j 2 --release --quiet -p pulse_cli
+    @nu -n crates/nzea/core/tests/issue/check.nu build/issue-events/rtl
 
 # 验证 RV32IMF 的寄存器、浮点状态、异常和逐条退休记录。
 [group('test')]
 test-fp-retire:
-    @timeout 75s just dump --target tile --isa riscv32imf --flow yosys --tcm true --icache none --dcache none --outDir build/tcm/fp
-    @nu -n nzea_tile/test/fp_retire.nu
+    @just dump --target tile --isa riscv32imf --flow yosys --keep-ports --tcm true --icache none --dcache none --outDir build/tcm/fp
+    @nu -n crates/nzea/tile/tests/fp_retire.nu
+    @nu -n crates/nzea/tile/tests/fp_retire.nu --irq-at-fdiv
 
 # 验证 Tile 本地存储并测量短程序的步长与中断响应。
 [group('test')]
 test-tcm:
-    @nu -n nzea_tile/test/tcm.nu
+    @nu -n crates/nzea/tile/tests/tcm.nu
 
 # 测量机械臂单帧的 I²C 读写与定时中断延迟。
 [group('test')]
 test-arm-io:
-    @nu -n nzea_tile/test/arm_io.nu
+    @nu -n crates/nzea/tile/tests/arm_io.nu
 
-# 跑某个模块的测试套件。
+# 跑 Rust RTL 生成器、模块仿真和 DSL 测试。
 [group('test')]
-test module='nzea_rtl':
-    @mill --no-server {{ module }}.test
+test-rust:
+    @cargo test --offline --locked -j 2 -p nzea -p nzea_circt -p nzea_test -p nzea_rtl -p nzea_platform -p nzea_device -p nzea_cache -p nzea_core -p nzea_tile -p nzea_sim -p nzea_fpga -p nzea_lab -p nzea_cli -- --test-threads=2
 
-# 构造器是 `nzea_core/test/asm/build-elf.nu`，程序是 `nzea_core/test/asm/<name>.S`；运行属于 remu 自己的
+# 用 Rust 核对照 RV32IM 和 RV32IMF 控制程序的数值和退休记录。
+[group('test')]
+test-rust-control:
+    @nu -n crates/nzea/core/tests/control/check.nu --rust
+
+
+# 逐拍核对 Rust 发射级的 Pulse 事件和计数器。
+[group('test')]
+test-rust-issue-events:
+    @just dump-rust --target core --isa riscv32imf --flow verilator --keep-ports --out-dir build/rust/issue-events/rtl
+    @cargo build --offline --locked -j 2 --release --quiet -p pulse_cli
+    @nu -n crates/nzea/core/tests/issue/check.nu build/rust/issue-events/rtl
+
+# 在 Rust Tile 上跑 TCM、机械臂和浮点退休定向测试。
+[group('test')]
+test-rust-tile:
+    @nu -n crates/nzea/tile/tests/tcm.nu --rust
+    @nu -n crates/nzea/tile/tests/arm_io.nu --rust
+    @just dump-rust --target tile --isa riscv32imf --flow yosys --keep-ports --tcm true --icache none --dcache none --out-dir build/rust/tcm/fp
+    @nu -n crates/nzea/tile/tests/fp_retire.nu build/rust/tcm/fp --irq-at-fdiv
+
+# 跑全部 RTL 测试或指定的 Rust 包。
+[group('test')]
+test module='':
+    @{{ if module == '' { 'just test-rust' } else { 'cargo test --locked -j 2 -p ' + quote(module) + ' -- --test-threads=2' } }}
+
+# 构造器是 `crates/nzea/core/tests/asm/build-elf.nu`，程序是 `crates/nzea/core/tests/asm/<name>.S`；运行属于 remu 自己的
 # shell —— 运行命令写在程序头部。
 
 # 把 difftest 程序汇编成 `build/asm/` 下的 ELF。
 [group('test')]
 asm-elf name target='riscv32im':
-    @nu -n nzea_core/test/asm/build-elf.nu {{ quote(name) }} {{ quote(target) }}
+    @nu -n crates/nzea/core/tests/asm/build-elf.nu {{ quote(name) }} {{ quote(target) }}
 
-# 跑类名匹配 pattern 的测试。
+# 跑指定 Rust 包中名称匹配的测试。
 [group('test')]
 test-match module pattern:
-    @mill --no-server {{ module }}.test.testOnly "*{{ pattern }}*"
+    @cargo test --locked -j 2 -p {{ quote(module) }} -- {{ quote(pattern) }} --test-threads=2
 
 # 列出、描述、生成或导出实验模块。
 [group('lab')]
+[positional-arguments]
 lab *ARGS:
-    @mill --no-server nzea_lab.runMain nzea_lab.LabCli {{ ARGS }}
+    @cargo run --locked --quiet -j 2 -p nzea_lab -- "$@"
 
-# `./.zaozi` 变化时重跑。用本仓库的 dev shell（zaozi 自己的 shell 还会兑现 mtf 锁定的 Maven 仓库，这里不需要）；
-# JAVA_TOOL_OPTIONS=-Xss32m 是因为 scalac 要在 95K 行 jextract 出来的 CAPI.java 上递归。
-
-# 把 `./.zaozi` fork 发布到本地 ivy 仓库（`me.jiuyang::*`）。
-[group('zaozi')]
-zaozi-publish:
-    #!/usr/bin/env -S nu -n
-    cd .zaozi
-    $env.JAVA_TOOL_OPTIONS = '-Xss32m'
-    for module in [mlirlib circtlib zaozi decoder stdlib zaozi-compiler-plugin] {
-        ^mill --no-server $'($module).publishLocal'
-    }
 
 # 删除 build 树。
 [group('utility')]
 clean:
     @rm -rf build
 
-# 删除 build 树与 Mill 缓存。
+# 删除 build 树与 Cargo 构建产物。
 [group('utility')]
 clean-all: clean
-    @mill --no-server clean
+    @cargo clean
 
 # 用 surfer 打开波形。
 [group('utility')]
@@ -126,7 +164,7 @@ wave path:
 # RTL 走本表的 `just dump --target fpga`，模块从那份 dump 树出发。
 
 # 板子的 Vivado 工程、比特流与 ILA 抓取。
-mod fpga 'nzea_fpga/justfile'
+mod fpga 'crates/nzea/fpga/justfile'
 
 # ---- board tools (crates/probe/) ----
 # 工具箱只和已编程的板子打交道，不依赖核心源码。两个 recipe 都是纯透传：

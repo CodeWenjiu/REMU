@@ -433,8 +433,135 @@ dependencies = [
 ]
 
 [[package]]
+name = "nzea"
+version = "0.1.0"
+dependencies = [
+ "nzea_circt",
+ "nzea_test",
+]
+
+[[package]]
+name = "nzea_cache"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_rtl",
+ "nzea_test",
+]
+
+[[package]]
+name = "nzea_circt"
+version = "0.1.0"
+
+[[package]]
+name = "nzea_cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "nzea",
+ "nzea_cache",
+ "nzea_core",
+ "nzea_fpga",
+ "nzea_platform",
+ "nzea_rtl",
+ "nzea_sim",
+ "nzea_test",
+ "nzea_tile",
+ "serde_json",
+]
+
+[[package]]
+name = "nzea_core"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_platform",
+ "nzea_rtl",
+ "nzea_test",
+]
+
+[[package]]
+name = "nzea_device"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_rtl",
+ "nzea_test",
+]
+
+[[package]]
+name = "nzea_fpga"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_core",
+ "nzea_device",
+ "nzea_platform",
+ "nzea_rtl",
+ "nzea_test",
+ "nzea_tile",
+]
+
+[[package]]
+name = "nzea_lab"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_test",
+]
+
+[[package]]
 name = "nzea_macro"
 version = "0.1.0"
+
+[[package]]
+name = "nzea_platform"
+version = "0.1.0"
+dependencies = [
+ "nzea_rtl",
+]
+
+[[package]]
+name = "nzea_rtl"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_test",
+]
+
+[[package]]
+name = "nzea_sim"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_cache",
+ "nzea_core",
+ "nzea_device",
+ "nzea_platform",
+ "nzea_rtl",
+ "nzea_test",
+ "nzea_tile",
+]
+
+[[package]]
+name = "nzea_test"
+version = "0.1.0"
+dependencies = [
+ "nzea_circt",
+]
+
+[[package]]
+name = "nzea_tile"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_cache",
+ "nzea_core",
+ "nzea_device",
+ "nzea_platform",
+ "nzea_rtl",
+ "nzea_test",
+]
 
 [[package]]
 name = "object"
