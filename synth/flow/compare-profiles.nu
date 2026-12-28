@@ -1,7 +1,7 @@
 #!/usr/bin/env nu
 
-use ../../crates/nzea/core/tests/control/build.nu
-use ../../crates/nzea/core/tests/control/run-core.nu
+use ../../crates/rtl/core/tests/control/build.nu
+use ../../crates/rtl/core/tests/control/run-core.nu
 
 def main [
   --isa: string = "riscv32im"

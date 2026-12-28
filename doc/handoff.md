@@ -35,7 +35,7 @@ Scala 3 and zaozi generate a single-issue, in-order Core. Independent operations
 - [CompletionQueue.scala](../nzea_core/src/back/completion/CompletionQueue.scala) keeps every retirement record. Allocating a newer writer to the same nonzero GPR clears the older entry's `ownsRd`. A late response may finish that older entry without restoring its forwarding rights. A simultaneous pop and push preserves occupancy, and the new allocation wins if they reuse a slot.
 - [Forward.scala](../nzea_core/src/back/forward/Forward.scala) and [OperandRead.scala](../nzea_core/src/middle/isu/OperandRead.scala) give the execution slot priority over the unique visible CQ writer. If the youngest producer is unavailable, the reader must wait. Reading an older ready value would be incorrect. Keep the original CSR serialization and store, MMIO, interrupt and FENCE boundaries.
 - [Bru.scala](../nzea_core/src/back/int/Bru.scala) prepares both outcomes before the unsigned comparison resolves. The CQ precomputes both possible occupancy changes. A trial direction-table rewrite was discarded. The timing constraints and platform clocks stayed unchanged.
-- [issue_order.sv](../crates/nzea/core/tests/core/issue_order.sv) checks the consecutive `x5` writes behind a delayed load and the dependent `x18` pair. [queue_order.sv](../crates/nzea/core/tests/core/queue_order.sv) returns two loads to the same GPR in reverse order and checks both forwarding and retirement.
+- [issue_order.sv](../crates/rtl/core/tests/core/issue_order.sv) checks the consecutive `x5` writes behind a delayed load and the dependent `x18` pair. [queue_order.sv](../crates/rtl/core/tests/core/queue_order.sv) returns two loads to the same GPR in reverse order and checks both forwarding and retirement.
 
 ## What passed
 
@@ -66,13 +66,13 @@ nix develop --command bash -c '
   rtl=$root/build/core/yosys/riscv32i
   work=$(mktemp -d)
   echo "Working directory: $work"
-  nu -n crates/nzea/core/tests/asm/build-elf.nu issue_order riscv32i "$work"
+  nu -n crates/rtl/core/tests/asm/build-elf.nu issue_order riscv32i "$work"
   llvm-objcopy -O binary --only-section=.text "$work/issue_order-riscv32i.elf" "$work/code.bin"
   od -An -v -w4 -tx4 "$work/code.bin" > "$work/code.hex"
   cd "$rtl"
   iverilog -g2012 -s tb -f filelist.f -o "$work/test.vvp" \
     -Ptb.QUEUED=1 -Ptb.EXECUTE=1 -Ptb.IU=102 -Ptb.DU=6 -Ptb.HAS_M=0 \
-    -Ptb.WORDS=$(wc -l < "$work/code.hex") "$root/crates/nzea/core/tests/core/issue_order.sv"
+    -Ptb.WORDS=$(wc -l < "$work/code.hex") "$root/crates/rtl/core/tests/core/issue_order.sv"
   cd "$work"
   timeout 4s vvp test.vvp +wave
   "$root/target/release/pulse_cli" --wave trace.vcd eval --eval "sample(commit && mmio,cycle+1)"
@@ -83,7 +83,7 @@ For RV32IM, generate `riscv32im`, substitute that ISA in the RTL directory, asse
 
 ## Suggested next decision
 
-The first useful follow-up is to measure whether the issue gain carries over to the existing short control kernels. With user authorization for the work, inspect [the control check](../crates/nzea/core/tests/control/check.nu) and run `nix develop --command bash -c 'just test-control'` with the default two profiles. Compare the 56 output words and cycle counts with the [matched control results](../goal/core-baseline.md#a0-a4-and-a5-matched-control-kernels). The prior whole-run counts were 77,480 for IM and 12,787 for IMF. Investigate a mismatch or regression with a bounded trace before choosing another RTL change. If optimizing FP, remeasure integrated RV32IMF timing on this revision first.
+The first useful follow-up is to measure whether the issue gain carries over to the existing short control kernels. With user authorization for the work, inspect [the control check](../crates/rtl/core/tests/control/check.nu) and run `nix develop --command bash -c 'just test-control'` with the default two profiles. Compare the 56 output words and cycle counts with the [matched control results](../goal/core-baseline.md#a0-a4-and-a5-matched-control-kernels). The prior whole-run counts were 77,480 for IM and 12,787 for IMF. Investigate a mismatch or regression with a bounded trace before choosing another RTL change. If optimizing FP, remeasure integrated RV32IMF timing on this revision first.
 
 Other roadmap gaps remain. A1 still needs plan-driven ports, conflicts and routing. A2 still formats queued loads inside the CQ. A5 lacks external floating-point differential coverage. A6 needs Tile timing closure. A7 already has a measured device bottleneck at 50 MHz. Eight waypoints consumed 813,364 cycles against an 800,000-cycle frame before inverse kinematics. Check the existing platform devices and workload timing before requesting additional device specifications. The Core STA target does not change that platform budget.
 

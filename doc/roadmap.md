@@ -119,7 +119,7 @@ IK 共运行 246,172,220 周期，退休 119,281,598 条指令，冲刷流水线
 
 | 设计目标 | 当前状态 |
 | --- | --- |
-| 首先面向 RV32IMF，使用[标准 F 扩展](https://github.com/riscv/riscv-isa-manual/blob/main/src/unpriv/f-st-ext.adoc)，不采用 Zfinx 或自定义算术。提供 32 个 32 位 FPR、三源融合乘加、加载与存储、算术、除法与平方根、转换、比较、搬运、分类和舍入模式。 | **已集成**。增加 26 个解码项。[FpIssue](../crates/nzea/core/src/fp/FpIssue.sv) 等旧指令退休，算术、访存和浮点 CSR 共享一个串行执行位置。目前仅支持 RV32IMF 这一种 F 组合。 |
+| 首先面向 RV32IMF，使用[标准 F 扩展](https://github.com/riscv/riscv-isa-manual/blob/main/src/unpriv/f-st-ext.adoc)，不采用 Zfinx 或自定义算术。提供 32 个 32 位 FPR、三源融合乘加、加载与存储、算术、除法与平方根、转换、比较、搬运、分类和舍入模式。 | **已集成**。增加 26 个解码项。[FpIssue](../crates/rtl/core/src/fp/FpIssue.sv) 等旧指令退休，算术、访存和浮点 CSR 共享一个串行执行位置。目前仅支持 RV32IMF 这一种 F 组合。 |
 | 实现 `frm`、`fflags`、`fcsr`、`mstatus.FS`。退休时累积标志，取消的操作不得修改标志或脏状态。舍入模式变更和受影响的操作串行化。 | **定向测试通过**。退休时才写 FPR、FCSR 和 FS 脏状态。FS 禁用或使用保留的舍入模式会触发非法指令异常。 |
 | 先独立封装评估 [FPnew](https://github.com/pulp-platform/cvfpu)。仅需 FP32 时，比较 OpenE906 除法与平方根方案（`PulpDivsqrt=0`）和多格式实现已知的舍入及不精确标志风险。固定源码和依赖版本，要求通过仿真、数值参考测试及项目的 [Yosys 流程](../synth/yosys/yosys.tcl)。`read_verilog -sv` 对 SystemVerilog 的支持有限，失败后考虑 Berkeley HardFloat。 | **FPnew 未通过综合入口，已采用 HardFloat**。CVFPU `e02e0ad8` 与 `common_cells` 1.40.0 的探测在 Yosys 0.68 解析 `fpnew_pkg.sv` 第 50 行时失败，未得到两种除法器的数值比较。HardFloat 与 SoftFloat 已锁定版本和哈希，结果见 [A5](#a5)。 |
 | 仅为需要浮点退休信息的配置扩展[旁带接口](../nzea_sideband/src/)。外部模拟器支持需另行确认。按新 ISA 和 ABI 重编负载，IM 软浮点 ELF 不会自动使用 FPU。先比较等价算法和数值输出，改用 FSQRT 等算法变化须单列。 | **本地验证完成**。仅 F 配置增加 `fp_trace`。IM 和 IMF 分别重编，短程序输出逐位一致。尚无 remu 的 F 差分测试结果。 |
@@ -144,7 +144,7 @@ IK 共运行 246,172,220 周期，退休 119,281,598 条指令，冲刷流水线
 
 **基线已建立**　原 RV32IM 保存在 `build/a0/rv32im`。集成 F 之前的 62 组测试包括 48 个基本组合（四种 ISA × 深度 0/4 × 三种旁路 × 两种预测模式）、2 个额外深度和 12 个预测器用例。原始和迁移日志见 `build/a0/`，扩大矩阵的记录见 `build/ras/core-matrix.log`。[CoreSimTest](../nzea_core/test/src/CoreSimTest.scala) 包含依赖、反压和恢复用例。
 
-**当前复测范围**　核查了四份 [issue_order.S](../crates/nzea/core/tests/asm/issue_order.S) 对应 ELF 的 `.text`。只有 IM 含四条 M 指令，只有 RV64 含 ADDW，均无压缩指令。下表固定 CQ4、执行旁路、双模 64/4，单位为周期。两个 I 配置各慢了 2 周期。集成 F 后尚未重跑全部 62 组。
+**当前复测范围**　核查了四份 [issue_order.S](../crates/rtl/core/tests/asm/issue_order.S) 对应 ELF 的 `.text`。只有 IM 含四条 M 指令，只有 RV64 含 ADDW，均无压缩指令。下表固定 CQ4、执行旁路、双模 64/4，单位为周期。两个 I 配置各慢了 2 周期。集成 F 后尚未重跑全部 62 组。
 
 | 版本 | RV32I | RV32IM | RV64I | RV64IM |
 | --- | ---: | ---: | ---: | ---: |
@@ -167,7 +167,7 @@ RV32IM 的 `microbench [test]` 使用 `backend=nzea difftest=remu`，10 项全�
 
 **验收条件**　覆盖 RAW、WAW、同周期复用、反压、满队列、标签回绕、迟到响应、重定向、中断、MMIO 和 FENCE 排空。结果丢失、重复完成、转发过期值或错误路径产生副作用，任一情况均判失败。
 
-**定向测试通过**　[发射测试](../crates/nzea/core/tests/core/issue_order.sv)和[队列测试](../crates/nzea/core/tests/core/queue_order.sv)覆盖依赖和队列边界。[fence_order.S](../crates/nzea/core/tests/asm/fence_order.S) 积压 32 笔写入，再检查第 33 笔及两次读。直连总线用时 152 周期，插入 DCache 用时 167 周期。[mem_order.S](../crates/nzea/core/tests/asm/mem_order.S) 中，中断和 MRET 分别发生在第 160 和 169 周期，最后一笔写应答在第 189 周期到达，FENCE 在第 192 周期退休。**剩余工作**　把队列模式下的加载格式化移回 LSU，并验证两种模式的加载结果一致。
+**定向测试通过**　[发射测试](../crates/rtl/core/tests/core/issue_order.sv)和[队列测试](../crates/rtl/core/tests/core/queue_order.sv)覆盖依赖和队列边界。[fence_order.S](../crates/rtl/core/tests/asm/fence_order.S) 积压 32 笔写入，再检查第 33 笔及两次读。直连总线用时 152 周期，插入 DCache 用时 167 周期。[mem_order.S](../crates/rtl/core/tests/asm/mem_order.S) 中，中断和 MRET 分别发生在第 160 和 169 周期，最后一笔写应答在第 189 周期到达，FENCE 在第 192 周期退休。**剩余工作**　把队列模式下的加载格式化移回 LSU，并验证两种模式的加载结果一致。
 
 <a id="a3"></a>
 
@@ -175,7 +175,7 @@ RV32IM 的 `microbench [test]` 使用 `backend=nzea difftest=remu`，10 项全�
 
 **验收条件**　乘法元数据随流水线传递，除法锁存输入。证明无依赖的 ADD 能在 MUL 完成前被接收，依赖指令能正确取值，最终按序退休。强制同时返回和取消，测启动间隔、周期、面积及关键路径。
 
-**定向验收通过**　[长延迟结果测试](../crates/nzea/core/tests/core/long_result.sv) 连续三个周期启动乘法，每条在接收后三个时钟边沿返回，启动间隔为 1 周期。已覆盖独立 ADD、依赖消费者、返回冲突、DIV 保持及冲刷。仅加入带标签乘除法后，A0 表中 RV32IM 和 RV64IM 程序分别从 104、138 周期降至 103、137 周期。
+**定向验收通过**　[长延迟结果测试](../crates/rtl/core/tests/core/long_result.sv) 连续三个周期启动乘法，每条在接收后三个时钟边沿返回，启动间隔为 1 周期。已覆盖独立 ADD、依赖消费者、返回冲突、DIV 保持及冲刷。仅加入带标签乘除法后，A0 表中 RV32IM 和 RV64IM 程序分别从 104、138 周期降至 103、137 周期。
 
 在 icsprout55 H7CL 典型工艺角、2 ns 约束下，RV32IM 的单元面积从 60,642.68 降至 60,411.68，建立时间裕量从 +0.971 降至 +0.871 ns。`build/a3/NzeaCore.rpt` 的关键路径从寄存的部分积到乘积寄存器。后续加入提前恢复和同周期复用后，面积为 60,404.12，裕量为 +0.663 ns，关键路径移至取指地址到 BTB 读 PC。
 
@@ -185,7 +185,7 @@ RV32IM 的 `microbench [test]` 使用 `backend=nzea difftest=remu`，10 项全�
 
 **验收条件**　覆盖嵌套调用、间接跳转、误预测和同时发生的较老陷阱。检查每次恢复只重定向一次，分支分类统计损失周期并与 A0 对照。
 
-**定向验收通过**　[分支恢复](../crates/nzea/core/tests/asm/branch_recovery.S)、[中断竞争](../crates/nzea/core/tests/asm/branch_irq.S)、[RAS 提示](../crates/nzea/core/tests/asm/ras_hints.S)和[栈边界测试](../crates/nzea/core/tests/core/ras_order.sv)已覆盖上述情形。下表为同一 RV32IM 短程序全程累计损失周期，统计误预测指令首次执行到正确后继执行之间的周期，不含两端。程序中没有协程跳转。
+**定向验收通过**　[分支恢复](../crates/rtl/core/tests/asm/branch_recovery.S)、[中断竞争](../crates/rtl/core/tests/asm/branch_irq.S)、[RAS 提示](../crates/rtl/core/tests/asm/ras_hints.S)和[栈边界测试](../crates/rtl/core/tests/core/ras_order.sv)已覆盖上述情形。下表为同一 RV32IM 短程序全程累计损失周期，统计误预测指令首次执行到正确后继执行之间的周期，不含两端。程序中没有协程跳转。
 
 | 双模预测器（PHT/BTB） | 条件分支 | 普通 JAL | 普通 JALR | 调用 | 返回 | 全程周期 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -195,7 +195,7 @@ RV32IM 的 `microbench [test]` 使用 `backend=nzea difftest=remu`，10 项全�
 | 64/16 + RAS8 | 12,200 | 835 | 2,190 | 3,810 | 2,940 | 72,561 |
 | 128/16 + RAS8 | 12,240 | 820 | 2,195 | 3,810 | 2,940 | 72,591 |
 
-固定 64/16 后加 RAS8，返回误预测由 761 次降到 588 次。独立的 [ras_calls.S](../crates/nzea/core/tests/asm/ras_calls.S) 从 10 次降到 2 次，总耗时从 239 降到 199 周期。扩大 PHT 后短程序反而多用 30 周期，暂保留原默认值。
+固定 64/16 后加 RAS8，返回误预测由 761 次降到 588 次。独立的 [ras_calls.S](../crates/rtl/core/tests/asm/ras_calls.S) 从 10 次降到 2 次，总耗时从 239 降到 199 周期。扩大 PHT 后短程序反而多用 30 周期，暂保留原默认值。
 
 <a id="a5"></a>
 
@@ -203,11 +203,11 @@ RV32IM 的 `microbench [test]` 使用 `backend=nzea difftest=remu`，10 项全�
 
 **验收条件**　独立 IP 可以提前验证。用参考实现检查特殊值、次正规数、舍入、标志、转换和融合乘加，另测指令取消。核查退休状态，按相同的数值容差比较重编后的控制负载。
 
-- **独立单元通过**　`just test-fp32` 使用 HardFloat Release 1 与 SoftFloat 3e，[数值测试](../crates/nzea/core/tests/fp32/check.nu)通过 62,336 个向量，另测响应受阻和取消。本轮独立单元面积为 19,709.76，2 ns 下建立和保持裕量分别为 −0.070 和 +0.072 ns。
-- **退休验证通过**　`just test-fp-retire` 检查 [43 个有序浮点事件](../crates/nzea/core/tests/asm/fp_retire.S)、4 次非法指令陷阱、错误路径抑制，以及 FDIV 写入 `f25` 同周期的定时中断。处理程序可读到结果，MRET 后能读到累计标志。CQ4 用时 1,614 周期，阻塞模式加 64/16 和 RAS8 用时 1,613 周期。
+- **独立单元通过**　`just test-fp32` 使用 HardFloat Release 1 与 SoftFloat 3e，[数值测试](../crates/rtl/core/tests/fp32/check.nu)通过 62,336 个向量，另测响应受阻和取消。本轮独立单元面积为 19,709.76，2 ns 下建立和保持裕量分别为 −0.070 和 +0.072 ns。
+- **退休验证通过**　`just test-fp-retire` 检查 [43 个有序浮点事件](../crates/rtl/core/tests/asm/fp_retire.S)、4 次非法指令陷阱、错误路径抑制，以及 FDIV 写入 `f25` 同周期的定时中断。处理程序可读到结果，MRET 后能读到累计标志。CQ4 用时 1,614 周期，阻塞模式加 64/16 和 RAS8 用时 1,613 周期。
 - **集成 Core 通过 520 MHz**　RV32IMF Core 面积从 93,497.60 增至 96,500.88。1.923 ns 下建立和保持裕量分别为 +0.011 和 +0.067 ns。关键路径从浮点转整数的大小判定到结果寄存器第 19 位。报告见 `build/core/yosys/riscv32imf/synth/NzeaCore.rpt`。没有外部 F 差分或完整 ISA 一致性结论。
 
-**控制负载对照**　`just test-control` 用 Clang 21.1.8、`-O2 -ffp-contract=off` 分别为 RV32IM/ilp32、RV32IMF/ilp32f 编译[相同源码](../crates/nzea/core/tests/control/step.cpp)。指令和数据均为单周期响应，无缓存。六次运行的 56 个输出字均与主机参考逐位一致。下表为去掉首次预热后各 3 步的最小和最大周期，原始记录见 `build/control/summary.json`。
+**控制负载对照**　`just test-control` 用 Clang 21.1.8、`-O2 -ffp-contract=off` 分别为 RV32IM/ilp32、RV32IMF/ilp32f 编译[相同源码](../crates/rtl/core/tests/control/step.cpp)。指令和数据均为单周期响应，无缓存。六次运行的 56 个输出字均与主机参考逐位一致。下表为去掉首次预热后各 3 步的最小和最大周期，原始记录见 `build/control/summary.json`。
 
 | 配置（均为 64/4） | FOC 计算段 | 机器人接触力、传感器滞后和位移计算段 |
 | --- | ---: | ---: |
@@ -223,7 +223,7 @@ FOC 保留原平方根迭代，计时排除输入生成和校验和。机器人�
 
 **验收条件**　验证映像布局、地址边界、指令可见性及缓存旁路。同一程序分别放在外部存储和本地存储中，比较冷启动、预热和争用时的步长分布。
 
-**功能和短程序测量已完成**　`just test-tcm` 使用同一份 RV32I [步进程序](../crates/nzea/core/tests/asm/tcm_step.S)。每步有三组存在依赖的读、加、写和一次屏障。数据已预置，首步包含冷取指。每种配置随后测 8 步，争用列统计全部 9 步中指令与数据同时请求 ITCM 的周期数。RAM 为平台同步 RAM 模型，实际 DDR 延迟仍未知。
+**功能和短程序测量已完成**　`just test-tcm` 使用同一份 RV32I [步进程序](../crates/rtl/core/tests/asm/tcm_step.S)。每步有三组存在依赖的读、加、写和一次屏障。数据已预置，首步包含冷取指。每种配置随后测 8 步，争用列统计全部 9 步中指令与数据同时请求 ITCM 的周期数。RAM 为平台同步 RAM 模型，实际 DDR 延迟仍未知。
 
 | 缓存 | 代码 / 数据 | 首步周期 | 预热后每步周期 | 预热后总周期 | 争用周期 |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -244,7 +244,7 @@ FOC 保留原平方根迭代，计时排除输入生成和校验和。机器人�
 
 **验收条件**　依据实际设备要求，在观测到的最强干扰下测量事件至中断处理、采样至输出的延迟。记录超期次数及仍无上界的延迟来源。
 
-**CLINT 测量通过**　[定时中断测试](../crates/nzea/core/tests/asm/tcm_irq.S)在加载循环中每种配置触发 8 次中断，6 种配置共 48 次均正确返回。下表前三项延迟从 MTIP 上升沿算起，最后一项从 MRET 退休算到下一条正常指令退休，单位为周期。
+**CLINT 测量通过**　[定时中断测试](../crates/rtl/core/tests/asm/tcm_irq.S)在加载循环中每种配置触发 8 次中断，6 种配置共 48 次均正确返回。下表前三项延迟从 MTIP 上升沿算起，最后一项从 MRET 退休算到下一条正常指令退休，单位为周期。
 
 | 缓存 | 代码 / 数据 | 进入陷阱 | 处理程序首条退休 | MRET 退休 | 返回后恢复 |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -255,7 +255,7 @@ FOC 保留原平方根迭代，计时排除输入生成和校验和。机器人�
 | 关闭 | ITCM / DTCM | 0–2 | 10–13 | 17–20 | 10–13 |
 | 关闭 | ITCM / ITCM | 0–3 | 10–14 | 17–21 | 10–13 |
 
-**原七轴负载的通信已测，8 个路点时超期**　现有设备链路包含运动命令、扫描和机械臂三个 I²C 主控。remu 的 `remu_app/bins/robot_arm/src/main.rs` 定义 `TICK_MS = 16`，50 MHz 下每帧预算为 800,000 周期。`just test-arm-io` 在无缓存 RV32I Tile 上运行[设备访问程序](../crates/nzea/core/tests/asm/arm_io.S)，使用 400 kHz I²C 主控、CLINT 和 DTCM。[测试环境](../crates/nzea/tile/tests/arm_io.cpp)在 DPI 边界提供固定输入，核查寄存器访问顺序和数据。程序读取 64 个距离值，每隔 8 个取一个作为测试输出，写入 7 个关节目标和 1 个夹爪目标，再发送 `ARM COMMIT`。
+**原七轴负载的通信已测，8 个路点时超期**　现有设备链路包含运动命令、扫描和机械臂三个 I²C 主控。remu 的 `remu_app/bins/robot_arm/src/main.rs` 定义 `TICK_MS = 16`，50 MHz 下每帧预算为 800,000 周期。`just test-arm-io` 在无缓存 RV32I Tile 上运行[设备访问程序](../crates/rtl/core/tests/asm/arm_io.S)，使用 400 kHz I²C 主控、CLINT 和 DTCM。[测试环境](../crates/rtl/tile/tests/arm_io.cpp)在 DPI 边界提供固定输入，核查寄存器访问顺序和数据。程序读取 64 个距离值，每隔 8 个取一个作为测试输出，写入 7 个关节目标和 1 个夹爪目标，再发送 `ARM COMMIT`。
 
 **2026 年 12 月 17 日校准。** remu 在 `41dac3b` 切换到六轴 Lois 加夹爪，控制周期仍为 16 ms。现有 `arm_io.cpp` 断言每帧写入 8 个目标。下表保留原七轴负载的测量值，Lois 的 7 个目标通道须另测，当前无法据此判定 Lois 是否超期。差分与重放的覆盖范围见 [remu 需求](remu-requirements.md)。
 
@@ -274,9 +274,9 @@ FOC 保留原平方根迭代，计时排除输入生成和校验和。机器人�
 | --- | --- |
 | **生成**。沿用[现有命令](../justfile)、[Elaborate](../nzea_rtl/src/Elaborate.scala)、CIRCT 降级、`DumpRegistry` 和 `FileList`。候选设计分目录输出，覆盖带观测逻辑的仿真流程及无仿真桥的综合流程。避免为单个 FU 另建构建系统。 | 已沿用原流程。A0、预测器、浮点和 TCM 实验分目录保留产物。 |
 | **本地验证**。使用 uTest 和 [TestFlow](../nzea_rtl/test/src/TestFlow.scala) 检查计划、解码和生成结构。参考 [BenchTimerSimTest](../nzea_device/test/src/BenchTimerSimTest.scala)，用 Icarus 和自检 SystemVerilog 测试台验证实际事务，端口检查只覆盖结构。 | 已有结构及事务测试，浮点和设备实验还使用了 Verilator。 |
-| **程序验证**。扩展[汇编用例](../crates/nzea/core/tests/asm/)，覆盖依赖、分支、CSR 和除法。使用 [ELF 构建脚本](../crates/nzea/core/tests/asm/build-elf.nu)指定准确 ISA，核对机器码。通过独立 remu 环境中的提交和陷阱流做差分。 | 已核对四种 ISA 的定向 ELF。外部差分记录为 RV32IM 的 `microbench [test]`。浮点、TCM 和设备的结果来自本地自检。 |
+| **程序验证**。扩展[汇编用例](../crates/rtl/core/tests/asm/)，覆盖依赖、分支、CSR 和除法。使用 [ELF 构建脚本](../crates/rtl/core/tests/asm/build-elf.nu)指定准确 ISA，核对机器码。通过独立 remu 环境中的提交和陷阱流做差分。 | 已核对四种 ISA 的定向 ELF。外部差分记录为 RV32IM 的 `microbench [test]`。浮点、TCM 和设备的结果来自本地自检。 |
 | **诊断**。复现故障，用 [pulse](../crates/pulse/) 定位首笔分歧，缩成最小回归，修复后重跑。发射、重定向或退休语义变化时复核事件定义，只为实际查询添加模块本地事件文件。 | 已用波形核对同周期复用。设备重复读问题已有事务次数检查。 |
-| **测量**。用 [StatScope 和统计模式](../nzea_rtl/src/stat/)区分原因，用 [BenchTimer](../nzea_device/src/devices/BenchTimer.scala) 界定步长。去掉预热并保留样本数、最小值、最大值、总和与直方图，用 [bench_cli](../crates/bench/cli/) 比较。分桶推算的百分位数须注明为估计值，整程 IPC 与步长分开。 | Tile 读取实际计时器。Core 短程序以计时器起止地址的写请求被接收为边界，由 [compare.nu](../crates/nzea/core/tests/control/compare.nu) 汇总，尚未接入 `bench_cli`。 |
+| **测量**。用 [StatScope 和统计模式](../nzea_rtl/src/stat/)区分原因，用 [BenchTimer](../nzea_device/src/devices/BenchTimer.scala) 界定步长。去掉预热并保留样本数、最小值、最大值、总和与直方图，用 [bench_cli](../crates/bench/cli/) 比较。分桶推算的百分位数须注明为估计值，整程 IPC 与步长分开。 | Tile 读取实际计时器。Core 短程序以计时器起止地址的写请求被接收为边界，由 [compare.nu](../crates/rtl/core/tests/control/compare.nu) 汇总，尚未接入 `bench_cli`。 |
 | **对照**。记录版本、解析后的配置、编译器与参数、ELF 哈希、输入、内存拓扑与延迟、时钟假设、预热、样本数和实际差分模式。仅在条件可比时参考[历史评分表](../report/2026-11-20/bench-2026-11-19/)与 [Ibex 适配器](../subjects/ibex/)。 | 配置和哈希见[核心基线](../goal/core-baseline.md)。保留了 A0 的生成物。当前工作树尚未提交，仅凭基准提交无法重建全部修改。没有同条件的 Ibex 对照。 |
 | **实现成本**。用[综合与时序流程](../synth/flow/sta.nu)分别检查 Core 和 Tile，保存 `synth_stat.txt`、时序报告、约束及存储器映射。综合比较周期数和可达频率。该流程不测功耗，上板构建、烧录和采集另行验证。 | 已有整数 Core、浮点 Core 和部分 Tile 的报告。仍缺带缓存 TCM 的完整报告、功耗和板级验证。 |
 

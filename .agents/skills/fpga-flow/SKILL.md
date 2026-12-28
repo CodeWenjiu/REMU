@@ -25,21 +25,21 @@ knowledge (Vivado is not on PATH, runs in an FHS nix shell) and the exact comman
    command-line pattern. (Measured: `pgrep -f vivado` also matches the shell running the check, so a build that had
    finished at 12:38 looked "still running" for the next fifty minutes while a `sleep` loop polled it.)
 
-**Current state (2026-12-28)**: the board carries the tile — the generated `Top.sv` (`crates/nzea/fpga/src/pads.rs`) wraps
-`BoardLogic` (`crates/nzea/fpga/src/board.rs`) and owns every pin: the oscillator's global buffer, the clocking wizard
-(`Clocks` in `crates/nzea/fpga/src/clocks.rs` and `ClockingWizard` in `crates/nzea/fpga/src/ip/clocking_wizard.rs`),
+**Current state (2026-12-28)**: the board carries the tile — the generated `Top.sv` (`crates/rtl/fpga/src/pads.rs`) wraps
+`BoardLogic` (`crates/rtl/fpga/src/board.rs`) and owns every pin: the oscillator's global buffer, the clocking wizard
+(`Clocks` in `crates/rtl/fpga/src/clocks.rs` and `ClockingWizard` in `crates/rtl/fpga/src/ip/clocking_wizard.rs`),
 the reset network (`BoardLogic`'s `ResetSync` instances in `board.rs`: named reasons, one synchronizer per domain), the serial
-boot loader (`crates/nzea/fpga/src/boot.rs`, `BootDdr`: the host frames `magic (0xB007B007) + addr + size + words` at
+boot loader (`crates/rtl/fpga/src/boot.rs`, `BootDdr`: the host frames `magic (0xB007B007) + addr + size + words` at
 115200, the core is held until the frame's last word has landed), the memory the loader writes and the core fetches through
-(`crates/nzea/fpga/src/memory.rs` and `memory/adapter.rs`, `DdrPath`: the board's DDR3, one domain crossing and the
-whole-burst adaptation), the tile itself (`crates/nzea/tile/src/lib.rs`: the riscv32i core at the configured board clock,
+(`crates/rtl/fpga/src/memory.rs` and `memory/adapter.rs`, `DdrPath`: the board's DDR3, one domain crossing and the
+whole-burst adaptation), the tile itself (`crates/rtl/tile/src/lib.rs`: the riscv32i core at the configured board clock,
 no caches, finisher/CLINT, and the 16550 the loaded program prints through — its `txd` leaves this level on the `UART_TX`
-pin), the LED panel (`Blinkers` in `crates/nzea/fpga/src/boot.rs`), and an ILA debug core the netlist flow creates —
+pin), the LED panel (`Blinkers` in `crates/rtl/fpga/src/boot.rs`), and an ILA debug core the netlist flow creates —
 so the pipeline below ends at "the LEDs say the design is alive, `just probe load` loads a program, and its printing
 arrives on `just probe monitor`". A scenario reaches into the design as `dut.<instance>` (`dut` is the top itself; there
 is no wrapper above it; the board logic is under `dut.boardLogic.*`). The DDR3 device controller
-(`crates/nzea/fpga/src/ddr3.rs` and `ddr3/controller.rs`) is instantiated inside `BoardLogic`; its pad wrappers live
-in `crates/nzea/fpga/src/pads/ddr3.rs`.
+(`crates/rtl/fpga/src/ddr3.rs` and `ddr3/controller.rs`) is instantiated inside `BoardLogic`; its pad wrappers live
+in `crates/rtl/fpga/src/pads/ddr3.rs`.
 
 ## The pipeline (one command per stage)
 
@@ -69,7 +69,7 @@ just fpga sim
 
 `just fpga build` regenerates the Vivado project from the dumped RTL first — the project's file list follows the
 dump — so the only RTL step to remember is `just dump --target fpga`. To regenerate the project alone, the
-underlying `crates/nzea/fpga/scripts/vivado-project.nu` can still be run directly.
+underlying `crates/rtl/fpga/scripts/vivado-project.nu` can still be run directly.
 
 Success signals: `just fpga build` ends with `Bitstream generation completed` and writes
 `build/fpga/lxb_artix7/<isa>/vivado/nzea_fpga.bit`; `just fpga program` prints
@@ -85,7 +85,7 @@ Vivado 2023.2 is **not on PATH** and will not run from a plain shell:
 
 - Install root: `/mnt/data/tools/Xilinx/Vivado/2023.2`
 - It is a Linux binary with a `/bin/bash` shebang, but NixOS has no `/bin/bash`, so it must run inside an FHS
-  environment: `nix-shell crates/nzea/fpga/scripts/vivado-batch.nix`
+  environment: `nix-shell crates/rtl/fpga/scripts/vivado-batch.nix`
 - `vivado-batch.nix` is a copy of the Xilinx `shell.nix` (full library set) with the **blocking GUI launch
   stripped** from the profile. The original `shell.nix` ends with a bare `vivado` that starts the GUI and blocks
   forever — never use it for batch work.
@@ -96,7 +96,7 @@ Vivado 2023.2 is **not on PATH** and will not run from a plain shell:
 The working pattern is to **pipe commands via stdin**, which is what `vivado-flow.nu` / `ila-capture.nu` do:
 
 ```bash
-nix-shell crates/nzea/fpga/scripts/vivado-batch.nix <<NIXEOF
+nix-shell crates/rtl/fpga/scripts/vivado-batch.nix <<NIXEOF
 cd "$VIVADO_DIR"
 vivado -mode batch -source build_all.tcl -nolog -nojournal
 NIXEOF
@@ -111,13 +111,13 @@ board as the platform: `build/fpga/lxb_artix7/<isa>/`. Under it:
 
 | Path | Written by | Purpose |
 |------|-----------|---------|
-| `*.sv`, `filelist.f` | `just dump --target fpga` (`nzea_cli` + `firtool`) | the design's RTL and its file list |
+| `*.sv`, `filelist.f` | `just dump --target fpga` (`rtl_cli` + `firtool`) | the design's RTL and its file list |
 | `Top.sv`, `Bufg.sv`, `TopResetSync.sv`, `Ddr3IdelayCtrl.sv`, `Ddr3DqPads.sv`, `Ddr3DqsPads.sv`, `Ddr3CkPads.sv`, `Ddr3SdrPads15.sv`, `Ddr3SdrPads3.sv`, `Ddr3SdrPads1.sv`, `Ddr3DmPads.sv`, `Ddr3LevelPads.sv` | `just dump --target fpga` (`fpga::pads::emit` and `pads/bufg.rs` / `pads/ddr3.rs`) | the board top and hand-written primitive bodies, listed in `filelist.f` |
 | `ila_debug.tcl`, `ila_capture.tcl`, `ila_probes.map` | same (`ProbeTable::emit` in `fpga/ila.rs`) | the debug script (what the impl run sources), the capture script and the VCD rename map; written only when probes are kept |
 | `ip_*.tcl`, `ipfiles.f` | same (`ClockingWizard::emit` in `fpga/ip/clocking_wizard.rs`) | one snippet per instantiated vendor IP, listed in `ipfiles.f` |
 | `board.xdc`, `uart.xdc`, `ddr3.xdc`, `busCdc.xdc`, `xcdfiles.f` | same (`XdcRegistry` in `fpga/xdc.rs`, registered by `boards/lxb_artix7.rs` `BoardXdc`, `pads/xdc.rs`, `memory/xdc.rs`) | the constraints, one file per part of the design that declares pins or timing exceptions — the level's own pins, the serial line, the DDR3 bus, the bus CDC — listed in `xcdfiles.f`; edit the Rust, not the tree |
 | `simfiles.f` | same (`ClockingWizard::emit`) | the IP's simulation sources, paths under the generated-IP root (see the xsim section) |
-| `resolved-config.json` | same (`nzea_cli`) | the explicit generator/config record; the xsim flow requires `"generator": "nzea-rust"` |
+| `resolved-config.json` | same (`rtl_cli`) | the explicit generator/config record; the xsim flow requires `"generator": "nzea-rust"` |
 | `vivado/build_all.tcl` | `just fpga build` (its first step, edalize) | one-shot: project → synthesis → impl → bitstream |
 | `vivado/program.tcl` | same | JTAG programming, attaching the impl's `.ltx` probes file |
 | `vivado/nzea_fpga.bit` | `build_all.tcl` | the bitstream |
@@ -130,12 +130,12 @@ Both `build_all.tcl` and `program.tcl` `cd` to the work root first (edalize's sc
 e.g. run.tcl copies the bitstream to `[pwd]/nzea_fpga.bit`), so they work wherever Vivado is launched.
 
 **Pitfall: `just fpga build` does NOT regenerate RTL.** It regenerates the Vivado project and synthesizes the
-`.sv` files already under `build/fpga/.../`. After any RTL change under `crates/nzea/` you must re-run
+`.sv` files already under `build/fpga/.../`. After any RTL change under `crates/rtl/` you must re-run
 `just dump --target fpga` first, or you build a bitstream from stale RTL.
 
 ## IP: how it is created, and where the facts live
 
-The project is generated by `crates/nzea/fpga/tools/vivado/vivado-project.py` (**edalize**, run through `uv`), which:
+The project is generated by `crates/rtl/fpga/tools/vivado/vivado-project.py` (**edalize**, run through `uv`), which:
 
 - reads the RTL through the dump's `filelist.f` (not a directory glob — a glob would pick up modules a previous
   dump left behind);
@@ -143,7 +143,7 @@ The project is generated by `crates/nzea/fpga/tools/vivado/vivado-project.py` (*
 - writes `build_all.tcl` and `program.tcl`.
 
 The IPs themselves are generated by the Rust modules that instantiate them
-(`crates/nzea/fpga/src/ip/clocking_wizard.rs`, driven by `Clocks` in `crates/nzea/fpga/src/clocks.rs`):
+(`crates/rtl/fpga/src/ip/clocking_wizard.rs`, driven by `Clocks` in `crates/rtl/fpga/src/clocks.rs`):
 `ClockingWizard::emit` writes `ip_<name>.tcl` at dump time and adds it to `ipfiles.f`, so the IP's ports and its
 configuration cannot disagree with the RTL. `ClockPlan` (`inMHz:outMHz[@deg,…]`) is the clocking fact, and the
 **primitive is derived from it**, never stated: the PLL when a PLL configuration expresses the plan exactly (a small
@@ -154,10 +154,10 @@ anyone: `Clocks` collects each requested grid (key = frequency+phase, so `200@0`
 (`clk_wiz_0`, and `clk_wiz_core` for a split core clock), so the generated snippet and the wrapper match by
 construction.
 
-**The clock path is the design's, and it matters** (`crates/nzea/fpga/src/pads.rs`): the oscillator feeds the
+**The clock path is the design's, and it matters** (`crates/rtl/fpga/src/pads.rs`): the oscillator feeds the
 main wizard's input *as it is* (`clk_in1` on raw `CLK_50M`) — a clock generator's input wants the IO buffer's own path,
 which is what its compensation is about — and the design's own logic (both blinkers, the reset synchronizers, the
-ILA's clock) runs off a **global buffer** of it (`Bufg` in `crates/nzea/fpga/src/pads/bufg.rs`; `Top.sv`
+ILA's clock) runs off a **global buffer** of it (`Bufg` in `crates/rtl/fpga/src/pads/bufg.rs`; `Top.sv`
 instantiates `Bufg clk50Buffer`). Letting the tool insert that buffer instead puts it on the generator's input too,
 and a **PLL then fails the IO-clock DRC** (`REQP-1712: ... with COMPENSATION mode ZHOLD must be driven by a clock
 capable IO`) — the pin itself is fine (J19 is an MRCC); the buffer on the input path is not. The MMCM's rule
@@ -169,8 +169,8 @@ only when the dump kept a probe (see below), so nothing about it goes through th
 ## ILA: probes, capture, and pulse
 
 - **The ILA is a debug core the netlist flow creates, not RTL — and only for a debug build.** The RTL only states
-  what *could* be watched: a signal is marked where it lives — `nzea_fpga::ila::mark("<name>", value)`
-  (`crates/nzea/fpga/src/ila.rs`, one line in the owning module) — and the sampled domain's net is kept with
+  what *could* be watched: a signal is marked where it lives — `rtl_fpga::ila::mark("<name>", value)`
+  (`crates/rtl/fpga/src/ila.rs`, one line in the owning module) — and the sampled domain's net is kept with
   `ila::clock(value)`. `mark` creates a wire named `probe_<name>` carrying `(* mark_debug = "true" *)` (what Vivado
   preserves a net by) and takes the value's **own width**; `clock` keeps the wire `ila_clock`.
   **What is kept is the dump's selection**: `--probes` matches the declared names (comma/whitespace separated globs,
@@ -191,11 +191,11 @@ only when the dump kept a probe (see below), so nothing about it goes through th
   another (the leaf search is a substring match, so both searches would find both nets): the elaboration refuses it
   rather than a build failing on the count twenty minutes later.
 - **Declarations are gated by the dump's selection; the consumer is `ProbeTable::emit`.** The session is collected
-  by `ila::with_probes` in `crates/nzea/fpga/src/ila.rs` and cleared per dump; the CLI calls
+  by `ila::with_probes` in `crates/rtl/fpga/src/ila.rs` and cleared per dump; the CLI calls
   `probes.emit(dir)` after `pads::emit`. `ProbeTable::emit` writes the three artifacts (`ila_debug.tcl`,
   `ila_capture.tcl`, `ila_probes.map`) and, with an empty table, *removes* an earlier dump's artifacts, because the
   project generator hooks the implementation run on the debug script's presence. `emit` also rejects a kept table
-  whose clock was never kept (`ila::clock` missing). The Rust tests in `crates/nzea/fpga/tests/ila.rs` pin selection,
+  whose clock was never kept (`ila::clock` missing). The Rust tests in `crates/rtl/fpga/tests/ila.rs` pin selection,
   `mark_debug` lowering, widths, the clock requirement and the artifact lifecycle.
 - **Do not use SystemVerilog `bind` for board probes.** Vivado synthesis silently drops `bind` — the bound module
   never reaches the netlist (verified with a minimal `dont_touch`-marked tap that came out of `synth_design` as nothing,
@@ -250,7 +250,7 @@ against the IP's official models under xsim. It works from the dump alone — no
 just fpga sim                                    # run the default scenario (TopSmoke) from build/fpga/<board>/<isa>
 just fpga sim TopSmoke lxb_artix7 riscv32i 1     # ...and let it dump a waveform
 just fpga sim-rust BootLoad riscv32i 900         # ...or from the isolated build/rust/<isa>/fpga tree, 900 s timeout
-nu crates/nzea/fpga/scripts/xsim.nu --list              # enumerate the scenarios
+nu crates/rtl/fpga/scripts/xsim.nu --list              # enumerate the scenarios
 ```
 
 **The scenario's own wall-clock budget is a flag, and the recipe's default is short.** `xsim.nu --timeout <seconds>`
@@ -259,7 +259,7 @@ does not pass one — `just fpga sim-rust` defaults to 900 s. Anything but the s
 directly and can raise the budget, for example:
 
 ```sh
-nu crates/nzea/fpga/scripts/xsim.nu --rust --name BootLoad --isa riscv32i --timeout 5400
+nu crates/rtl/fpga/scripts/xsim.nu --rust --name BootLoad --isa riscv32i --timeout 5400
 ```
 
 `just fpga sim` and `just fpga sim-rust` run against the dump tree named by `resolved-config.json`; the flow requires
@@ -270,7 +270,7 @@ so the run would fail to elaborate. `BootLoad` is the scenario that covers the b
 A killed run exits 124 and its log simply stops (a 300 s kill looks like a hang until you read the exit code). Run it in
 the foreground per the hard rules above: it is long, not unattended.
 
-What a scenario is (`crates/nzea/fpga/sim/<name>.sv`, module name = file stem):
+What a scenario is (`crates/rtl/fpga/sim/<name>.sv`, module name = file stem):
 
 - **self-checking**: `$fatal` on failure, and print `<name>: PASS` on success — the flow fails a run whose log lacks
   that line, and the recipe fails with the flow;
@@ -328,7 +328,7 @@ own startup is what clears what it needs, exactly as under remu's loader.
 What the program may assume (the contract is the tool's, not documented anywhere else): a store of one byte to the
 16550's THR at `0x1000_0000` prints it — no polling, no divisor programming (the divisor is hardware's, fixed at
 `clockHz/115200`); the finisher window is at `0x0010_0000` (writing it steadies LED2); programs are linked at
-`0x8000_0000` (`asm2hex`'s default). The tile's 16550 (`crates/nzea/device/src/uart.rs`) is a single-byte
+`0x8000_0000` (`asm2hex`'s default). The tile's 16550 (`crates/rtl/device/src/uart.rs`) is a single-byte
 transmitter with no FIFO, and the board's default core clock is 100 MHz (`just dump --target fpga`), so a program
 that issues back-to-back `putc` stores can outrun the line; poll LSR.THRE (or rely on the bus wait) when that matters.
 
@@ -357,7 +357,7 @@ rust-analyzer will silently not load it.
   constraints are now generated with the dump, one file per part of the design that declares pins (`board.xdc` for the
   level's own pins, `uart.xdc` for the serial line, `ddr3.xdc` for the DDR3 bus, `busCdc.xdc` for the bus CDC; all
   listed in `xcdfiles.f`), so they follow the top by construction: add the lines in the Rust beside the pads —
-  `crates/nzea/fpga/src/boards/lxb_artix7.rs` (`BoardXdc`), `crates/nzea/fpga/src/pads/xdc.rs` (UART/DDR3
-  pins), `crates/nzea/fpga/src/memory/xdc.rs` (bus CDC) — and re-dump. The board's full pin map (UART, HDMI, …)
+  `crates/rtl/fpga/src/boards/lxb_artix7.rs` (`BoardXdc`), `crates/rtl/fpga/src/pads/xdc.rs` (UART/DDR3
+  pins), `crates/rtl/fpga/src/memory/xdc.rs` (bus CDC) — and re-dump. The board's full pin map (UART, HDMI, …)
   stays the vendor's `A7_lite.xdc` beside them, kept as reference.
 - **Vivado residue files** (`vivado.jou`, `vivado_pid*.str`, `*.backup.log`) are gitignored; delete freely.

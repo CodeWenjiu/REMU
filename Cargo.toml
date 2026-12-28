@@ -6,6 +6,7 @@ members = [
     "crates/nzea_macro",
     "crates/probe/*",
     "crates/pulse/*",
+    "crates/rtl/*",
 ]
 
 [workspace.dependencies]
@@ -14,20 +15,20 @@ asm2hex = { path = "crates/probe/asm2hex" }
 clap = { version = "4.6.4", features = ["derive", "color", "env"] }
 libc = "0.2"
 nzea = { path = "crates/nzea/dsl" }
-nzea_cache = { path = "crates/nzea/cache" }
 nzea_circt = { path = "crates/nzea/circt" }
-nzea_core = { path = "crates/nzea/core" }
-nzea_device = { path = "crates/nzea/device" }
-nzea_fpga = { path = "crates/nzea/fpga" }
-nzea_platform = { path = "crates/nzea/platform" }
-nzea_rtl = { path = "crates/nzea/rtl" }
-nzea_sim = { path = "crates/nzea/sim" }
-nzea_tile = { path = "crates/nzea/tile" }
-nzea_test = { path = "crates/nzea/test" }
 nzea_macro = { path = "crates/nzea_macro" }
+nzea_test = { path = "crates/nzea/test" }
 object = { version = "0.40", default-features = false, features = ["read", "std"] }
 proptest = "1"
 pulse_wave = { path = "crates/pulse/wave" }
+rtl_cache = { path = "crates/rtl/cache" }
+rtl_common = { path = "crates/rtl/common" }
+rtl_core = { path = "crates/rtl/core" }
+rtl_device = { path = "crates/rtl/device" }
+rtl_fpga = { path = "crates/rtl/fpga" }
+rtl_platform = { path = "crates/rtl/platform" }
+rtl_sim = { path = "crates/rtl/sim" }
+rtl_tile = { path = "crates/rtl/tile" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.151"
 tabled = { version = "0.18.0", default-features = false, features = ["std"] }

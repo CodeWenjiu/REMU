@@ -171,7 +171,7 @@ fn resolve_port(port: &str) -> io::Result<String> {
     serial::resolve_port(port)
 }
 
-/// The board's reset vector and its RAM window's base (`crates/nzea/fpga/src/board.rs`: the tile's `ram`
+/// The board's reset vector and its RAM window's base (`crates/rtl/fpga/src/board.rs`: the tile's `ram`
 /// window is answered by the DDR3 at this base). The core starts at the reset vector after every
 /// reset, whatever an image's own entry says, so an image that does not start here would boot nothing.
 const RAM_BASE: u32 = 0x8000_0000;

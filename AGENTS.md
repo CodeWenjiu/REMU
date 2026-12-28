@@ -1,24 +1,25 @@
 # 仓库指南
 
-> **Implementation: Rust + CIRCT.** `just dump`, `just sta`, `just lab` and `just test` use the root Cargo workspace. See `crates/nzea/core/README.md` for flags and verification, and `crates/nzea/dsl/README.md` for the RTL API.
+> **Implementation: Rust + CIRCT.** `just dump`, `just sta`, `just lab` and `just test` use the root Cargo workspace. See `crates/rtl/core/README.md` for flags and verification, and `crates/nzea/dsl/README.md` for the RTL API.
 
 ## 项目结构与模块组织
 
-- `crates/nzea/circt` → `crates/nzea/dsl` → `crates/nzea/core` → `crates/nzea/cli`: MLIR/CIRCT bindings, Rust hardware DSL, designs and command-line generators. `crates/nzea/test` provides lowering and simulation helpers.
-- Each package owns its `tests/`. Shared assembly programs live in `crates/nzea/core/tests/asm/`, HardFloat sources in `crates/nzea/core/src/fp/`, and Vivado scripts and simulation scenarios in `crates/nzea/fpga/`.
+- `crates/nzea/` contains the language and its tooling; `crates/rtl/` contains the hardware designs and generators.
+- `crates/nzea/circt` → `crates/nzea/dsl` → `crates/rtl/core` → `crates/rtl/cli`: MLIR/CIRCT bindings, Rust hardware DSL, designs and command-line generators. `crates/nzea/test` provides lowering and simulation helpers.
+- Each package owns its `tests/`. Shared assembly programs live in `crates/rtl/core/tests/asm/`, HardFloat sources in `crates/rtl/core/src/fp/`, and Vivado scripts and simulation scenarios in `crates/rtl/fpga/`.
 
 | 模块 | 用途 |
 |--------|---------|
-| `crates/nzea/rtl/src/` | LiteBus, fabric, CDC, buffers, FIFO, arithmetic, shared signals and statistics |
-| `crates/nzea/platform/src/` | Peripheral map, MMIO ranges and timing constants, without device implementations |
-| `crates/nzea/device/src/` | UART, CLINT, timers, finisher, local RAM and peripheral bridges |
-| `crates/nzea/cache/src/` | Cache 实现（I-Cache、D-Cache：`config`/`bank`/`lookup`/`replace`/`path`） |
-| `crates/nzea/core/src/` | CPU pipeline (`front/`, `middle/`, `back/`), `CoreConfig`, `CorePolicy`, `Core` and `NzeaCore` |
-| `crates/nzea/tile/src/` | `NzeaTile`, address map and shared fabric assembly |
-| `crates/nzea/sim/` | `SimCore`, `SimTile`, subject boundary and `dpi/` sources |
-| `crates/nzea/fpga/src/` | FPGA 板级：`board.rs`（`BoardLogic` 板边界、复位与接线）、`clocks.rs`/`ip/clocking_wizard.rs`（`Clocks`、`ClockPlan`、`ClockingWizard`）、`boot.rs`（`BootDdr`/`Blinkers`）、`memory.rs`/`memory/`（`DdrPath`、CDC、adapter、XDC）、`ddr3.rs`/`ddr3/controller.rs`（DDR3 控制器）、`pads.rs`/`pads/`（`Top.sv`、`Bufg`、复位同步、DDR3 pad 原语与 XDC）、`boards/lxb_artix7.rs`（`BoardClock`/`BoardXdc`）、`xdc.rs`（`XdcRegistry`）、`ila.rs`（`ila::mark`/`ila::clock`、`ProbeTable` 与 ILA 脚本） |
-| `crates/nzea/cli/src/` | CLI argument parsing and target dispatch (`main.rs`, `cache.rs`, `policy.rs`) |
-| `crates/nzea/lab/src/` | Independent `nzea_lab` binary and course generators |
+| `crates/rtl/common/src/` | LiteBus, fabric, CDC, buffers, FIFO, arithmetic, shared signals and statistics |
+| `crates/rtl/platform/src/` | Peripheral map, MMIO ranges and timing constants, without device implementations |
+| `crates/rtl/device/src/` | UART, CLINT, timers, finisher, local RAM and peripheral bridges |
+| `crates/rtl/cache/src/` | Cache 实现（I-Cache、D-Cache：`config`/`bank`/`lookup`/`replace`/`path`） |
+| `crates/rtl/core/src/` | CPU pipeline (`front/`, `middle/`, `back/`), `CoreConfig`, `CorePolicy`, `Core` and `NzeaCore` |
+| `crates/rtl/tile/src/` | `NzeaTile`, address map and shared fabric assembly |
+| `crates/rtl/sim/` | `SimCore`, `SimTile`, subject boundary and `dpi/` sources |
+| `crates/rtl/fpga/src/` | FPGA 板级：`board.rs`（`BoardLogic` 板边界、复位与接线）、`clocks.rs`/`ip/clocking_wizard.rs`（`Clocks`、`ClockPlan`、`ClockingWizard`）、`boot.rs`（`BootDdr`/`Blinkers`）、`memory.rs`/`memory/`（`DdrPath`、CDC、adapter、XDC）、`ddr3.rs`/`ddr3/controller.rs`（DDR3 控制器）、`pads.rs`/`pads/`（`Top.sv`、`Bufg`、复位同步、DDR3 pad 原语与 XDC）、`boards/lxb_artix7.rs`（`BoardClock`/`BoardXdc`）、`xdc.rs`（`XdcRegistry`）、`ila.rs`（`ila::mark`/`ila::clock`、`ProbeTable` 与 ILA 脚本） |
+| `crates/rtl/cli/src/` | CLI argument parsing and target dispatch (`main.rs`, `cache.rs`, `policy.rs`) |
+| `crates/rtl/lab/src/` | Independent `rtl_lab` binary and course generators |
 | `crates/pulse/` | 波形分析 CLI（info/scope/signal/value/property + 事件文件跨模块组合），替代 wavepeek；用法见 `.agents/skills/pulse/` |
 | `crates/probe/` | FPGA 板级调试工具箱（UART load/reset/monitor，未来扩展 JTAG/ILA 控制），Rust crate；用法见 `.agents/skills/fpga-flow/` |
 | `crates/bench/` | 基准结果工具（`bench_cli`：`collect` 把 remu 的 `stat json` 转成 `nzea-bench/1`，`plot` 出 SVG） |
@@ -28,22 +29,22 @@
 flowchart TD
     circt[nzea_circt] --> dsl[nzea]
     circt --> test[nzea_test]
-    dsl --> rtl[nzea_rtl]
-    dsl --> lab[nzea_lab]
-    rtl --> platform[nzea_platform]
-    platform --> core[nzea_core]
-    rtl --> cache[nzea_cache]
-    rtl --> device[nzea_device]
-    core --> tile[nzea_tile]
+    dsl --> rtl[rtl_common]
+    dsl --> lab[rtl_lab]
+    rtl --> platform[rtl_platform]
+    platform --> core[rtl_core]
+    rtl --> cache[rtl_cache]
+    rtl --> device[rtl_device]
+    core --> tile[rtl_tile]
     cache --> tile
     device --> tile
-    tile --> sim[nzea_sim]
-    tile --> fpga[nzea_fpga]
-    sim --> cli[nzea_cli]
+    tile --> sim[rtl_sim]
+    tile --> fpga[rtl_fpga]
+    sim --> cli[rtl_cli]
     fpga --> cli
 ```
 Arrows show the main dependency paths, from provider to consumer. Keep the core independent of cache, device, tile, simulation and FPGA implementations. `nzea_test` is a dev-dependency only.
-配置的定义随消费它的模块走（`CoreConfig`/`CorePolicy` 在 `crates/nzea/core/src/lib.rs`，前端 BPU 配置在 `front/config.rs`，cache 配置在 `crates/nzea/cache/src/config.rs`，FPGA 时钟/板事实在 `crates/nzea/fpga/src/clocks.rs` 与 `crates/nzea/fpga/src/boards/`），没有中心汇总模块。
+配置的定义随消费它的模块走（`CoreConfig`/`CorePolicy` 在 `crates/rtl/core/src/lib.rs`，前端 BPU 配置在 `front/config.rs`，cache 配置在 `crates/rtl/cache/src/config.rs`，FPGA 时钟/板事实在 `crates/rtl/fpga/src/clocks.rs` 与 `crates/rtl/fpga/src/boards/`），没有中心汇总模块。
 
 ### 设计原则
 1. 配置的定义随消费它的模块走（`CoreConfig`/`CorePolicy`、`BpuConfig`、`CacheConfig`、FPGA 时钟/板事实）；不重复定义。
@@ -71,17 +72,17 @@ Run `nix develop` before builds or verification. The shell provides Rust nightly
 - `just dump <args>`: generate RTL in `build/<target>/<platform>/<isa>/`. Use `--outDir` to keep separate simulation and synthesis dumps.
 - `just sta <args>`：生成综合产物并对网表跑 STA；需要 `PDK_PATH` 与 iEDA。
 - `just clean-all`: remove `build/` and Cargo build outputs.
-- `cargo check --locked -p nzea_cli`: check the generators.
+- `cargo check --locked -p rtl_cli`: check the generators.
 
 ### 运行测试
-- `just test`: run all native RTL suites. `just test <package>` selects a Cargo package such as `nzea_core` or `nzea_cli`.
+- `just test`: run all native RTL suites. `just test <package>` selects a Cargo package such as `rtl_core` or `rtl_cli`.
 - `just test-match <package> <pattern>`: select tests by name substring.
 - `just test-control`, `just test-issue-events`, `just test-fp-retire`, `just test-tcm`, `just test-arm-io`: run the firmware and integration checks.
 
-Use descriptive test names under `crates/nzea/<crate>/tests/`. For synthesis or STA flow changes, report the exact command and report paths.
+Use descriptive test names in the owning package under `tests/`. For synthesis or STA flow changes, report the exact command and report paths.
 
 ### 仿真（xsim）
-- `just fpga sim <name> [board] [isa] [wave]`：跑一个 xsim 场景（`crates/nzea/fpga/sim/<name>.sv`）；设计取自 dump 的 `filelist.f`，IP 的官方模型取自 `simfiles.f`，场景自检，失败非零退出。
+- `just fpga sim <name> [board] [isa] [wave]`：跑一个 xsim 场景（`crates/rtl/fpga/sim/<name>.sv`）；设计取自 dump 的 `filelist.f`，IP 的官方模型取自 `simfiles.f`，场景自检，失败非零退出。
 - 给 `wave` 时场景把波形 dump 到运行目录（`<name>.vcd`），供 pulse 使用。
 
 ### remu difftest（跨仓库）
@@ -99,9 +100,9 @@ Use descriptive test names under `crates/nzea/<crate>/tests/`. For synthesis or 
 - **justfile 的注释分两层**：紧贴 recipe 的那一行是它的说明，`just --list` 和编辑器的自动提示会原样显示它——一句话说清“做什么”，不写原因、前置条件或用法细节。更长的解释写成与 recipe **隔一个空行**的块注释（空行让它不再成为提示文本），或放进文件顶部的分区块里。
 - 禁止重新引入已删除的命令（如 `just run`）。
 - 修改综合或 STA 脚本时，保持命令示例与 `justfile` 一致。
-- **Rust 侧是仓库根单一 workspace**：工具 crate 全在 `crates/` 下——`crates/nzea_macro`（跨工具复用的通用 crate：`mods!`/`mod_pub!`/`mod_pub_flat!`/`mod_flat!`）与 `crates/<tool>/<crate>`（工具自己的 crate，目录名去掉工具前缀、包名保留：`crates/probe/cli` = `probe_cli`、`crates/pulse/wave` = `pulse_wave`、`crates/bench/cli` = `bench_cli`）；`members` 列出 `crates/nzea_macro` 与 `crates/nzea/*`、`crates/bench/*`、`crates/probe/*`、`crates/pulse/*`；依赖版本集中在根 `[workspace.dependencies]`（各 crate 用 `{ workspace = true }` 引用，含 dev）；cargo 命令在仓库任意子目录下都解析到它。`.zed/settings.json` 的 `linkedProjects` 指向根 `Cargo.toml`：auto-discovery 已被它关掉，新增 crate 放进 `crates/<tool>/` 即可被 LSP 看到，而独立的*新 workspace* 必须再列进 `linkedProjects`。
+- **Rust 侧是仓库根单一 workspace**：工具 crate 全在 `crates/` 下——`crates/nzea_macro`（跨工具复用的通用 crate：`mods!`/`mod_pub!`/`mod_pub_flat!`/`mod_flat!`）与 `crates/<tool>/<crate>`（工具自己的 crate，目录名去掉工具前缀、包名保留：`crates/probe/cli` = `probe_cli`、`crates/pulse/wave` = `pulse_wave`、`crates/bench/cli` = `bench_cli`）；`members` 列出 `crates/nzea_macro` 与 `crates/nzea/*`、`crates/rtl/*`、`crates/bench/*`、`crates/probe/*`、`crates/pulse/*`；依赖版本集中在根 `[workspace.dependencies]`（各 crate 用 `{ workspace = true }` 引用，含 dev）；cargo 命令在仓库任意子目录下都解析到它。`.zed/settings.json` 的 `linkedProjects` 指向根 `Cargo.toml`：auto-discovery 已被它关掉，新增 crate 放进 `crates/<tool>/` 即可被 LSP 看到，而独立的*新 workspace* 必须再列进 `linkedProjects`。
 - **Pulse 组合优先**：分析波形或评估 Pulse 能力时，先读 `.agents/skills/pulse/SKILL.md`，用最小表达式验证已有能力。RTL 特有语义放在模块旁的 `.pulse`，通用组合优先写进标准库。先定位现有表达式、标准库及 JSON 输出无法表达的部分，再考虑扩展求值原语。CLI 负责数据源、执行和输出，避免为每种分析增加命令。
-- **事件文件按需添加**：`.pulse` 事件文件遵循“用到再说”原则——调试到某个具体问题、确认事件确实被查询需要时，才为对应模块添加，并**留在该模块的源文件旁**（`crates/nzea/core/src/middle/issue.pulse` 等即此原则的产物，可作示例模板）。禁止提前为未调试模块批量创建事件文件。
+- **事件文件按需添加**：`.pulse` 事件文件遵循“用到再说”原则——调试到某个具体问题、确认事件确实被查询需要时，才为对应模块添加，并**留在该模块的源文件旁**（`crates/rtl/core/src/middle/issue.pulse` 等即此原则的产物，可作示例模板）。禁止提前为未调试模块批量创建事件文件。
 
 
 ## 提交与 Pull Request 指南

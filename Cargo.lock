@@ -441,126 +441,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "nzea_cache"
-version = "0.1.0"
-dependencies = [
- "nzea",
- "nzea_rtl",
- "nzea_test",
-]
-
-[[package]]
 name = "nzea_circt"
 version = "0.1.0"
-
-[[package]]
-name = "nzea_cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "nzea",
- "nzea_cache",
- "nzea_core",
- "nzea_fpga",
- "nzea_platform",
- "nzea_rtl",
- "nzea_sim",
- "nzea_test",
- "nzea_tile",
- "serde_json",
-]
-
-[[package]]
-name = "nzea_core"
-version = "0.1.0"
-dependencies = [
- "nzea",
- "nzea_platform",
- "nzea_rtl",
- "nzea_test",
-]
-
-[[package]]
-name = "nzea_device"
-version = "0.1.0"
-dependencies = [
- "nzea",
- "nzea_rtl",
- "nzea_test",
-]
-
-[[package]]
-name = "nzea_fpga"
-version = "0.1.0"
-dependencies = [
- "nzea",
- "nzea_core",
- "nzea_device",
- "nzea_platform",
- "nzea_rtl",
- "nzea_test",
- "nzea_tile",
-]
-
-[[package]]
-name = "nzea_lab"
-version = "0.1.0"
-dependencies = [
- "nzea",
- "nzea_test",
-]
 
 [[package]]
 name = "nzea_macro"
 version = "0.1.0"
 
 [[package]]
-name = "nzea_platform"
-version = "0.1.0"
-dependencies = [
- "nzea_rtl",
-]
-
-[[package]]
-name = "nzea_rtl"
-version = "0.1.0"
-dependencies = [
- "nzea",
- "nzea_test",
-]
-
-[[package]]
-name = "nzea_sim"
-version = "0.1.0"
-dependencies = [
- "nzea",
- "nzea_cache",
- "nzea_core",
- "nzea_device",
- "nzea_platform",
- "nzea_rtl",
- "nzea_test",
- "nzea_tile",
-]
-
-[[package]]
 name = "nzea_test"
 version = "0.1.0"
 dependencies = [
  "nzea_circt",
-]
-
-[[package]]
-name = "nzea_tile"
-version = "0.1.0"
-dependencies = [
- "nzea",
- "nzea_cache",
- "nzea_core",
- "nzea_device",
- "nzea_platform",
- "nzea_rtl",
- "nzea_test",
 ]
 
 [[package]]
@@ -757,6 +649,114 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "rtl_cache"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_test",
+ "rtl_common",
+]
+
+[[package]]
+name = "rtl_cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "nzea",
+ "nzea_test",
+ "rtl_cache",
+ "rtl_common",
+ "rtl_core",
+ "rtl_fpga",
+ "rtl_platform",
+ "rtl_sim",
+ "rtl_tile",
+ "serde_json",
+]
+
+[[package]]
+name = "rtl_common"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_test",
+]
+
+[[package]]
+name = "rtl_core"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_test",
+ "rtl_common",
+ "rtl_platform",
+]
+
+[[package]]
+name = "rtl_device"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_test",
+ "rtl_common",
+]
+
+[[package]]
+name = "rtl_fpga"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_test",
+ "rtl_common",
+ "rtl_core",
+ "rtl_device",
+ "rtl_platform",
+ "rtl_tile",
+]
+
+[[package]]
+name = "rtl_lab"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_test",
+]
+
+[[package]]
+name = "rtl_platform"
+version = "0.1.0"
+dependencies = [
+ "rtl_common",
+]
+
+[[package]]
+name = "rtl_sim"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_test",
+ "rtl_cache",
+ "rtl_common",
+ "rtl_core",
+ "rtl_device",
+ "rtl_platform",
+ "rtl_tile",
+]
+
+[[package]]
+name = "rtl_tile"
+version = "0.1.0"
+dependencies = [
+ "nzea",
+ "nzea_test",
+ "rtl_cache",
+ "rtl_common",
+ "rtl_core",
+ "rtl_device",
+ "rtl_platform",
+]
 
 [[package]]
 name = "rustc-hash"

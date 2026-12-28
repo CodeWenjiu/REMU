@@ -37,8 +37,8 @@ to be instantiated.
 ### Execution
 
 1. Place the reproduction as a Rust integration test in the owning crate:
-   `crates/nzea/<crate>/tests/<descriptive_name>.rs`. A `nzea_core` module
-   usually goes in `crates/nzea/core/tests/`; a DSL-level unit goes in
+   `crates/rtl/<crate>/tests/<descriptive_name>.rs`. An `rtl_core` module
+   usually goes in `crates/rtl/core/tests/`; a DSL-level unit goes in
    `crates/nzea/dsl/tests/`.
 
 2. No build-system entry is needed: Cargo discovers `tests/*.rs`
@@ -53,7 +53,7 @@ to be instantiated.
    target module (or a small DUT wrapper) and provides a fake bottom bus
    (accept req instantly, reply with configurable delay) and observation
    outputs (counters, state signals). Start from a nearby test in
-   `crates/nzea/core/tests/` for the port naming and lower/run pattern.
+   `crates/rtl/core/tests/` for the port naming and lower/run pattern.
 
 4. The test must:
    - Drive the exact scenario from Step 2
@@ -81,11 +81,11 @@ Failing testbench from Step 3.
 ### Execution
 
 1. Read the failing assertion to understand exactly what behavior is wrong.
-2. Locate the responsible RTL line(s) under `crates/nzea/` — the test already
+2. Locate the responsible RTL line(s) under `crates/rtl/` — the test already
    targets the right module, so the search space is small.
 3. Make the minimal fix. Prefer:
    - Reuse existing infrastructure (e.g. the PLRU in
-     `crates/nzea/cache/src/replace.rs` rather than writing a new
+     `crates/rtl/cache/src/replace.rs` rather than writing a new
      replacement policy)
    - Single-line or few-line changes over restructures
 4. Run only the failing test until it passes:

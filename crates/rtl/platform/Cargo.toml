@@ -1,0 +1,10 @@
+[package]
+name = "rtl_platform"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rtl_common.workspace = true
+
+[lints]
+workspace = true
