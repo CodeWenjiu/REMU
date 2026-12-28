@@ -1,7 +1,7 @@
 use nzea::{
     Domain,
     Type::{Bool, UInt},
-    Value,
+    Value, when,
 };
 
 pub(super) fn stack<'a>(
@@ -27,10 +27,10 @@ pub(super) fn stack<'a>(
     let above = top.eq(last).mux(first, (top + one).bits(pointer - 1, 0));
     let below = top.eq(first).mux(last, (top - one).bits(pointer - 1, 0));
     let write = pop.mux(top, above);
-    c.when(push, || {
+    when(push, || {
         entries.at(write).connect(link.bits(link.width() - 1, 2));
         top.connect(write);
-        c.when(!pop & count.neq(c.uint(u64::from(depth), size)), || {
+        when(!pop & count.neq_uint(u64::from(depth)), || {
             count.connect((count + one).bits(size - 1, 0));
         });
     })
@@ -38,7 +38,7 @@ pub(super) fn stack<'a>(
         top.connect(below);
         count.connect((count - one).bits(size - 1, 0));
     });
-    c.when(clear, || count.connect(c.uint(0, size)));
+    when(clear, || count.connect(c.uint(0, size)));
     (valid, entries.at(top).cat(c.uint(0, 2)))
 }
 
@@ -61,11 +61,11 @@ pub(super) fn return_hit<'a>(
     // Capture the old tag before a concurrent fill, independently of BTB admission.
     let hit = domain.reg_init("returnHit", c.uint(0, 1));
     hit.connect(valid.at(slot) & tags.at(slot).eq(tag(lookup_pc)));
-    c.when(train, || {
+    when(train, || {
         tags.at(index(update_pc)).connect(tag(update_pc));
         valid.at(index(update_pc)).connect(c.uint(1, 1));
     });
-    c.when(!reset_n, || {
+    when(!reset_n, || {
         for i in 0..entries {
             valid.index(i).connect(c.uint(0, 1));
         }

@@ -1,6 +1,6 @@
 use crate::Xlen;
 use nzea::{
-    Circuit, Generator, Port,
+    Circuit, Generator,
     Type::{Bool, UInt},
     bundle, interface, one_hot, sum_matches,
 };
@@ -16,19 +16,19 @@ bundle! {
         offset: UInt(width),
         rs1: UInt(width),
         rs2: UInt(width),
-        predicted as "predNextPc": UInt(width),
-        fall_through as "fallThrough": UInt(width),
-        fall_mismatch as "fallMismatch": Bool,
-        jalr_sum as "jalrSum": UInt(width),
+        predicted: UInt(width),
+        fall_through: UInt(width),
+        fall_mismatch: Bool,
+        jalr_sum: UInt(width),
     }
 }
 
 interface! {
-    pub(super) struct BruIo(width: u32) {
-        input as "in": Input(BruInput::ty(width)),
+    pub struct BruIo(width: u32) {
+        input: Input(BruInput::ty(width)),
         taken: Output(Bool),
         mispredict: Output(Bool),
-        next_pc as "nextPc": Output(UInt(width)),
+        next_pc: Output(UInt(width)),
         target: Output(UInt(width)),
     }
 }
@@ -37,15 +37,15 @@ pub struct Bru(pub Xlen);
 
 impl Generator for Bru {
     const NAME: &'static str = "Bru";
+    type Io<'a> = BruIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        BruIo::ports(self.0.width())
+    fn parameters(&self) -> u32 {
+        self.0.width()
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         use BruOp::*;
         let width = self.0.width();
-        let io = BruIo::bind(c);
         let BruInput {
             op,
             base,

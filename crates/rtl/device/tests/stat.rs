@@ -232,13 +232,13 @@ fn box_verilog_is_named_after_the_counter() {
     let text = StatBox::verilog("stat_core_middle_cycle", &counter);
     assert!(text.contains("module stat_core_middle_cycle("));
     assert!(text.contains("input clock"));
-    assert!(text.contains("input resetN"));
+    assert!(text.contains("input reset_n"));
     assert!(text.contains("input en"));
     assert!(text.contains("input [63:0] data"));
     assert!(text.contains("output [63:0] value"));
     assert!(text.contains("reg [31:0] stat_core_middle_cycle /*verilator public_flat_rd*/;"));
     assert!(text.contains("assign value = stat_core_middle_cycle;"));
-    assert!(text.contains("if (!resetN) stat_core_middle_cycle <= '0;"));
+    assert!(text.contains("if (!reset_n) stat_core_middle_cycle <= '0;"));
     assert!(text.contains("else if (en) stat_core_middle_cycle <= data;"));
 }
 
@@ -254,14 +254,14 @@ fn scopes_and_rules_compose_names() {
             "StatScopeSample",
             &[
                 nzea::Port::Input("clock", nzea::Type::Clock),
-                nzea::Port::Input("resetN", nzea::Type::Bool),
+                nzea::Port::Input("reset_n", nzea::Type::Bool),
             ],
         );
         let scope = StatScope::root().child("core").child("middle");
         let handle = scope.stat(
             &c,
             c.signal("clock"),
-            c.signal("resetN"),
+            c.signal("reset_n"),
             "cycle",
             &StatRegion::new("throughput", "Retire throughput"),
             "core clock cycles",

@@ -7,9 +7,18 @@ use rtl_fpga::memory::{DdrPath, register_xdc};
 fn ddr_path_lowers_with_reference_names() {
     let dir = lower(&DdrPath.elaborate(), "DdrPath");
     let sv = std::fs::read_to_string(dir.path().join("design.sv")).unwrap();
+    let cdc = sv
+        .split_once("module LiteBusCdc(")
+        .unwrap()
+        .1
+        .split_once(");")
+        .unwrap()
+        .0;
+    for port in ["near_clock", "near_reset_n", "far_clock", "far_reset_n"] {
+        assert!(cdc.contains(port), "missing {port} in LiteBusCdc:\n{cdc}");
+    }
     for name in [
         "module DdrPath",
-        "module LiteBusCdc",
         "module Ddr3BusAdapter",
         "nearReqPayload_addr",
         "nearReqToggle",
@@ -57,14 +66,14 @@ fn ddr_path_crosses_clocks_arbitrates_and_translates_bursts() {
         "DdrPath",
         r#"`timescale 1ns/1ps
 module tb;
-  reg nearClock = 0;
-  reg farClock = 0;
-  always #5 nearClock = ~nearClock;
-  always #2.5 farClock = ~farClock;
+  reg near_clock = 0;
+  reg far_clock = 0;
+  always #5 near_clock = ~near_clock;
+  always #2.5 far_clock = ~far_clock;
 
-  reg nearResetN = 0;
-  reg farResetN = 0;
-  reg coreHeld = 0;
+  reg near_reset_n = 0;
+  reg far_reset_n = 0;
+  reg core_held = 0;
 
   reg core_req_valid = 0;
   wire core_req_ready;
@@ -122,7 +131,7 @@ module tb;
     input [31:0] expected
   );
   begin
-    @(negedge nearClock);
+    @(negedge near_clock);
     load_req_bits_addr = addr;
     load_req_bits_wdata = wdata;
     load_req_bits_wen = wen;
@@ -132,15 +141,15 @@ module tb;
     load_req_valid = 1;
     #1;
     while (load_req_ready !== 1'b1) begin
-      @(negedge nearClock);
+      @(negedge near_clock);
       #1;
     end
-    @(posedge nearClock);
-    @(negedge nearClock);
+    @(posedge near_clock);
+    @(negedge near_clock);
     load_req_valid = 0;
     #1;
     while (load_resp_valid !== 1'b1) begin
-      @(negedge nearClock);
+      @(negedge near_clock);
       #1;
     end
     if (load_resp_bits_user !== user || load_resp_bits_id !== id)
@@ -148,8 +157,8 @@ module tb;
     if (load_resp_bits_data !== expected)
       $fatal(1, "load read got %h expected %h", load_resp_bits_data, expected);
     load_resp_ready = 1;
-    @(posedge nearClock);
-    @(negedge nearClock);
+    @(posedge near_clock);
+    @(negedge near_clock);
     load_resp_ready = 0;
   end
   endtask
@@ -164,7 +173,7 @@ module tb;
     input [31:0] expected
   );
   begin
-    @(negedge nearClock);
+    @(negedge near_clock);
     core_req_bits_addr = addr;
     core_req_bits_wdata = wdata;
     core_req_bits_wen = wen;
@@ -174,19 +183,19 @@ module tb;
     core_req_valid = 1;
     #1;
     while (core_req_ready !== 1'b1) begin
-      @(negedge nearClock);
+      @(negedge near_clock);
       #1;
     end
-    @(posedge nearClock);
-    @(negedge nearClock);
+    @(posedge near_clock);
+    @(negedge near_clock);
     core_req_valid = 0;
     #1;
     while (core_resp_valid !== 1'b1) begin
-      @(negedge nearClock);
+      @(negedge near_clock);
       #1;
     end
     repeat (3) begin
-      @(negedge nearClock);
+      @(negedge near_clock);
       if (core_resp_valid !== 1'b1 || core_resp_bits_data !== expected)
         $fatal(1, "core response lost under backpressure after reset, user=%h", user);
     end
@@ -195,8 +204,8 @@ module tb;
     if (core_resp_bits_data !== expected)
       $fatal(1, "core read got %h expected %h", core_resp_bits_data, expected);
     core_resp_ready = 1;
-    @(posedge nearClock);
-    @(negedge nearClock);
+    @(posedge near_clock);
+    @(negedge near_clock);
     core_resp_ready = 0;
   end
   endtask
@@ -209,11 +218,11 @@ module tb;
     input [127:0] rdata
   );
   begin
-    @(negedge farClock);
+    @(negedge far_clock);
     ddr_req_ready = 1;
     #1;
     while (ddr_req_valid !== 1'b1) begin
-      @(negedge farClock);
+      @(negedge far_clock);
       #1;
     end
     if (ddr_req_bits_addr !== exp_addr)
@@ -226,8 +235,8 @@ module tb;
       $fatal(1, "ddr wstrb got %h expected %h", ddr_req_bits_wstrb, exp_wstrb);
     if (ddr_req_bits_user !== 1'b0 || ddr_req_bits_id !== 1'b0)
       $fatal(1, "ddr tag not zero: user=%b id=%b", ddr_req_bits_user, ddr_req_bits_id);
-    @(posedge farClock);
-    @(negedge farClock);
+    @(posedge far_clock);
+    @(negedge far_clock);
     ddr_req_ready = 0;
     ddr_resp_bits_data = rdata;
     ddr_resp_bits_user = 0;
@@ -236,26 +245,26 @@ module tb;
     #1;
     if (ddr_resp_ready !== 1'b1)
       $fatal(1, "ddr response not ready");
-    @(posedge farClock);
-    @(negedge farClock);
+    @(posedge far_clock);
+    @(negedge far_clock);
     ddr_resp_valid = 0;
   end
   endtask
 
   initial begin
-    repeat (3) @(posedge nearClock);
+    repeat (3) @(posedge near_clock);
     if (ddr_req_valid !== 1'b0 || core_resp_valid !== 1'b0 || load_resp_valid !== 1'b0)
       $fatal(1, "reset outputs not idle");
 
-    @(negedge nearClock);
-    nearResetN = 1;
+    @(negedge near_clock);
+    near_reset_n = 1;
 
     fork
       load_access(32'h8000_000c, 32'h0, 1'b0, 4'h0, 6'h3f, 1'b0, 32'hfeed_0002);
       begin
-        repeat (8) @(posedge nearClock);
-        @(negedge farClock);
-        farResetN = 1;
+        repeat (8) @(posedge near_clock);
+        @(negedge far_clock);
+        far_reset_n = 1;
         serve_ddr(
           32'h0000_000c,
           1'b0,
@@ -266,9 +275,9 @@ module tb;
       end
     join
 
-    coreHeld = 1;
-    repeat (3) @(negedge nearClock);
-    coreHeld = 0;
+    core_held = 1;
+    repeat (3) @(negedge near_clock);
+    core_held = 0;
     fork
       core_access(32'h8000_0004, 32'h1122_3344, 1'b1, 4'hf, 6'h2a, 1'b1, 32'h0);
       serve_ddr(
@@ -314,7 +323,7 @@ module tb;
 
     fork
       begin
-        @(negedge nearClock);
+        @(negedge near_clock);
         core_req_bits_addr = 32'h8000_0004;
         core_req_bits_wdata = 0;
         core_req_bits_wen = 0;
@@ -324,15 +333,15 @@ module tb;
         core_req_valid = 1;
         #1;
         while (core_req_ready !== 1'b1) begin
-          @(negedge nearClock);
+          @(negedge near_clock);
           #1;
         end
-        @(posedge nearClock);
-        @(negedge nearClock);
+        @(posedge near_clock);
+        @(negedge near_clock);
         core_req_valid = 0;
-        coreHeld = 1;
-        repeat (2) @(negedge nearClock);
-        coreHeld = 0;
+        core_held = 1;
+        repeat (2) @(negedge near_clock);
+        core_held = 0;
       end
       begin
         serve_ddr(
@@ -343,13 +352,13 @@ module tb;
           128'h0000_0000_1122_3344_0000_0000_0000_0000
         );
         repeat (8) begin
-          @(posedge nearClock);
+          @(posedge near_clock);
           if (core_resp_valid !== 1'b0)
             $fatal(1, "stale DDR response visible to restarted core");
         end
       end
     join
-    @(negedge nearClock);
+    @(negedge near_clock);
     if (core_resp_valid !== 1'b0)
       $fatal(1, "held core response was not drained");
 
@@ -364,9 +373,9 @@ module tb;
       );
     join
 
-    @(negedge nearClock);
-    nearResetN = 0;
-    farResetN = 0;
+    @(negedge near_clock);
+    near_reset_n = 0;
+    far_reset_n = 0;
     #1;
     if (ddr_req_valid !== 1'b0 || core_resp_valid !== 1'b0 || load_resp_valid !== 1'b0)
       $fatal(1, "reset did not idle outputs");

@@ -1,6 +1,6 @@
 use crate::Xlen;
 use nzea::{
-    Circuit, Generator, Port, Type::UInt, Value, bundle, interface, mux_1h, mux_tree, prefix_add,
+    Circuit, Generator, Type::UInt, Value, bundle, interface, mux_1h, mux_tree, prefix_add,
     prefix_lt,
 };
 
@@ -14,14 +14,14 @@ pub enum AluStyle {
 bundle! {
     pub(super) struct AluInput(width: u32, op_width: u32) {
         op: UInt(op_width),
-        a as "opA": UInt(width),
-        b as "opB": UInt(width),
+        a: UInt(width),
+        b: UInt(width),
     }
 }
 
 interface! {
-    pub(super) struct AluIo(width: u32, op_width: u32) {
-        input as "in": Input(AluInput::ty(width, op_width)),
+    pub struct AluIo(width: u32, op_width: u32) {
+        input: Input(AluInput::ty(width, op_width)),
         data: Output(UInt(width)),
         sum: Output(UInt(width)),
     }
@@ -71,7 +71,7 @@ impl Alu {
         }
     }
 
-    pub fn with_style(self, style: AluStyle) -> impl Generator {
+    pub fn with_style(self, style: AluStyle) -> impl for<'a> Generator<Io<'a> = AluIo<'a>> {
         AluWithStyle {
             xlen: self.0,
             style,
@@ -86,34 +86,35 @@ struct AluWithStyle {
 
 impl Generator for AluWithStyle {
     const NAME: &'static str = "Alu";
+    type Io<'a> = AluIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        AluIo::ports(self.xlen.width(), Alu(self.xlen).op_width())
+    fn parameters(&self) -> (u32, u32) {
+        (self.xlen.width(), Alu(self.xlen).op_width())
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn architecture<'a>(&self, _c: &'a Circuit, io: Self::Io<'a>) {
         match self.style {
-            AluStyle::Carry => carry(c, self.xlen),
-            style => generic(c, self.xlen, style),
+            AluStyle::Carry => carry(io, self.xlen),
+            style => generic(io, self.xlen, style),
         }
     }
 }
 
 impl Generator for Alu {
     const NAME: &'static str = "Alu";
+    type Io<'a> = AluIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        AluIo::ports(self.0.width(), self.op_width())
+    fn parameters(&self) -> (u32, u32) {
+        (self.0.width(), self.op_width())
     }
 
-    fn architecture(&self, c: &Circuit) {
-        carry(c, self.0);
+    fn architecture<'a>(&self, _c: &'a Circuit, io: Self::Io<'a>) {
+        carry(io, self.0);
     }
 }
 
-fn carry(c: &Circuit, xlen: Xlen) {
+fn carry<'a>(io: AluIo<'a>, xlen: Xlen) {
     let width = xlen.width();
-    let io = AluIo::bind(c);
     let AluInput { op, a, b } = AluInput::bind(io.input);
     let sum = if width == 32 {
         let lo = (a.bits(15, 0) + b.bits(15, 0)).node("lo");
@@ -147,23 +148,23 @@ fn carry(c: &Circuit, xlen: Xlen) {
         // Carry exposes the reversed left result on the shared right path for multi-hot ops.
         (a, sll, op.bit(5).mux(reverse(sll), right))
     };
-    let arithmetic = mux_1h(c, op.bits(1, 0), &[sum, sub]);
-    let bitwise = mux_1h(c, op.bits(4, 2), &[logic & b, logic | b, logic ^ b]);
-    let compare = mux_1h(c, op.bits(9, 8), &[lt.pad(width), borrow.pad(width)]);
-    let shifts = mux_1h(c, op.bits(7, 5), &[sll, sr, sr]);
+    let arithmetic = mux_1h(op.bits(1, 0), &[sum, sub]);
+    let bitwise = mux_1h(op.bits(4, 2), &[logic & b, logic | b, logic ^ b]);
+    let compare = mux_1h(op.bits(9, 8), &[lt.pad(width), borrow.pad(width)]);
+    let shifts = mux_1h(op.bits(7, 5), &[sll, sr, sr]);
     let data = if width == 32 {
         arithmetic | (bitwise | compare).dont_touch("logicCmp") | shifts
     } else {
         let words = [sum, sub, sll, sr, sr].map(|v| v.bits(31, 0).as_sint().pad(width).as_uint());
-        arithmetic | bitwise | compare | shifts | mux_1h(c, op.bits(14, 10), &words)
+        arithmetic | bitwise | compare | shifts | mux_1h(op.bits(14, 10), &words)
     };
     io.data.connect(data);
     io.sum.connect(sum);
 }
 
-fn generic(c: &Circuit, xlen: Xlen, style: AluStyle) {
+fn generic<'a>(io: AluIo<'a>, xlen: Xlen, style: AluStyle) {
+    let c = io.input.circuit();
     let width = xlen.width();
-    let io = AluIo::bind(c);
     let AluInput { op, a, b } = AluInput::bind(io.input);
     let op_width = Alu(xlen).op_width();
     let has_word = width == 64;
@@ -215,7 +216,7 @@ fn generic(c: &Circuit, xlen: Xlen, style: AluStyle) {
             let is_cmp = op.bit(8) | op.bit(9);
             let do_sub = is_sub | is_cmp;
             let b_eff = do_sub.mux(!b, b);
-            let (add_sub, carry_out) = prefix_add(c, "compact", a, b_eff, do_sub);
+            let (add_sub, carry_out) = prefix_add("compact", a, b_eff, do_sub);
             let unsigned_lt = !carry_out;
             let sltu = unsigned_lt.pad(width);
             let slt = sign_diff.mux(a.bit(width - 1), unsigned_lt).pad(width);
@@ -242,10 +243,10 @@ fn generic(c: &Circuit, xlen: Xlen, style: AluStyle) {
                 })
                 .collect();
             let sra = mux_tree(shamt, &sra_values);
-            let add = prefix_add(c, "fastAdd", a, b, c.uint(0, 1)).0;
-            let sub = prefix_add(c, "fastSub", a, !b, c.uint(1, 1)).0;
-            let sltu = prefix_lt(c, "fastSltu", a, b).pad(width);
-            let slt_bits = sign_diff.mux(a_bits.bit(width - 1), prefix_lt(c, "fastSlt", a_bits, b));
+            let add = prefix_add("fastAdd", a, b, c.uint(0, 1)).0;
+            let sub = prefix_add("fastSub", a, !b, c.uint(1, 1)).0;
+            let sltu = prefix_lt("fastSltu", a, b).pad(width);
+            let slt_bits = sign_diff.mux(a_bits.bit(width - 1), prefix_lt("fastSlt", a_bits, b));
             let slt = slt_bits.pad(width);
             (add, sub, sll, srl, sra, slt, sltu)
         }
@@ -269,6 +270,6 @@ fn generic(c: &Circuit, xlen: Xlen, style: AluStyle) {
             values.push(sign_extend_word(v, width));
         }
     }
-    io.data.connect(mux_1h(c, op, &values));
+    io.data.connect(mux_1h(op, &values));
     io.sum.connect(add);
 }

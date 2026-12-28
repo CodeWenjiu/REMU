@@ -1,4 +1,4 @@
-use nzea::Type::UInt;
+use nzea::{Type::UInt, when};
 
 pub(super) fn predecode<'a>(
     domain: nzea::Domain<'a>,
@@ -27,7 +27,7 @@ pub(super) fn predecode<'a>(
         .cat(inst.bit(20))
         .cat(inst.bits(30, 21))
         .cat(c.uint(0, 1));
-    let direct = op.eq(c.uint(0x6f, 7)) & jal_offset.neq(c.uint(4, width));
+    let direct = op.eq_uint(0x6f) & jal_offset.neq_uint(4);
     let (paired, pair_base) = if use_pair {
         let pending = domain.reg_init("pending", c.uint(0, 1));
         let rd = domain.reg("rd", UInt(5));
@@ -37,16 +37,14 @@ pub(super) fn predecode<'a>(
         let high_width = width - 12;
         let high = (pc.bits(width - 1, 12) + upper).bits(high_width - 1, 0);
         let auipc = high.cat(pc.bits(11, 0));
-        c.when(accept, || {
-            pending.connect(op.eq(c.uint(0x17, 7)) & dest.neq(c.uint(0, 5)));
+        when(accept, || {
+            pending.connect(op.eq_uint(0x17) & dest.neq_uint(0));
             rd.connect(dest);
             base.connect(auipc);
         });
-        c.when(flush, || pending.connect(c.uint(0, 1)));
-        let match_pair = pending
-            & op.eq(c.uint(0x67, 7))
-            & inst.bits(14, 12).eq(c.uint(0, 3))
-            & inst.bits(19, 15).eq(rd);
+        when(flush, || pending.connect(pending.zero()));
+        let match_pair =
+            pending & op.eq_uint(0x67) & inst.bits(14, 12).eq_uint(0) & inst.bits(19, 15).eq(rd);
         (match_pair, base)
     } else {
         (c.uint(0, 1), pc)
@@ -79,7 +77,7 @@ pub(super) fn predecode<'a>(
 mod tests {
     use super::predecode;
     use nzea::{
-        Circuit, Generator, Port,
+        Circuit, Generator,
         Type::{Bool, Clock, UInt},
         interface,
     };
@@ -87,7 +85,7 @@ mod tests {
     interface! {
         struct PredecodeIo(width: u32) {
             clock: Input(Clock),
-            reset_n as "resetN": Input(Bool),
+            reset_n: Input(Bool),
             inst: Input(UInt(32)),
             pc: Input(UInt(width)),
             predicted_taken: Input(Bool),
@@ -106,12 +104,13 @@ mod tests {
     impl Generator for TestPredecode {
         const NAME: &'static str = "PredecodeUnit";
 
-        fn ports(&self) -> Vec<Port<'static>> {
-            PredecodeIo::ports(self.width)
+        type Io<'a> = PredecodeIo<'a>;
+
+        fn parameters(&self) -> u32 {
+            self.width
         }
 
-        fn architecture(&self, c: &Circuit) {
-            let io = PredecodeIo::bind(c);
+        fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
             let domain = c.domain(io.clock, !io.reset_n);
             let mode = self.mode;
             let (steer, target) = predecode(
@@ -134,7 +133,7 @@ module tb;
   localparam integer MODE = MODE_VALUE;
   localparam [XLEN-1:0] WIDE_PC = WIDE_VALUE;
 
-  reg clock, resetN;
+  reg clock, reset_n;
   reg [31:0] inst;
   reg [XLEN-1:0] pc;
   reg predicted_taken, accept, flush;
@@ -223,7 +222,7 @@ module tb;
         ref_rd = inst[11:7];
         ref_base = auipc_value(pc, inst);
       end
-      if (!resetN) ref_pending = 0;
+      if (!reset_n) ref_pending = 0;
       else if (MODE == 2 || MODE == 3) begin
         if (flush) ref_pending = 0;
         else if (accept) ref_pending = (inst[6:0] == 7'h17) && (inst[11:7] != 0);
@@ -252,11 +251,11 @@ module tb;
   endtask
 
   initial begin
-    clock = 0; resetN = 0;
+    clock = 0; reset_n = 0;
     inst = 0; pc = 0; predicted_taken = 0; accept = 0; flush = 0;
     ref_pending = 0; ref_rd = 0; ref_base = 0;
     #1; clock = 1; #1; clock = 0; #1;
-    resetN = 1;
+    reset_n = 1;
     inst = enc_auipc(5'd0, 20'h0); pc = 0; predicted_taken = 0; accept = 1; flush = 0;
     tick();
 

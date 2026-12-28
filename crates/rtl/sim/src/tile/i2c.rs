@@ -1,5 +1,5 @@
 use crate::dpi_write_instance;
-use nzea::{Circuit, Decoupled, Definition, Type::Bool, Value};
+use nzea::{Circuit, Decoupled, Definition, Type::Bool, Value, when};
 use rtl_device::{I2cMasterIo, I2cMasterParameter};
 
 pub(super) fn define<'a>(
@@ -74,11 +74,11 @@ fn architecture(
     let last_bit_of_field = bit_in_field.eq(bit_eight);
     let last_data_byte = byte_in_data.eq(byte_three);
 
-    c.when(!busy, || {
+    when(!busy, || {
         counter.connect(reload);
     })
     .otherwise(|| {
-        c.when(tick, || {
+        when(tick, || {
             counter.connect(reload);
         })
         .otherwise(|| {
@@ -106,34 +106,34 @@ fn architecture(
         wstrb_reg.pad(32),
     );
 
-    c.when(busy & tick & bit_in_field.lt(bit_eight), || {
-        c.when(
+    when(busy & tick & bit_in_field.lt(bit_eight), || {
+        when(
             field.eq(field_addr) | field.eq(field_pointer) | field.eq(field_addr_read),
             || {
                 tx_byte.connect((tx_byte << 1).bits(7, 0));
             },
         )
         .otherwise(|| {
-            c.when(field.eq(field_data), || {
+            when(field.eq(field_data), || {
                 tx_word.connect((tx_word << 1).bits(parameter.width - 1, 0));
             });
         });
     });
 
-    c.when(busy & tick, || {
+    when(busy & tick, || {
         let is_start = field.eq(field_start);
         let is_addr = field.eq(field_addr);
         let is_pointer = field.eq(field_pointer);
         let is_restart = field.eq(field_restart);
         let is_addr_read = field.eq(field_addr_read);
         let is_data = field.eq(field_data);
-        c.when(is_start, || {
+        when(is_start, || {
             field.connect(field_addr);
             bit_in_field.connect(bit_zero);
             tx_byte.connect(addr_write);
         })
         .elsewhen(is_addr, || {
-            c.when(last_bit_of_field, || {
+            when(last_bit_of_field, || {
                 field.connect(field_pointer);
                 bit_in_field.connect(bit_zero);
                 tx_byte.connect(pointer_byte);
@@ -143,9 +143,9 @@ fn architecture(
             });
         })
         .elsewhen(is_pointer, || {
-            c.when(last_bit_of_field, || {
+            when(last_bit_of_field, || {
                 bit_in_field.connect(bit_zero);
-                c.when(is_read, || {
+                when(is_read, || {
                     field.connect(field_restart);
                 })
                 .otherwise(|| {
@@ -164,7 +164,7 @@ fn architecture(
             tx_byte.connect(addr_read);
         })
         .elsewhen(is_addr_read, || {
-            c.when(last_bit_of_field, || {
+            when(last_bit_of_field, || {
                 field.connect(field_data);
                 bit_in_field.connect(bit_zero);
                 byte_in_data.connect(byte_zero);
@@ -176,9 +176,9 @@ fn architecture(
             });
         })
         .elsewhen(is_data, || {
-            c.when(last_bit_of_field, || {
+            when(last_bit_of_field, || {
                 bit_in_field.connect(bit_zero);
-                c.when(last_data_byte, || {
+                when(last_data_byte, || {
                     field.connect(field_stop);
                 })
                 .otherwise(|| {
@@ -196,7 +196,7 @@ fn architecture(
         });
     });
 
-    c.when(resp_valid & resp.ready, || {
+    when(resp_valid & resp.ready, || {
         resp_valid.connect(zero_bit);
     });
 
@@ -216,7 +216,7 @@ fn architecture(
                 .inc(event);
         }
     }
-    c.when(fire, || {
+    when(fire, || {
         addr_reg.connect(req.bits.field("addr"));
         wdata_reg.connect(req.bits.field("wdata"));
         wstrb_reg.connect(req.bits.field("wstrb"));
@@ -259,9 +259,9 @@ fn dpi_read_instance<'a>(
     enable: Value<'a>,
     addr: Value<'a>,
 ) -> Value<'a> {
-    let instance = c.instance("dpiRead", definition);
-    instance.signal("clock").connect(clock);
-    instance.signal("enable").connect(enable);
-    instance.signal("addr").connect(addr);
-    instance.signal("rdata")
+    let instance = super::I2cReadIo::instance(&c.instance("dpiRead", definition));
+    instance.clock.connect(clock);
+    instance.enable.connect(enable);
+    instance.addr.connect(addr);
+    instance.rdata
 }

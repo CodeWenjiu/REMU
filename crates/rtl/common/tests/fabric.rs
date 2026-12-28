@@ -1,5 +1,5 @@
 use nzea::{
-    Circuit, Generator, Port,
+    Circuit, Generator,
     Type::{Bool, Clock},
     interface,
 };
@@ -120,7 +120,7 @@ fn user_widen_pads_request_and_truncates_response() {
 interface! {
     struct RoPipeIo(width: u32, user: u32, id: u32) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         flush: Input(Bool),
         near: Input(signals::lite_bus(width, user, id, false)),
         far: Output(signals::lite_bus(width, user, id, false)),
@@ -133,13 +133,13 @@ struct RoPipe {
 
 impl Generator for RoPipe {
     const NAME: &'static str = "RoPipe";
+    type Io<'a> = RoPipeIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        RoPipeIo::ports(32, 4, 4)
+    fn parameters(&self) -> (u32, u32, u32) {
+        (32, 4, 4)
     }
 
-    fn architecture(&self, c: &Circuit) {
-        let io = RoPipeIo::bind(c);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let domain = c.domain(io.clock, !io.reset_n);
         buffered_ro(
             domain,
@@ -154,7 +154,7 @@ impl Generator for RoPipe {
 
 const MULTI_BANK_TB: &str = r#"
 module tb;
-  bit clock, resetN, fReq, fTake;
+  bit clock, reset_n, fReq, fTake;
   logic [31:0] fAddr;
   always #5 clock = !clock;
   wire fReady, fValid;
@@ -168,7 +168,7 @@ module tb;
   logic r0RespId, r1RespId;
 
   LiteBusCrossbar dut(
-    .clock(clock), .resetN(resetN),
+    .clock(clock), .reset_n(reset_n),
     .ins_0_req_valid(fReq), .ins_0_req_ready(fReady),
     .ins_0_req_bits_addr(fAddr), .ins_0_req_bits_wdata(32'b0),
     .ins_0_req_bits_wen(1'b0), .ins_0_req_bits_wstrb(4'b0),
@@ -197,9 +197,9 @@ module tb;
     r0RespValid = 0; r1RespValid = 0;
     r0RespData = 0; r0RespUser = 0; r0RespId = 0;
     r1RespData = 0; r1RespUser = 0; r1RespId = 0;
-    resetN = 0;
+    reset_n = 0;
     repeat (2) @(negedge clock);
-    resetN = 1;
+    reset_n = 1;
 
     @(negedge clock);
     fReq = 1; fAddr = 32'h80000000;
@@ -247,14 +247,14 @@ endmodule
 
 const RO_BUFFER_TB: &str = r#"
 module tb;
-  bit clock, resetN, flush, issue, accept, reply, take;
+  bit clock, reset_n, flush, issue, accept, reply, take;
   always #5 clock = !clock;
   logic [39:0] request = 40'h123456789a, response = 40'hfedcba9876;
   wire reqReady, reqValid, respReady, respValid;
   wire [39:0] reqOut, respOut;
 
   RoPipe dut(
-    .clock(clock), .resetN(resetN), .flush(flush),
+    .clock(clock), .reset_n(reset_n), .flush(flush),
     .near_req_valid(issue), .near_req_ready(reqReady),
     .near_req_bits_addr(request[39:8]), .near_req_bits_user(request[7:4]),
     .near_req_bits_id(request[3:0]),
@@ -273,7 +273,7 @@ module tb;
 
   task automatic step(input bit sendReq, getReq, sendResp, getResp, redirect);
     @(negedge clock);
-    resetN = 1;
+    reset_n = 1;
     {issue, accept, reply, take, flush} = {sendReq, getReq, sendResp, getResp, redirect};
     @(posedge clock);
     if (reqReady !== (requests.size() < 2) || reqValid !== (requests.size() > 0))
@@ -297,7 +297,7 @@ module tb;
   initial begin
     bit [31:0] rng = 32'h8d97f6ab;
     issue = 0; accept = 0; reply = 0; take = 0; flush = 0;
-    resetN = 0;
+    reset_n = 0;
     repeat (2) @(posedge clock);
     step(1, 0, 1, 1, 0);
     step(1, 0, 1, 0, 0);
@@ -312,7 +312,7 @@ module tb;
     step(1, 0, 1, 0, 0);
     step(1, 0, 1, 0, 0);
     @(negedge clock);
-    resetN = 0;
+    reset_n = 0;
     @(posedge clock);
     requests.delete();
     responses.delete();
@@ -330,14 +330,14 @@ endmodule
 
 const RO_SLICE_TB: &str = r#"
 module tb;
-  bit clock, resetN, flush, issue, accept, reply, take;
+  bit clock, reset_n, flush, issue, accept, reply, take;
   always #5 clock = !clock;
   logic [39:0] request = 40'h123456789a, response = 40'hfedcba9876;
   wire reqReady, reqValid, respReady, respValid;
   wire [39:0] reqOut, respOut;
 
   RoPipe dut(
-    .clock(clock), .resetN(resetN), .flush(flush),
+    .clock(clock), .reset_n(reset_n), .flush(flush),
     .near_req_valid(issue), .near_req_ready(reqReady),
     .near_req_bits_addr(request[39:8]), .near_req_bits_user(request[7:4]),
     .near_req_bits_id(request[3:0]),
@@ -353,9 +353,9 @@ module tb;
 
   initial begin
     issue = 0; accept = 0; reply = 0; take = 0; flush = 0;
-    resetN = 0;
+    reset_n = 0;
     repeat (2) @(negedge clock);
-    resetN = 1;
+    reset_n = 1;
     #1;
     if (reqReady !== 1'b1 || reqValid !== 1'b0) $fatal(1, "slice initial at %t", $time);
 
@@ -421,7 +421,7 @@ endmodule
 
 const CONCURRENCY_TB: &str = r#"
 module tb;
-  bit clock, resetN;
+  bit clock, reset_n;
   always #5 clock = !clock;
 
   bit fReq, fTake;
@@ -457,7 +457,7 @@ module tb;
   wire uReqValid, uRespReady;
 
   LiteBusCrossbar dut(
-    .clock(clock), .resetN(resetN),
+    .clock(clock), .reset_n(reset_n),
     .ins_0_req_valid(fReq), .ins_0_req_ready(fReady),
     .ins_0_req_bits_addr(fAddr), .ins_0_req_bits_wdata(32'b0),
     .ins_0_req_bits_wen(1'b0), .ins_0_req_bits_wstrb(4'b0),
@@ -496,9 +496,9 @@ module tb;
     dAddr = 0; dWdata = 0; dWen = 0; dWstrb = 0; dUser = 0; dId = 0;
     rReqReady = 1; rRespValid = 0; rRespData = 0; rRespUser = 0; rRespId = 0;
     uReqReady = 1;
-    resetN = 0;
+    reset_n = 0;
     repeat (2) @(negedge clock);
-    resetN = 1;
+    reset_n = 1;
 
     @(negedge clock);
     fReq = 1; fAddr = 32'h80000000; fUser = 24'h100001; fId = 2'd1; fTake = 1;
@@ -732,7 +732,7 @@ endmodule
 
 const FETCH_BYPASS_TB: &str = r#"
 module tb;
-  bit clock, resetN, fetch, fetchTake, dataReq, ramReply;
+  bit clock, reset_n, fetch, fetchTake, dataReq, ramReply;
   always #5 clock = !clock;
 
   logic [31:0] fetchAddr = 32'h80000000;
@@ -756,7 +756,7 @@ module tb;
   wire uartReqValid, uartRespReady;
 
   LiteBusCrossbar dut(
-    .clock(clock), .resetN(resetN),
+    .clock(clock), .reset_n(reset_n),
     .ins_0_req_valid(fetch), .ins_0_req_ready(fetchReady),
     .ins_0_req_bits_addr(fetchAddr), .ins_0_req_bits_wdata(32'b0),
     .ins_0_req_bits_wen(1'b0), .ins_0_req_bits_wstrb(4'b0),
@@ -788,9 +788,9 @@ module tb;
 
   initial begin
     fetch = 0; fetchTake = 0; dataReq = 0; ramReply = 0;
-    resetN = 0;
+    reset_n = 0;
     repeat (2) @(negedge clock);
-    resetN = 1;
+    reset_n = 1;
 
     fetch = 1; fetchTake = 1; fetchAddr = 32'h80000000;
     @(posedge clock);

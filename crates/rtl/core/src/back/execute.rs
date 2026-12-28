@@ -4,15 +4,15 @@ use crate::{
     signals,
 };
 use nzea::{
-    Circuit, Decoupled, Domain, Generator, Port,
+    Circuit, Decoupled, Domain, Generator,
     Type::{self, Bool, Clock, UInt},
-    Value, bundle, decoupled, interface,
+    Value, bundle, decoupled, interface, when,
 };
 
 interface! {
     pub struct BackIo(cfg: CoreConfig) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         moved: Input(decoupled(signals::moved(cfg))),
         mem_offset: Input(UInt(12)),
         flush: Input(signals::flush(cfg.width())),
@@ -29,27 +29,27 @@ pub struct Back<'a>(pub CoreConfig, pub &'a [rtl_common::fabric::AddrRange]);
 
 impl Generator for Back<'_> {
     const NAME: &'static str = "Back";
+    type Io<'a> = BackIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        BackIo::ports(self.0)
+    fn parameters(&self) -> CoreConfig {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let execute_bypass = matches!(self.0.policy.bypass, crate::BypassLevel::Execute);
         let commit_bypass = !matches!(self.0.policy.bypass, crate::BypassLevel::None);
-        let io = BackIo::bind(c);
         let domain = c.domain(io.clock, !io.reset_n);
-        let int = c.instance("int", &IntPath::for_backend(self.0).define(c));
-        let mem = c.instance("mem", &MemPath(self.0, self.1).define(c));
-        for unit in [&int, &mem] {
-            unit.signal("clock").connect(io.clock);
-            unit.signal("resetN").connect(io.reset_n);
+        let int = IntPath::for_backend(self.0).instantiate(c, "int");
+        let mem = MemPath(self.0, self.1).instantiate(c, "mem");
+        for (clock, reset_n) in [(int.clock, int.reset_n), (mem.clock, mem.reset_n)] {
+            clock.connect(io.clock);
+            reset_n.connect(io.reset_n);
         }
-        int.signal("memDrained").connect(mem.signal("drained"));
-        io.redirect.connect(int.signal("redirect"));
-        io.bp_update.connect(int.signal("bp_update"));
-        io.resolution.connect(int.signal("resolution"));
-        let dbus = mem.signal("dbus");
+        int.mem_drained.connect(mem.drained);
+        io.redirect.connect(int.redirect);
+        io.bp_update.connect(int.bp_update);
+        io.resolution.connect(int.resolution);
+        let dbus = mem.dbus;
         for (source, sink) in [
             (dbus.field("req"), io.dbus.field("req")),
             (io.dbus.field("resp"), dbus.field("resp")),
@@ -61,9 +61,9 @@ impl Generator for Back<'_> {
             source.ready.connect(sink.ready);
         }
 
-        let int = int.signal("path");
-        let queue = mem.signal("queue");
-        let mem = mem.signal("path");
+        let int = int.path;
+        let queue = mem.queue;
+        let mem = mem.path;
         let moved = Decoupled::bind(io.moved);
         let flush = io.flush.field("valid");
         let held = domain.reg_init("isexValid", c.uint(0, 1));
@@ -74,14 +74,14 @@ impl Generator for Back<'_> {
         moved.ready.connect(ready);
         held.connect(!flush & (moved.valid | (held & !pace)));
         first.connect(moved.valid & ready);
-        c.when(ready, || slot.connect(moved.bits));
+        when(ready, || slot.connect(moved.bits));
 
         // Use the payload enable, not fire: redirect can suppress valid on the operand path.
         let src = moved.bits.field("src");
         let offset = io.mem_offset.as_sint().pad(self.0.width()).as_uint();
         let mem_src = if self.0.policy.operand_isolation {
             let isolated = domain.reg("memSrc", src.ty());
-            c.when(ready & moved.bits.field("backend"), || {
+            when(ready & moved.bits.field("backend"), || {
                 isolated.index(0).connect(src.index(0));
                 isolated.index(1).connect(offset);
                 isolated.index(2).connect(src.index(2));
@@ -163,7 +163,7 @@ bundle! {
         csr_type: csr,
         is_mmio: Bool,
         is_mret: Bool,
-        owns_rd as "ownsRd": Bool,
+        owns_rd: Bool,
         done: Bool,
         valid: Bool,
         memory: Bool,
@@ -190,11 +190,11 @@ fn completion<'a>(
     let retire = Decoupled::bind(io.retire);
     let rd = slot.field("rd_index");
     let is_mem = slot.field("backend");
-    let tag = queue.field("reqTag");
+    let tag = queue.field("req_tag");
     let resp = queue.field("resp");
     let answer = resp.field("bits");
     let complete = int.field("done") | mem.field("done");
-    let release = int.field("done") | mem.field("slotRelease");
+    let release = int.field("done") | mem.field("slot_release");
     let int_result = int.field("result");
     let mem_result = mem.field("result");
     let result = |name: &str| is_mem.mux(mem_result.field(name), int_result.field(name));
@@ -206,9 +206,9 @@ fn completion<'a>(
 
     if depth == 0 {
         let zero = c.uint(0, 1);
-        queue.field("canAccept").connect(!zero);
+        queue.field("can_accept").connect(!zero);
         queue.field("irrevocable").connect(!zero);
-        queue.field("flushRisk").connect(zero);
+        queue.field("flush_risk").connect(zero);
         queue.field("flush").connect(flush);
         retire.valid.connect(complete);
         retire.bits.field("rd_index").connect(rd);
@@ -223,7 +223,7 @@ fn completion<'a>(
                 zero,
                 zero,
                 c.uint(0, width),
-                c.uint(0, data.width()),
+                data.zero(),
             );
         }
         return retire.fire();
@@ -245,9 +245,9 @@ fn completion<'a>(
         risk = risk | (valid & entry.field("is_mret"));
     }
     let can_accept = (!full | (front.done & !flush & retire.ready)).node("canAccept");
-    queue.field("canAccept").connect(can_accept);
+    queue.field("can_accept").connect(can_accept);
     queue.field("irrevocable").connect(!occupied);
-    queue.field("flushRisk").connect(risk);
+    queue.field("flush_risk").connect(risk);
     queue.field("flush").connect(flush);
 
     let long = cfg.has_m.then(|| int.field("long"));
@@ -283,8 +283,8 @@ fn completion<'a>(
         }
     }
     let one = c.uint(1, 1);
-    c.when(pop, || head.connect((head + one).bits(ptr_width - 1, 0)));
-    c.when(flush, || tail.connect(head))
+    when(pop, || head.connect((head + one).bits(ptr_width - 1, 0)));
+    when(flush, || tail.connect(head))
         .elsewhen(push, || tail.connect((tail + one).bits(ptr_width - 1, 0)));
 
     let csr_values = if policy.per_entry_csr {
@@ -306,8 +306,8 @@ fn completion<'a>(
     let buffered =
         (policy.store_buffer_depth > 0).then(|| domain.reg("bufferedStore", Bool.vector(depth)));
     if let Some(stores) = buffered {
-        queue.field("commitStore").connect(pop & stores.at(head));
-        c.when(push, || stores.at(tail).connect(queue.field("storePush")));
+        queue.field("commit_store").connect(pop & stores.at(head));
+        when(push, || stores.at(tail).connect(queue.field("store_push")));
     }
     let format = (!policy.lsu_format_in_lsu).then(|| {
         let op_width = if data.width() == 64 { 11 } else { 8 };
@@ -337,7 +337,7 @@ fn completion<'a>(
             resp.field("valid") & waiting & entry.memory & entry.tag.eq(answer.field("tag"));
         let word = answer.field("data");
         let load_data = if let Some((offsets, ops, _)) = format {
-            super::mem::load_word(c, word, offsets.index(i), ops.index(i))
+            super::mem::load_word(word, offsets.index(i), ops.index(i))
         } else {
             word
         };
@@ -356,7 +356,7 @@ fn completion<'a>(
 
         // The tail payload may be staged speculatively. Only allocation makes it visible.
         let writable = at_tail & (!entry.valid | (entry.done & retire.ready));
-        c.when(writable, || {
+        when(writable, || {
             entry.next_pc.connect(next_pc);
             entry.rd_index.connect(rd);
             entry.csr_type.connect(csr_type);
@@ -372,8 +372,7 @@ fn completion<'a>(
                 ops.index(i).connect(op);
             }
         });
-        c.when(hit, || entry.data.connect(value))
-            .elsewhen(writable, || entry.data.connect(data));
+        when(hit, || entry.data.connect(value)).elsewhen(writable, || entry.data.connect(data));
         entry
             .done
             .connect(io.reset_n & (hit | allocate.mux(complete, entry.done)));

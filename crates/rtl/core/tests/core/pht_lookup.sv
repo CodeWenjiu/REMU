@@ -1,9 +1,9 @@
 module pht_lookup;
-    reg clock = 0, resetN = 0, valid = 0, taken = 0;
+    reg clock = 0, reset_n = 0, valid = 0, taken = 0;
     reg [31:0] pc = 0, update_pc = 0, previous_pc;
     reg [1:0] count = 0;
     wire [2:0] prediction;
-    Pht dut(clock, resetN, pc, prediction[2], prediction[1:0], valid, update_pc, taken, count);
+    Pht dut(clock, reset_n, pc, prediction[2], prediction[1:0], valid, update_pc, taken, count);
     always #5 clock = ~clock;
 
     reg [1:0] counters [0:63];
@@ -11,7 +11,7 @@ module pht_lookup;
     reg [5:0] write_index;
     reg write_valid;
     always @(posedge clock) begin
-        if (!resetN) begin
+        if (!reset_n) begin
             for (integer k = 0; k < 64; k++) counters[k] <= 0;
             expected <= 0;
             write_valid <= 0;
@@ -27,7 +27,7 @@ module pht_lookup;
     initial begin
         repeat (2) @(negedge clock);
         for (integer i = 0; i < 4096; i++) begin
-            resetN = i % 257 != 256;
+            reset_n = i % 257 != 256;
             previous_pc = update_pc;
             if (i % 7 != 0) update_pc = $urandom;
             case (i % 4)

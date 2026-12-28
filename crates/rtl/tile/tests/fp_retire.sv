@@ -1,7 +1,7 @@
 module fp_retire #(parameter WORDS = 0, EVENTS = 0);
     reg clock = 0, reset = 1;
     always #5 clock = !clock;
-    NzeaTile dut(.clock(clock), .reset(reset), .timeReset(reset), .ram_clock(clock));
+    NzeaTile dut(.clock(clock), .reset(reset), .time_reset(reset), .ram_clock(clock));
     integer cycle = 0, seen = 0, traps = 0, returns = 0, interrupts = 0;
     initial if ($test$plusargs("irq_at_fdiv")) begin
         // MTIP is already pending at CSRW mstatus. Delay its delivery until the FPR write edge.

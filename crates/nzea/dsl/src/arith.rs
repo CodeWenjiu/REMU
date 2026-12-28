@@ -1,11 +1,7 @@
-use crate::{Circuit, Type, Value};
+use crate::{Type, Value};
 
-fn prefix_scan<'a>(
-    c: &'a Circuit,
-    name: &str,
-    mut generate: Value<'a>,
-    mut propagate: Value<'a>,
-) -> Value<'a> {
+fn prefix_scan<'a>(name: &str, mut generate: Value<'a>, mut propagate: Value<'a>) -> Value<'a> {
+    let c = generate.circuit();
     let width = generate.width();
     let mut inverted = true;
     for level in 0..width.next_power_of_two().ilog2() {
@@ -35,7 +31,6 @@ fn prefix_scan<'a>(
 
 #[track_caller]
 pub fn prefix_add<'a>(
-    c: &'a Circuit,
     name: &str,
     a: Value<'a>,
     b: Value<'a>,
@@ -44,7 +39,7 @@ pub fn prefix_add<'a>(
     let width = a.width();
     assert!(width > 0 && b.width() == width && cin.width() == 1);
     let generate = !((a & b) | ((a | b) & cin.pad(width)));
-    let carries = prefix_scan(c, name, generate, !(a | b));
+    let carries = prefix_scan(name, generate, !(a | b));
     let inputs = if width == 1 {
         cin
     } else {
@@ -54,20 +49,15 @@ pub fn prefix_add<'a>(
 }
 
 #[track_caller]
-pub fn prefix_sub<'a>(
-    c: &'a Circuit,
-    name: &str,
-    a: Value<'a>,
-    b: Value<'a>,
-) -> (Value<'a>, Value<'a>) {
-    let (difference, carry) = prefix_add(c, name, a, !b, c.uint(1, 1));
+pub fn prefix_sub<'a>(name: &str, a: Value<'a>, b: Value<'a>) -> (Value<'a>, Value<'a>) {
+    let (difference, carry) = prefix_add(name, a, !b, a.circuit().uint(1, 1));
     (difference, !carry)
 }
 
 #[track_caller]
-pub fn prefix_lt<'a>(c: &'a Circuit, name: &str, a: Value<'a>, b: Value<'a>) -> Value<'a> {
+pub fn prefix_lt<'a>(name: &str, a: Value<'a>, b: Value<'a>) -> Value<'a> {
     assert!(a.width() > 0 && a.width() == b.width());
-    prefix_scan(c, name, !(!a & b), a ^ b).bit(a.width() - 1)
+    prefix_scan(name, !(!a & b), a ^ b).bit(a.width() - 1)
 }
 
 #[track_caller]

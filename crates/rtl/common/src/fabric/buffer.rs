@@ -1,5 +1,5 @@
 use super::bus::{LiteBus, connect_decoupled};
-use nzea::{Decoupled, Domain, Value};
+use nzea::{Decoupled, Domain, Value, when};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BufferPolicy {
@@ -30,13 +30,13 @@ pub fn buffer_request<'a>(
             output.valid.connect(out_valid);
             output.bits.connect(bits);
             let fire = input.valid & ready;
-            c.when(flushing, || valid.connect(zero)).otherwise(|| {
-                c.when(fire, || {
+            when(flushing, || valid.connect(zero)).otherwise(|| {
+                when(fire, || {
                     bits.connect(input.bits);
                     valid.connect(one);
                 })
                 .otherwise(|| {
-                    c.when(out_valid & output.ready, || valid.connect(zero));
+                    when(out_valid & output.ready, || valid.connect(zero));
                 });
             });
         }
@@ -69,12 +69,11 @@ pub fn buffer_response<'a>(
     let push = input.valid & !full;
     let pop = out_valid & output.ready;
 
-    c.when(push, || {
-        c.when(wr_ptr, || slot1.connect(input.bits))
-            .otherwise(|| slot0.connect(input.bits));
+    when(push, || {
+        when(wr_ptr, || slot1.connect(input.bits)).otherwise(|| slot0.connect(input.bits));
         wr_ptr.connect(!wr_ptr);
     });
-    c.when(pop, || rd_ptr.connect(!rd_ptr));
+    when(pop, || rd_ptr.connect(!rd_ptr));
     let pair = full | (occupied & input.valid);
     occupied.connect(pair | ((occupied | input.valid) & !output.ready));
     full.connect(pair & !output.ready);

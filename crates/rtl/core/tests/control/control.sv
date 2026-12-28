@@ -1,5 +1,5 @@
 module control;
-    bit clock, resetN;
+    bit clock, reset_n;
     always #5 clock = !clock;
     logic [31:0] mem [0:16383];
     logic [31:0] iData, dData;
@@ -8,7 +8,7 @@ module control;
     logic iValid, dValid, iId, dId;
     wire iReady = !iValid || dut.ibus_resp_ready;
     wire dReady = !dValid || dut.dbus_resp_ready;
-    Core dut(.clock(clock), .resetN(resetN), .irq(0),
+    Core dut(.clock(clock), .reset_n(reset_n), .irq(0),
         .ibus_req_ready(iReady), .ibus_resp_valid(iValid), .ibus_resp_bits_data(iData),
         .ibus_resp_bits_user(iUser), .ibus_resp_bits_id(iId),
         .dbus_req_ready(dReady), .dbus_resp_valid(dValid), .dbus_resp_bits_data(dData),
@@ -52,7 +52,7 @@ module control;
     bit [H-1:0] previous;
 `endif
 `endif
-    always @(posedge clock) if (resetN) begin
+    always @(posedge clock) if (reset_n) begin
         if (pending !== dut.front.ifu.bpu.update_valid) $fatal(1, "missing or spurious resolution");
         if (pending) begin
             if (expected.pc !== dut.front.ifu.bpu.update_bits_pc || expected.evidence !== dut.front.ifu.bpu.training)
@@ -144,9 +144,9 @@ module control;
         issue = $fopen("execute.txt", "w");
         results = $fopen("outputs.txt", "w");
         repeat (5) @(negedge clock);
-        resetN = 1;
+        reset_n = 1;
     end
-    always @(posedge clock) if (resetN) begin
+    always @(posedge clock) if (reset_n) begin
         cycle++;
 `ifndef BASELINE
         if (dut.front.ifu.out_valid && dut.front.ifu.out_ready &&

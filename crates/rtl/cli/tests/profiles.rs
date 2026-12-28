@@ -280,6 +280,30 @@ fn accepts_zero_lsq_csr_path_alias_and_case_insensitive_policy_tokens() {
 }
 
 #[test]
+fn module_targets_reject_unrelated_design_and_execution_options() {
+    let tmp = TempDir::new("cli_module_reject");
+    for (target, option, value, message) in [
+        ("alu", "--defaultPc", "0x80000000", "--default-pc"),
+        ("bru", "--clockHz", "50000000", "--clock-hz"),
+        ("sysu", "--platform", "yosys", "--platform"),
+        ("int-path", "--flow", "verilator", "--flow"),
+        ("alu", "--board", "lxb_artix7", "--target fpga"),
+        ("bru", "--icache", "none", "--target tile"),
+        ("int-path", "--front", "coupled", "--front"),
+        ("int-path", "--bpu", "off", "processor target"),
+        ("bru", "--alu", "carry", "--alu"),
+        ("int-path", "--div", "radix4", "M-enabled"),
+    ] {
+        reject(&tmp, &["--target", target, option, value], message);
+    }
+    reject(
+        &tmp,
+        &["--target", "alu", "--isa", "riscv32im", "--mul", "dsp"],
+        "M-enabled",
+    );
+}
+
+#[test]
 fn rejects_invalid_profile_policy_and_queue_combinations() {
     let tmp = TempDir::new("cli_profile_reject");
     reject(&tmp, &["--profile", "turbo"], "unknown profile");

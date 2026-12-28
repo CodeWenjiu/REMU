@@ -11,15 +11,15 @@ module int_arith #(parameter integer W = 32);
     wire bru_taken, bru_mispredict;
     wire [W-1:0] bru_next, bru_target;
     Alu alu (
-        .in_op(alu_op), .in_opA(alu_a), .in_opB(alu_b),
+        .input_op(alu_op), .input_a(alu_a), .input_b(alu_b),
         .data(alu_data), .sum(alu_sum)
     );
     Bru bru (
-        .in_op(bru_op), .in_base(bru_base), .in_offset(bru_offset),
-        .in_rs1(bru_rs1), .in_rs2(bru_rs2), .in_predNextPc(bru_pred),
-        .in_fallThrough(bru_fall), .in_fallMismatch(bru_fall != bru_pred), .in_jalrSum(alu_sum),
+        .input_op(bru_op), .input_base(bru_base), .input_offset(bru_offset),
+        .input_rs1(bru_rs1), .input_rs2(bru_rs2), .input_predicted(bru_pred),
+        .input_fall_through(bru_fall), .input_fall_mismatch(bru_fall != bru_pred), .input_jalr_sum(alu_sum),
         .taken(bru_taken), .mispredict(bru_mispredict),
-        .nextPc(bru_next), .target(bru_target)
+        .next_pc(bru_next), .target(bru_target)
     );
     task automatic alu_check(input integer op_idx, input [W-1:0] a, b);
         reg [W-1:0] exp; reg [31:0] w; integer shamt;

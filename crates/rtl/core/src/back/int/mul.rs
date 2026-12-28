@@ -1,8 +1,8 @@
 use crate::Xlen;
 use nzea::{
-    Circuit, Domain, Generator, Port,
+    Circuit, Domain, Generator,
     Type::{Bool, Clock, UInt},
-    Value, bundle, interface, mux_1h, mux_tree, prefix_add,
+    Value, bundle, interface, mux_1h, mux_tree, prefix_add, when,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,19 +28,19 @@ impl MulStyle {
 
 bundle! {
     pub(super) struct MulInput(width: u32, op_width: u32) {
-        a as "opA": UInt(width),
-        b as "opB": UInt(width),
+        a: UInt(width),
+        b: UInt(width),
         op: UInt(op_width),
     }
 }
 
 interface! {
-    pub(super) struct MulIo(width: u32, op_width: u32) {
+    pub struct MulIo(width: u32, op_width: u32) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         start: Input(Bool),
         kill: Input(Bool),
-        input as "in": Input(MulInput::ty(width, op_width)),
+        input: Input(MulInput::ty(width, op_width)),
         done: Output(Bool),
         data: Output(UInt(width)),
     }
@@ -63,9 +63,9 @@ fn delay<'a>(d: Domain<'a>, name: &str, data: Value<'a>) -> Value<'a> {
     reg
 }
 
-fn booth_term<'a>(c: &'a Circuit, a: Value<'a>, digit: Value<'a>) -> (Value<'a>, Value<'a>) {
+fn booth_term<'a>(a: Value<'a>, digit: Value<'a>) -> (Value<'a>, Value<'a>) {
     let width = a.width();
-    let zero = c.uint(0, width);
+    let zero = a.zero();
     let twice = (a << 1).bits(width - 1, 0);
     let mag = mux_tree(digit, &[zero, a, a, twice, twice, a, a, zero]);
     let neg = digit.bit(2) & !(digit.bit(1) & digit.bit(0));
@@ -102,11 +102,11 @@ fn booth_product<'a>(
 ) -> Value<'a> {
     let c = d.circuit();
     let width = a.width();
-    let zero = c.uint(0, width);
+    let zero = a.zero();
     let mut rows = Vec::new();
     let mut corrections = Vec::new();
     for offset in (0..=width / 2).step_by(2) {
-        let (term, neg) = booth_term(c, a, booth.bits(offset + 2, offset));
+        let (term, neg) = booth_term(a, booth.bits(offset + 2, offset));
         rows.push((term << offset).bits(width - 1, 0));
         // Each inverted row needs its +1 at bit `offset`, not at bit zero.
         corrections.push(c.uint(0, 1).cat(neg));
@@ -124,7 +124,7 @@ fn booth_product<'a>(
     }
     let sum = d.reg_enable("sumReg", rows[0], pp_valid);
     let carry = d.reg_enable("carryReg", rows[1], pp_valid);
-    prefix_add(c, "product", sum, carry, c.uint(0, 1)).0
+    prefix_add("product", sum, carry, c.uint(0, 1)).0
 }
 
 fn dsp_product<'a>(
@@ -134,10 +134,9 @@ fn dsp_product<'a>(
     neg_a: Value<'a>,
     neg_b: Value<'a>,
 ) -> Value<'a> {
-    let c = d.circuit();
     let width = a.width();
     let half = width / 2;
-    let zero = c.uint(0, width);
+    let zero = a.zero();
     let adjust = (neg_a.mux(b, zero) + neg_b.mux(a, zero)).bits(width - 1, 0);
     let adjustment = delay(d, "adjustment", adjust);
     let correction = delay(d, "correction", (zero - adjustment).bits(width - 1, 0));
@@ -176,21 +175,21 @@ fn iterative<'a>(
     let op_reg = d.reg_enable("opReg", op, issue);
     let running = state.eq(calc);
     let valid = state.eq(done);
-    c.when(io.kill, || state.connect(idle))
+    when(io.kill, || state.connect(idle))
         .elsewhen(issue, || {
-            acc.connect(c.uint(0, width));
+            acc.connect(acc.zero());
             m.connect(a);
             shift.connect(booth);
-            count.connect(c.uint(0, count_width));
+            count.connect(count.zero());
             state.connect(calc);
         })
         .elsewhen(running, || {
-            let (term, neg) = booth_term(c, m, shift.bits(2, 0));
-            acc.connect(prefix_add(c, "accumulate", acc, term, neg).0);
+            let (term, neg) = booth_term(m, shift.bits(2, 0));
+            acc.connect(prefix_add("accumulate", acc, term, neg).0);
             m.connect((m << 2).bits(width - 1, 0));
             shift.connect((shift >> 2).pad(booth.width()));
             count.connect((count + c.uint(1, 1)).bits(count_width - 1, 0));
-            c.when(count.eq(c.uint(u64::from(digits - 1), count_width)), || {
+            when(count.eq_uint(u64::from(digits - 1)), || {
                 state.connect(done);
             });
         })
@@ -200,17 +199,17 @@ fn iterative<'a>(
 
 impl Generator for Mul {
     const NAME: &'static str = "Mul";
+    type Io<'a> = MulIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        MulIo::ports(self.0.width(), self.op_width())
+    fn parameters(&self) -> (u32, u32) {
+        (self.0.width(), self.op_width())
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.0.width();
-        let io = MulIo::bind(c);
         let d = c.domain(io.clock, !io.reset_n);
         let MulInput { a, b, op } = MulInput::bind(io.input);
-        let is = |bit: u32| op.eq(c.uint(1 << bit, self.op_width()));
+        let is = |bit: u32| op.eq_uint(1 << bit);
         let zero = c.uint(0, 1);
         let word = if width == 64 { is(4) } else { zero };
         let signed_b = is(0) | is(1) | word;
@@ -253,6 +252,6 @@ impl Generator for Mul {
             results.push(low.bits(31, 0).as_sint().pad(width).as_uint());
         }
         io.done.connect(valid & !io.kill);
-        io.data.connect(mux_1h(c, sel, &results));
+        io.data.connect(mux_1h(sel, &results));
     }
 }

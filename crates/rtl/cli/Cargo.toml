@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 clap.workspace = true
 nzea.workspace = true
+nzea_macro.workspace = true
 rtl_cache.workspace = true
 rtl_core.workspace = true
 rtl_fpga.workspace = true

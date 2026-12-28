@@ -2,7 +2,7 @@ module jump_order #(parameter XLEN = 32, JAL = 1, PAIR = 1);
     localparam [XLEN-1:0] A = 'h80001000, IRQ = 'h80004000, WORD_MASK = ~(XLEN/8-1);
     localparam [XLEN-1:0] PAIR_TARGET = A-'h1004;
     localparam [31:0] AUIPC = 32'hfffff097, JALR = 32'hffd080e7, BACK = 32'hffdff06f, NOP = 32'h00000013;
-    reg clock = 0, resetN = 0, fetch = 0, ready = 1, flush = 0, valid = 0, train = 0;
+    reg clock = 0, reset_n = 0, fetch = 0, ready = 1, flush = 0, valid = 0, train = 0;
     reg [XLEN-1:0] restart = A, data = 0;
     reg [3:0] epoch = 0, response, tag, younger, stale;
     wire [3:0] request;
@@ -10,7 +10,7 @@ module jump_order #(parameter XLEN = 32, JAL = 1, PAIR = 1);
     wire [31:0] inst;
     wire delivered, requesting, resp_ready;
     always #5 clock = ~clock;
-    Ifu dut(.clock(clock), .resetN(resetN), .ibus_req_ready(fetch), .ibus_req_valid(requesting),
+    Ifu dut(.clock(clock), .reset_n(reset_n), .ibus_req_ready(fetch), .ibus_req_valid(requesting),
         .ibus_req_bits_addr(addr), .ibus_req_bits_user(request), .ibus_resp_ready(resp_ready),
         .ibus_resp_valid(valid), .ibus_resp_bits_data(data), .ibus_resp_bits_user(response),
         .ibus_resp_bits_id(1'b0), .redirect_valid(flush), .redirect_next_pc(restart),
@@ -119,7 +119,7 @@ module jump_order #(parameter XLEN = 32, JAL = 1, PAIR = 1);
 
     initial begin
         @(negedge clock);
-        resetN = 1;
+        reset_n = 1;
         pair(JALR, A+8, PAIR ? PAIR_TARGET : A+8, 1);
         if (PAIR) corrected(PAIR_TARGET, 0);
         pair(32'h000100e7, A+8, A+8, 0);

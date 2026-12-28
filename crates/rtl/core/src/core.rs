@@ -1,93 +1,24 @@
-use crate::{
-    CoreConfig,
-    back::execute::{Back, BackIo},
-    front::{Front, FrontIo},
-    middle::{Middle, MiddleIo},
-    signals,
-};
+use crate::{CoreConfig, back::execute::Back, front::Front, middle::Middle, signals};
 use nzea::{
-    Circuit, Decoupled, Generator, Instance, Port,
+    Circuit, Decoupled, Generator,
     Type::{Bool, Clock, UInt},
-    Value, valid,
+    interface, valid,
 };
 use rtl_common::fabric::{
     AddrRange, BufferPolicy, buffered_ro, buffered_rw, connect_decoupled, connect_master_to_slave,
 };
 
-#[derive(Clone, Copy)]
-pub struct CoreIo<'a> {
-    pub clock: Value<'a>,
-    pub reset_n: Value<'a>,
-    pub ibus: Value<'a>,
-    pub dbus: Value<'a>,
-    pub commit_msg: Value<'a>,
-    pub trap_report: Value<'a>,
-    pub irq: Value<'a>,
-    pub fp_trace: Option<Value<'a>>,
-}
-
-impl<'a> CoreIo<'a> {
-    pub fn ports(cfg: CoreConfig) -> Vec<Port<'static>> {
-        let w = cfg.width();
-        let mut ports = vec![
-            Port::Input("clock", Clock),
-            Port::Input("resetN", Bool),
-            Port::Output("ibus", rtl_common::signals::ibus(w)),
-            Port::Output("dbus", rtl_common::signals::dbus(w)),
-            Port::Output("commit_msg", valid(signals::commit(w))),
-            Port::Output("trap_report", valid(signals::trap(w))),
-            Port::Input("irq", UInt(32)),
-        ];
-        crate::fp::ports(&mut ports, cfg);
-        ports
-    }
-
-    #[track_caller]
-    pub fn bind(c: &'a Circuit, cfg: CoreConfig) -> Self {
-        let fp_trace = if cfg.has_f {
-            Some(c.signal("fp_trace"))
-        } else {
-            None
-        };
-        Self {
-            clock: c.signal("clock"),
-            reset_n: c.signal("resetN"),
-            ibus: c.signal("ibus"),
-            dbus: c.signal("dbus"),
-            commit_msg: c.signal("commit_msg"),
-            trap_report: c.signal("trap_report"),
-            irq: c.signal("irq"),
-            fp_trace,
-        }
-    }
-
-    #[track_caller]
-    pub fn instance(instance: &Instance<'a>) -> Self {
-        Self::bind_instance(instance, false)
-    }
-
-    #[track_caller]
-    pub fn instance_with_config(instance: &Instance<'a>, cfg: CoreConfig) -> Self {
-        Self::bind_instance(instance, cfg.has_f)
-    }
-
-    #[track_caller]
-    fn bind_instance(instance: &Instance<'a>, has_f: bool) -> Self {
-        let fp_trace = if has_f {
-            Some(instance.signal("fp_trace"))
-        } else {
-            None
-        };
-        Self {
-            clock: instance.signal("clock"),
-            reset_n: instance.signal("resetN"),
-            ibus: instance.signal("ibus"),
-            dbus: instance.signal("dbus"),
-            commit_msg: instance.signal("commit_msg"),
-            trap_report: instance.signal("trap_report"),
-            irq: instance.signal("irq"),
-            fp_trace,
-        }
+interface! {
+    pub struct CoreIo(cfg: CoreConfig) {
+        clock: Input(Clock),
+        reset_n: Input(Bool),
+        ibus: Output(rtl_common::signals::ibus(cfg.width())),
+        dbus: Output(rtl_common::signals::dbus(cfg.width())),
+        commit_msg: Output(valid(signals::commit(cfg.width()))),
+        trap_report: Output(valid(signals::trap(cfg.width()))),
+        irq: Input(UInt(32)),
+        #[when(cfg.has_f)]
+        fp_trace: Output(valid(signals::fp_trace(cfg))),
     }
 }
 
@@ -95,11 +26,14 @@ pub struct Core(pub CoreConfig);
 
 impl Generator for Core {
     const NAME: &'static str = "Core";
-    fn ports(&self) -> Vec<Port<'static>> {
-        CoreIo::ports(self.0)
+    type Io<'a> = CoreIo<'a>;
+
+    fn parameters(&self) -> CoreConfig {
+        self.0
     }
-    fn architecture(&self, c: &Circuit) {
-        self.build(c, &rtl_platform::mmio_ranges(false));
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
+        self.build(c, io, &rtl_platform::mmio_ranges(false));
     }
 }
 
@@ -109,15 +43,14 @@ impl Core {
         c: &'a Circuit,
         ranges: &[AddrRange],
     ) -> nzea::Definition<'a> {
-        c.define(Self::NAME, &self.ports(), |child| self.build(child, ranges))
+        self.define_with(c, |child, io| self.build(child, io, ranges))
     }
 
-    fn build(&self, c: &Circuit, ranges: &[AddrRange]) {
-        let io = CoreIo::bind(c, self.0);
+    fn build<'a>(&self, c: &'a Circuit, io: CoreIo<'a>, ranges: &[AddrRange]) {
         let domain = c.domain(io.clock, !io.reset_n);
-        let front = FrontIo::instance(&c.instance("front", &Front(self.0).define(c)));
-        let middle = MiddleIo::instance(&c.instance("middle", &Middle(self.0).define(c)), self.0);
-        let back = BackIo::instance(&c.instance("back", &Back(self.0, ranges).define(c)));
+        let front = Front(self.0).instantiate(c, "front");
+        let middle = Middle(self.0).instantiate(c, "middle");
+        let back = Back(self.0, ranges).instantiate(c, "back");
         for (clock, reset_n) in [
             (front.clock, front.reset_n),
             (middle.clock, middle.reset_n),
@@ -199,66 +132,16 @@ impl Core {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct NzeaCoreIo<'a> {
-    pub clock: Value<'a>,
-    pub reset: Value<'a>,
-    pub ibus: Value<'a>,
-    pub dbus: Value<'a>,
-    pub commit_msg: Value<'a>,
-    pub irq: Value<'a>,
-    pub fp_trace: Option<Value<'a>>,
-}
-
-impl<'a> NzeaCoreIo<'a> {
-    pub fn ports(cfg: CoreConfig) -> Vec<Port<'static>> {
-        let w = cfg.width();
-        let mut ports = vec![
-            Port::Input("clock", Clock),
-            Port::Input("reset", Bool),
-            Port::Output("ibus", rtl_common::signals::ibus(w)),
-            Port::Output("dbus", rtl_common::signals::dbus(w)),
-            Port::Output("commit_msg", valid(signals::commit(w))),
-            Port::Input("irq", UInt(32)),
-        ];
-        crate::fp::ports(&mut ports, cfg);
-        ports
-    }
-
-    #[track_caller]
-    pub fn bind(c: &'a Circuit, cfg: CoreConfig) -> Self {
-        let fp_trace = if cfg.has_f {
-            Some(c.signal("fp_trace"))
-        } else {
-            None
-        };
-        Self {
-            clock: c.signal("clock"),
-            reset: c.signal("reset"),
-            ibus: c.signal("ibus"),
-            dbus: c.signal("dbus"),
-            commit_msg: c.signal("commit_msg"),
-            irq: c.signal("irq"),
-            fp_trace,
-        }
-    }
-
-    #[track_caller]
-    pub fn instance(instance: &Instance<'a>, cfg: CoreConfig) -> Self {
-        let fp_trace = if cfg.has_f {
-            Some(instance.signal("fp_trace"))
-        } else {
-            None
-        };
-        Self {
-            clock: instance.signal("clock"),
-            reset: instance.signal("reset"),
-            ibus: instance.signal("ibus"),
-            dbus: instance.signal("dbus"),
-            commit_msg: instance.signal("commit_msg"),
-            irq: instance.signal("irq"),
-            fp_trace,
-        }
+interface! {
+    pub struct NzeaCoreIo(cfg: CoreConfig) {
+        clock: Input(Clock),
+        reset: Input(Bool),
+        ibus: Output(rtl_common::signals::ibus(cfg.width())),
+        dbus: Output(rtl_common::signals::dbus(cfg.width())),
+        commit_msg: Output(valid(signals::commit(cfg.width()))),
+        irq: Input(UInt(32)),
+        #[when(cfg.has_f)]
+        fp_trace: Output(valid(signals::fp_trace(cfg))),
     }
 }
 
@@ -266,13 +149,14 @@ pub struct NzeaCore(pub CoreConfig);
 
 impl Generator for NzeaCore {
     const NAME: &'static str = "NzeaCore";
-    fn ports(&self) -> Vec<Port<'static>> {
-        NzeaCoreIo::ports(self.0)
+    type Io<'a> = NzeaCoreIo<'a>;
+
+    fn parameters(&self) -> CoreConfig {
+        self.0
     }
-    fn architecture(&self, c: &Circuit) {
-        let io = NzeaCoreIo::bind(c, self.0);
-        let core =
-            CoreIo::instance_with_config(&c.instance("core", &Core(self.0).define(c)), self.0);
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
+        let core = Core(self.0).instantiate(c, "core");
         core.clock.connect(io.clock);
         core.reset_n.connect(!io.reset);
         core.irq.connect(io.irq);

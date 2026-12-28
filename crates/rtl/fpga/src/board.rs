@@ -1,17 +1,17 @@
 use super::{
-    boot::{Blinkers, BlinkersIo, BootDdr, BootDdrIo},
-    ddr3::{Ddr3, Ddr3Io},
+    boot::{Blinkers, BootDdr},
+    ddr3::{Ddr3, Ddr3Io, TAP_BITS},
     ila,
-    memory::{DdrPath, DdrPathIo},
+    memory::DdrPath,
 };
 use nzea::{
     Circuit, Generator, Port,
-    Type::{Bool, Clock},
+    Type::{Bool, Clock, UInt},
     Value,
 };
 use rtl_common::fabric::connect_master_to_slave;
 use rtl_core::CoreConfig;
-use rtl_tile::{Memory, NzeaTile};
+use rtl_tile::{Memory, NzeaTile, NzeaTileIo};
 
 pub struct BoardLogic {
     pub core: CoreConfig,
@@ -19,94 +19,93 @@ pub struct BoardLogic {
     pub boot_baud: u32,
 }
 
+nzea::interface! {
+    pub struct BoardLogicIo() {
+        clk50: Input(Clock),
+        clk100: Input(Clock),
+        clk_core: Input(Clock),
+        clk_ddr: Input(Clock),
+        reset_n: Input(Bool),
+        locked: Input(Bool),
+        taps_ready: Input(Bool),
+        rxd: Input(Bool),
+        led1: Output(Bool),
+        led2: Output(Bool),
+        txd: Output(Bool),
+        ddr_reset_n: Output(Bool),
+        delay_tap: Output(UInt(TAP_BITS)),
+    }
+}
+
+nzea::interface! {
+    struct ResetSyncIo() {
+        clock: Input(Clock),
+        raw_n: Input(Bool),
+        sync_n: Output(Bool),
+    }
+}
+
 impl Generator for BoardLogic {
     const NAME: &'static str = "BoardLogic";
+    type Io<'a> = BoardLogicIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        let mut ports = vec![
-            Port::Input("clk50", Clock),
-            Port::Input("clk100", Clock),
-            Port::Input("clkCore", Clock),
-            Port::Input("clkDdr", Clock),
-            Port::Input("resetN", Bool),
-            Port::Input("locked", Bool),
-            Port::Input("tapsReady", Bool),
-            Port::Input("rxd", Bool),
-            Port::Output("led1", Bool),
-            Port::Output("led2", Bool),
-            Port::Output("txd", Bool),
-            Port::Output("ddrResetN", Bool),
-        ];
-        ports.extend(Ddr3Io::ports().into_iter().filter_map(|port| match port {
-            Port::Output("DDR3_DELAY_TAP", ty) => Some(Port::Output("delayTap", ty)),
-            Port::Input(name, _) | Port::Output(name, _) if name.starts_with("DDR3_") => Some(port),
-            _ => None,
-        }));
-        ports
+    fn parameters(&self) {}
+
+    fn extra_ports(&self) -> Vec<Port<'static>> {
+        Ddr3Io::ports()
+            .into_iter()
+            .filter(|port| match port {
+                Port::Input(name, _) | Port::Output(name, _) => name.starts_with("DDR3_"),
+            })
+            .collect()
     }
 
-    fn architecture(&self, c: &Circuit) {
-        let reset = c.define(
-            "ResetSync",
-            &[
-                Port::Input("clock", Clock),
-                Port::Input("rawN", Bool),
-                Port::Output("syncN", Bool),
-            ],
-            |c| {
-                let d = c.domain(c.signal("clock"), (!c.signal("rawN")).as_async_reset());
-                let first = d.reg_init("stage0", c.uint(0, 1));
-                let second = d.reg_init("stage1", c.uint(0, 1));
-                first.connect(c.uint(1, 1));
-                second.connect(first);
-                c.signal("syncN").connect(second);
-            },
-        );
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
+        let reset = c.define("ResetSync", &ResetSyncIo::ports(), |c| {
+            let io = ResetSyncIo::bind(c);
+            let d = c.domain(io.clock, (!io.raw_n).as_async_reset());
+            let first = d.reg_init("stage0", c.uint(0, 1));
+            let second = d.reg_init("stage1", c.uint(0, 1));
+            first.connect(c.uint(1, 1));
+            second.connect(first);
+            io.sync_n.connect(second);
+        });
         let sync = |name: &str, clock: Value<'_>, raw: Value<'_>| {
-            let inst = c.instance(name, &reset);
-            inst.signal("clock").connect(clock);
-            inst.signal("rawN").connect(raw);
-            inst.signal("syncN")
+            let inst = ResetSyncIo::instance(&c.instance(name, &reset));
+            inst.clock.connect(clock);
+            inst.raw_n.connect(raw);
+            inst.sync_n
         };
-        let clock = c.signal("clkCore");
-        let ddr_clock = c.signal("clkDdr");
-        let button = c.signal("resetN");
-        let locked = c.signal("locked");
-        let taps_ready = c.signal("tapsReady");
-        ila::clock(c.signal("clk50"));
+        let clock = io.clk_core;
+        let ddr_clock = io.clk_ddr;
+        let button = io.reset_n;
+        let locked = io.locked;
+        let taps_ready = io.taps_ready;
+        ila::clock(io.clk50);
         ila::mark("buttonPin", button);
         let stable = button & locked;
         let ddr_n = sync("ddr3Sync", ddr_clock, stable & taps_ready);
         ila::mark("ddr3Reset", !ddr_n);
-        c.signal("ddrResetN").connect(ddr_n);
-        let ddr = c.instance("ddr3", &Ddr3.define(c));
-        ddr.signal("clock").connect(ddr_clock);
-        ddr.signal("resetN").connect(ddr_n);
-        for port in Ddr3Io::ports() {
+        io.ddr_reset_n.connect(ddr_n);
+        let ddr_instance = c.instance("ddr3", &Ddr3.define(c));
+        let ddr = Ddr3Io::instance(&ddr_instance);
+        ddr.clock.connect(ddr_clock);
+        ddr.reset_n.connect(ddr_n);
+        io.delay_tap.connect(ddr.delay_tap);
+        for port in self.extra_ports() {
             match port {
-                Port::Output("DDR3_DELAY_TAP", _) => {
-                    c.signal("delayTap").connect(ddr.signal("DDR3_DELAY_TAP"))
-                }
-                Port::Output(name, _) if name.starts_with("DDR3_") => {
-                    c.signal(name).connect(ddr.signal(name))
-                }
-                Port::Input(name, _) if name.starts_with("DDR3_") => {
-                    ddr.signal(name).connect(c.signal(name))
-                }
-                _ => (),
+                Port::Output(name, _) => c.signal(name).connect(ddr_instance.signal(name)),
+                Port::Input(name, _) => ddr_instance.signal(name).connect(c.signal(name)),
             }
         }
-        let ready = sync("readySync", clock, ddr.signal("calibrated"));
+        let ready = sync("readySync", clock, ddr.calibrated);
         ila::mark("ddr3Ready", ready);
         let boot_n = sync("bootSync", clock, stable & ready);
         ila::mark("bootReset", !boot_n);
-        let boot = BootDdrIo::instance(&c.instance(
-            "boot",
-            &BootDdr::new(self.clock_hz, self.boot_baud).define(c),
-        ));
+        let boot = BootDdr::new(self.clock_hz, self.boot_baud).instantiate(c, "boot");
         boot.clock.connect(clock);
         boot.reset_n.connect(boot_n);
-        boot.rxd.connect(c.signal("rxd"));
+        boot.rxd.connect(io.rxd);
         ila::mark("bootHoldN", boot.boot_hold_n);
         let core_n = sync("coreSync", clock, stable & ready & boot.boot_hold_n);
         ila::mark("coreReset", !core_n);
@@ -122,36 +121,36 @@ impl Generator for BoardLogic {
                 bytes: 512 * 1024 * 1024,
             },
         };
-        let tile = c.instance("tile", &tile.define(c));
-        tile.signal("clock").connect(clock);
-        tile.signal("reset").connect(!core_n);
-        tile.signal("timeReset").connect(!time_n);
-        c.signal("txd")
-            .connect(tile.signal("uart16550").field("txd"));
-        let path = DdrPathIo::instance(&c.instance("memory", &DdrPath.define(c)));
+        let tile_instance = c.instance("tile", &tile.define(c));
+        let tile = NzeaTileIo::instance(&tile_instance);
+        tile.clock.connect(clock);
+        tile.reset.connect(!core_n);
+        tile.time_reset.connect(!time_n);
+        io.txd.connect(tile.uart16550.field("txd"));
+        let path = DdrPath.instantiate(c, "memory");
         path.near_clock.connect(clock);
         path.near_reset_n.connect(boot_n);
         path.far_clock.connect(ddr_clock);
         path.far_reset_n.connect(ddr_n);
         path.core_held.connect(!core_n);
-        connect_master_to_slave(tile.signal("ram"), path.core, true);
+        connect_master_to_slave(tile_instance.signal("ram"), path.core, true);
         connect_master_to_slave(boot.load, path.load, true);
-        connect_master_to_slave(path.ddr, ddr.signal("bus"), true);
-        let blink = BlinkersIo::instance(&c.instance("blinkers", &Blinkers.define(c)));
-        blink.clock50.connect(c.signal("clk50"));
-        let board50_n = sync("board50Sync", c.signal("clk50"), button);
+        connect_master_to_slave(path.ddr, ddr.bus, true);
+        let blink = Blinkers.instantiate(c, "blinkers");
+        blink.clock50.connect(io.clk50);
+        let board50_n = sync("board50Sync", io.clk50, button);
         blink.reset_n50.connect(board50_n);
         ila::mark("board50Reset", !board50_n);
-        blink.clock100.connect(c.signal("clk100"));
-        let board100_n = sync("board100Sync", c.signal("clk100"), stable);
+        blink.clock100.connect(io.clk100);
+        let board100_n = sync("board100Sync", io.clk100, stable);
         blink.reset_n100.connect(board100_n);
         ila::mark("board100Reset", !board100_n);
-        let finished = tile.signal("finisher").field("finished");
+        let finished = tile.finisher.field("finished");
         blink.finished.connect(finished);
         ila::mark("finished", finished);
         ila::mark("pllLocked", locked);
         ila::mark("ddr3TapsReady", taps_ready);
-        c.signal("led1").connect(blink.led1);
-        c.signal("led2").connect(blink.led2);
+        io.led1.connect(blink.led1);
+        io.led2.connect(blink.led2);
     }
 }

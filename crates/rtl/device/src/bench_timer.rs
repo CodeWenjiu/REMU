@@ -1,7 +1,7 @@
 use nzea::{
-    Circuit, Decoupled, Generator, Port,
+    Circuit, Decoupled, Generator,
     Type::{Bool, Clock},
-    interface, mux_tree,
+    interface, mux_tree, when,
 };
 use rtl_common::arith::{add_wrap, const_uint, sub_wrap};
 use rtl_common::stat::{StatRegion, StatScope};
@@ -63,16 +63,18 @@ impl BenchTimer {
 
 impl Generator for BenchTimer {
     const NAME: &'static str = "BenchTimer";
+    type Io<'a> = BenchTimerIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        self.0.validate();
-        BenchTimerIo::ports(self.0)
+    fn parameters(&self) -> BenchTimerParameter {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn validate_parameters(&self) {
+        self.0.validate();
+    }
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        p.validate();
-        let io = BenchTimerIo::bind(c);
         let domain = c.domain(io.clock, !io.reset_n);
         let width = p.width;
 
@@ -117,24 +119,24 @@ impl Generator for BenchTimer {
         let lower_min = seed.mux(min_cycles.gt(one64), counter.lt(min_cycles));
 
         seed.connect(start);
-        c.when(running | seed, || {
+        when(running | seed, || {
             counter.connect(add_wrap(interval, one64, WIDE));
         });
-        c.when(start, || {
+        when(start, || {
             running.connect(c.uint(1, 1));
         });
-        c.when(stop, || {
+        when(stop, || {
             running.connect(c.uint(0, 1));
             warm.connect(c.uint(0, 1));
         });
-        c.when(measured, || {
+        when(measured, || {
             last.connect(interval);
             steps.connect(add_wrap(steps, one64, WIDE));
             sum.connect(add_wrap(sum, interval, WIDE));
-            c.when(raise_max, || {
+            when(raise_max, || {
                 max_cycles.connect(interval);
             });
-            c.when(lower_min, || {
+            when(lower_min, || {
                 min_cycles.connect(interval);
             });
         });
@@ -148,7 +150,7 @@ impl Generator for BenchTimer {
         );
         let read_data = read_full.bits(width - 1, 0);
 
-        c.when(fire, || {
+        when(fire, || {
             resp_valid.connect(c.uint(1, 1));
             resp_write.connect(is_write);
             resp_data.connect(read_data);
@@ -156,7 +158,7 @@ impl Generator for BenchTimer {
             resp_id.connect(req.bits.field("id"));
         })
         .otherwise(|| {
-            c.when(resp_valid & resp.ready, || {
+            when(resp_valid & resp.ready, || {
                 resp_valid.connect(c.uint(0, 1));
             });
         });
@@ -237,7 +239,7 @@ impl Generator for BenchTimer {
                 ));
             }
             for (index, handle) in buckets.iter().enumerate() {
-                let cond = measured & bucket.eq(c.uint(index as u64, 5));
+                let cond = measured & bucket.eq_uint(index as u64);
                 handle.set(cond, add_wrap(handle.value(), one64, WIDE));
             }
         }

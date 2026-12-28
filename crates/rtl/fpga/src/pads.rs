@@ -275,11 +275,11 @@ fn render_top(
         "  BoardLogic boardLogic (
     .clk50        (clk50_buf),
     .clk100       ({clk100}),
-    .clkCore      ({clk_core}),
-    .clkDdr       ({clk_ddr}),
-    .resetN       (RESET),
+    .clk_core     ({clk_core}),
+    .clk_ddr      ({clk_ddr}),
+    .reset_n      (RESET),
     .locked       (pll_locked),
-    .tapsReady    (taps_ready),
+    .taps_ready   (taps_ready),
     .rxd          (UART_RX),
     .DDR3_DQ_IN   (dq_in),
     .led1         (LED1),
@@ -298,8 +298,8 @@ fn render_top(
     .DDR3_CKE     (ddr3_cke_level),
     .DDR3_ODT     (ddr3_odt_level),
     .DDR3_RESET_N (ddr3_reset_n_level),
-    .delayTap     (delay_tap),
-    .ddrResetN    (ddr_reset_n)
+    .delay_tap    (delay_tap),
+    .ddr_reset_n  (ddr_reset_n)
   );"
     )
     .unwrap();

@@ -3,7 +3,7 @@
 module tcm_step #(parameter WORDS = 0, CACHED = 1);
     reg clock = 0, reset = 1;
     always #5 clock = !clock;
-    NzeaTile dut(.clock(clock), .reset(reset), .timeReset(reset), .ram_clock(clock));
+    NzeaTile dut(.clock(clock), .reset(reset), .time_reset(reset), .ram_clock(clock));
     integer mode, cycle = 0, start = -1, stops = 0, conflicts = 0, fetches = 0, loads = 0;
     integer delta, total = 0, shortest = 'h7fffffff, longest = 0;
 

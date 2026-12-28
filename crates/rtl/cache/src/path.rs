@@ -1,7 +1,7 @@
 use nzea::{
-    Circuit, Domain,
+    Domain,
     Type::{Bool, UInt},
-    Value,
+    Value, when,
 };
 
 use super::config::CacheConfig;
@@ -33,7 +33,6 @@ pub(crate) struct Queue<'a> {
 
 impl<'a> Queue<'a> {
     pub(crate) fn new(
-        c: &'a Circuit,
         domain: Domain<'a>,
         name: &str,
         cfg: &CacheConfig,
@@ -42,7 +41,7 @@ impl<'a> Queue<'a> {
     ) -> Self {
         let ways = cfg.ways;
         let row_width = cfg.row_width(addr_width);
-        let zero = c.uint(0, 1);
+        let zero = domain.circuit().uint(0, 1);
         let head_valid = domain.reg_init(&format!("{name}HeadValid"), zero);
         let head_req = domain.reg(&format!("{name}HeadReq"), req_ty.clone());
         let tail_valid = domain.reg_init(&format!("{name}TailValid"), zero);
@@ -79,7 +78,6 @@ impl<'a> Queue<'a> {
 
     pub(crate) fn advance(
         &self,
-        c: &'a Circuit,
         promote: Value<'a>,
         slot_done: Value<'a>,
         input: QueueInput<'a>,
@@ -90,38 +88,38 @@ impl<'a> Queue<'a> {
         let in_req = input.req;
         assert_eq!(rows.len(), self.stage_rows.len());
         assert_eq!(vd.len(), self.stage_vd.len());
-        let zero = c.uint(0, 1);
-        let one = c.uint(1, 1);
+        let zero = self.head_valid.zero();
+        let one = self.head_valid.one();
         let accept_fire = in_valid & self.accept(promote);
         let head_from_tail = promote & self.tail_valid;
         let head_from_new = accept_fire & (!self.head_valid | (promote & !self.tail_valid));
-        c.when(head_from_tail, || {
+        when(head_from_tail, || {
             self.head_valid.connect(one);
             self.head_req.connect(self.tail_req);
         })
         .otherwise(|| {
-            c.when(head_from_new, || {
+            when(head_from_new, || {
                 self.head_valid.connect(one);
                 self.head_req.connect(in_req);
             })
             .otherwise(|| {
-                c.when(promote, || self.head_valid.connect(zero));
+                when(promote, || self.head_valid.connect(zero));
             });
         });
 
         let tail_from_new = accept_fire & self.head_valid & (!promote | self.tail_valid);
-        c.when(tail_from_new, || {
+        when(tail_from_new, || {
             self.tail_valid.connect(one);
             self.tail_req.connect(in_req);
         })
         .otherwise(|| {
-            c.when(promote & self.tail_valid, || self.tail_valid.connect(zero));
+            when(promote & self.tail_valid, || self.tail_valid.connect(zero));
         });
 
-        c.when(self.stage_settling(), || {
+        when(self.stage_settling(), || {
             self.stage_decided.connect(one);
         });
-        c.when(promote, || {
+        when(promote, || {
             self.stage_valid.connect(one);
             self.stage_decided.connect(zero);
             self.stage_req.connect(self.head_req);
@@ -131,36 +129,31 @@ impl<'a> Queue<'a> {
             }
         })
         .otherwise(|| {
-            c.when(slot_done, || self.stage_valid.connect(zero));
+            when(slot_done, || self.stage_valid.connect(zero));
         });
     }
 }
 
-pub(crate) fn buffer_slice<'a>(
-    c: &'a Circuit,
-    domain: Domain<'a>,
-    name: &str,
-    io: SliceIo<'a>,
-) -> Value<'a> {
+pub(crate) fn buffer_slice<'a>(domain: Domain<'a>, name: &str, io: SliceIo<'a>) -> Value<'a> {
     let in_valid = io.in_valid;
     let in_bits = io.in_bits;
     let out_valid = io.out_valid;
     let out_ready = io.out_ready;
     let out_bits = io.out_bits;
-    let zero = c.uint(0, 1);
-    let one = c.uint(1, 1);
+    let zero = in_valid.zero();
+    let one = in_valid.one();
     let valid = domain.reg_init(&format!("{name}Valid"), zero);
     let bits = domain.reg(name, in_bits.ty());
     let ready = !valid | out_ready;
     out_valid.connect(valid);
     out_bits.connect(bits);
     let fire = in_valid & ready;
-    c.when(fire, || {
+    when(fire, || {
         bits.connect(in_bits);
         valid.connect(one);
     })
     .otherwise(|| {
-        c.when(valid & out_ready, || valid.connect(zero));
+        when(valid & out_ready, || valid.connect(zero));
     });
     ready
 }

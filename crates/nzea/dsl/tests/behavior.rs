@@ -5,6 +5,7 @@ use nzea::{
 };
 use nzea::{
     Decoupled, Field, Type, decoupled, interface, mux_1h, mux_case, mux_lookup, mux_tree, skid,
+    when,
 };
 use nzea_test::{self as common, simulate};
 
@@ -40,11 +41,11 @@ fn masked_decode_rejects_ambiguous_tables_before_emission() {
         vec![(p, 0), (BitPat::new("b??"), 1)],
         vec![(p, 4)],
     ] {
-        assert!(catch_unwind(AssertUnwindSafe(|| decode(&c, key, 2, 3, &rows))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| decode(key, 2, 3, &rows))).is_err());
     }
     assert_eq!(before, c.mlir());
     c.signal("y")
-        .connect(decode(&c, key, 2, 3, &[(p, 0), (BitPat::new("b0??"), 1)]));
+        .connect(decode(key, 2, 3, &[(p, 0), (BitPat::new("b0??"), 1)]));
     simulate(
         &c,
         "Masked",
@@ -83,11 +84,11 @@ fn prefix_arithmetic_preserves_carry_and_borrow() {
         );
         let a = c.signal("a");
         let b = c.signal("b");
-        let (sum, carry) = nzea::prefix_add(&c, "add", a, b, c.signal("cin"));
-        let (diff, borrow) = nzea::prefix_sub(&c, "sub", a, b);
+        let (sum, carry) = nzea::prefix_add("add", a, b, c.signal("cin"));
+        let (diff, borrow) = nzea::prefix_sub("sub", a, b);
         c.signal("sum").connect(carry.cat(sum));
         c.signal("diff").connect(borrow.cat(diff));
-        c.signal("lt").connect(nzea::prefix_lt(&c, "compare", a, b));
+        c.signal("lt").connect(nzea::prefix_lt("compare", a, b));
         simulate(
             &c,
             "Prefix",
@@ -199,9 +200,10 @@ fn counter_sync_reset_load_priority_hold_and_overflow() {
     let load = c.signal("load");
     let enable = c.signal("enable");
     let data = c.signal("data");
-    let count = c.reg_init("count", clk, rst, c.uint(0, 8));
-    c.when(load, || count.connect(data))
-        .elsewhen(enable, || count.connect((count + c.uint(1, 1)).bits(7, 0)));
+    let domain = c.domain(clk, rst);
+    let count = domain.reg_init("count", data.zero());
+    when(load, || count.connect(data))
+        .elsewhen(enable, || count.connect((count + count.one()).bits(7, 0)));
     c.signal("y").connect(count);
     simulate(&c, "Counter8", COUNTER_TB);
 }
@@ -406,11 +408,11 @@ fn two_stage_elastic_slice_behavior() {
             sr.connect(ready);
             dv.connect(valid);
             db.connect(bits);
-            m.when(sv & ready, || {
+            when(sv & ready, || {
                 bits.connect(sb);
-                valid.connect(m.uint(1, 1));
+                valid.connect(valid.one());
             })
-            .elsewhen(dr, || valid.connect(m.uint(0, 1)));
+            .elsewhen(dr, || valid.connect(valid.zero()));
         },
     );
     let first = c.instance("first", &def);
@@ -462,11 +464,10 @@ fn vector_access_nested_when_and_async_reset() {
     data.index(1).connect(c.signal("b"));
     let result = c.reg_init("result", c.signal("clk"), c.signal("rst"), c.uint(0, 8));
     let selected = data.at(c.signal("sel"));
-    c.when(c.signal("enable"), || {
-        c.when(selected.bit(7), || result.connect(!selected))
-            .otherwise(|| result.connect(selected));
+    when(c.signal("enable"), || {
+        when(selected.bit(7), || result.connect(!selected)).otherwise(|| result.connect(selected));
     })
-    .otherwise(|| result.connect(c.uint(42, 8)));
+    .otherwise(|| result.connect(result.uint_like(42)));
     c.signal("y").connect(result);
     simulate(
         &c,
@@ -521,7 +522,6 @@ fn skid_buffer_matches_queue_with_flush() {
     let buffer = c.define("Skid", &ports, |m| {
         let io = QueueIo::bind(m);
         skid(
-            m,
             "req",
             io.clk,
             io.rst,
@@ -589,7 +589,7 @@ fn selectors_match_priority_and_one_hot_contracts() {
         .connect(mux_case(z, &[(sel.bit(0), a), (sel.bit(1), b)]));
     c.signal("lookup_y")
         .connect(mux_lookup(sel, z, &[(c.uint(2, 3), a), (c.uint(6, 3), b)]));
-    c.signal("onehot_y").connect(mux_1h(&c, sel, &[a, b, d]));
+    c.signal("onehot_y").connect(mux_1h(sel, &[a, b, d]));
     c.signal("tree_y")
         .connect(mux_tree(sel.bits(1, 0), &[a, b, d, z]));
     simulate(

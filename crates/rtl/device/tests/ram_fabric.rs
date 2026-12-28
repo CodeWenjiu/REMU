@@ -26,7 +26,7 @@ fn run_ram(half_period: u32) {
 module tb;
   reg clock = 0;
   reg boundary_clock = 0;
-  reg resetN = 0;
+  reg reset_n = 0;
   reg bus_req_valid = 0;
   wire bus_req_ready;
   reg [31:0] bus_req_bits_addr = 0;
@@ -149,7 +149,7 @@ module tb;
     repeat (4) @(posedge clock);
     @(negedge clock);
     if (bus_resp_valid !== 1'b0) $fatal(1, "response during reset");
-    resetN = 1;
+    reset_n = 1;
     repeat (3) @(posedge clock);
 
     write_word(32'h8000_0004, 32'h1122_3344, 4'hf, 4'h5, 1'b1);

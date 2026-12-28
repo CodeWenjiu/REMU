@@ -4,7 +4,7 @@ module tcm_irq #(parameter WORDS = 0);
     reg clock = 0, reset = 1, previous = 0;
     always #5 clock = !clock;
     wire irq;
-    NzeaTile dut(.clock(clock), .reset(reset), .timeReset(reset), .ram_clock(clock), .clint_timer_interrupt(irq));
+    NzeaTile dut(.clock(clock), .reset(reset), .time_reset(reset), .ram_clock(clock), .clint_timer_interrupt(irq));
 
     wire trap_report_valid = dut.core.trap_report_valid;
     wire [31:0] trap_report_mepc = dut.core.trap_report_bits_mepc;

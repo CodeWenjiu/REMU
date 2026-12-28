@@ -4,9 +4,9 @@ use super::{
     fifo::ShiftFifo,
 };
 use nzea::{
-    Circuit, Generator, Instance, Port,
+    Circuit, Generator,
     Type::{Bool, Clock},
-    Value, mux_1h,
+    Value, interface, mux_1h, when,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,34 +48,16 @@ impl LiteBusCrossbar {
     }
 }
 
-pub struct LiteBusCrossbarIo<'a> {
-    pub clock: Value<'a>,
-    pub reset_n: Value<'a>,
-    pub ins: Value<'a>,
-    pub outs: Value<'a>,
+interface! {
+    pub struct LiteBusCrossbarIo(shape: LiteBusShape, masters: u32, slaves: u32) {
+        clock: Input(Clock),
+        reset_n: Input(Bool),
+        ins: Input(shape.ty().vector(masters)),
+        outs: Output(shape.ty().vector(slaves)),
+    }
 }
 
 impl<'a> LiteBusCrossbarIo<'a> {
-    #[track_caller]
-    pub fn bind(c: &'a Circuit) -> Self {
-        Self {
-            clock: c.signal("clock"),
-            reset_n: c.signal("resetN"),
-            ins: c.signal("ins"),
-            outs: c.signal("outs"),
-        }
-    }
-
-    #[track_caller]
-    pub fn instance(value: &Instance<'a>) -> Self {
-        Self {
-            clock: value.signal("clock"),
-            reset_n: value.signal("resetN"),
-            ins: value.signal("ins"),
-            outs: value.signal("outs"),
-        }
-    }
-
     #[track_caller]
     pub fn input(&self, map: &AddressMap, name: &str) -> LiteBus<'a> {
         let index = u32::try_from(map.master_index(name)).expect("master index exceeds u32");
@@ -91,24 +73,21 @@ impl<'a> LiteBusCrossbarIo<'a> {
 
 impl Generator for LiteBusCrossbar {
     const NAME: &'static str = "LiteBusCrossbar";
+    type Io<'a> = LiteBusCrossbarIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        self.validate();
+    fn parameters(&self) -> (LiteBusShape, u32, u32) {
         let map = &self.map;
         let shape = LiteBusShape::new(self.width, map.user_width(), map.id_width(), true);
         let masters = u32::try_from(map.masters.len()).expect("master count exceeds u32");
         let slaves = u32::try_from(map.slaves.len()).expect("slave count exceeds u32");
-        vec![
-            Port::Input("clock", Clock),
-            Port::Input("resetN", Bool),
-            Port::Input("ins", shape.ty().vector(masters)),
-            Port::Output("outs", shape.ty().vector(slaves)),
-        ]
+        (shape, masters, slaves)
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn validate_parameters(&self) {
         self.validate();
-        let io = LiteBusCrossbarIo::bind(c);
+    }
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let domain = c.domain(io.clock, !io.reset_n);
         let zero = c.uint(0, 1);
         let one = c.uint(1, 1);
@@ -151,7 +130,7 @@ impl Generator for LiteBusCrossbar {
                 (0..s)
                     .map(|ss| {
                         if can_access(&map.masters[mm], &map.slaves[ss]) {
-                            decode_hit(c, addr, map.slaves[ss].range, width)
+                            decode_hit(addr, map.slaves[ss].range)
                         } else {
                             zero
                         }
@@ -221,7 +200,7 @@ impl Generator for LiteBusCrossbar {
                         } else if sources[ss].len() == 1 {
                             slave_wants[ss]
                         } else {
-                            let owner = owns[ss].head(0).eq(c.uint(mm as u64, m_idx_width));
+                            let owner = owns[ss].head(0).eq_uint(mm as u64);
                             slave_wants[ss] & owner
                         }
                     })
@@ -246,13 +225,12 @@ impl Generator for LiteBusCrossbar {
                     .collect()
             })
             .collect();
-        let grant_oh: Vec<Vec<Value<'_>>> = (0..s)
-            .map(|ss| grants(c, &cand[ss], rr[ss], m_idx_width, zero))
-            .collect();
+        let grant_oh: Vec<Vec<Value<'_>>> =
+            (0..s).map(|ss| grants(&cand[ss], rr[ss], zero)).collect();
         let grant_valid: Vec<Value<'_>> = grant_oh.iter().map(|row| or_all(row, zero)).collect();
         let grant_index: Vec<Value<'_>> = grant_oh
             .iter()
-            .map(|row| index_oh(c, row, m_idx_width))
+            .map(|row| index_oh(row, m_idx_width))
             .collect();
         let send: Vec<Value<'_>> = (0..s)
             .map(|ss| grant_valid[ss] & slave[ss].req.ready)
@@ -280,34 +258,31 @@ impl Generator for LiteBusCrossbar {
                 out.req
                     .bits
                     .field("addr")
-                    .connect(mux_1h(c, select, &master_addr));
+                    .connect(mux_1h(select, &master_addr));
                 out.req
                     .bits
                     .field("wdata")
-                    .connect(mux_1h(c, select, &master_wdata));
+                    .connect(mux_1h(select, &master_wdata));
                 out.req
                     .bits
                     .field("wen")
-                    .connect(mux_1h(c, select, &master_wen));
+                    .connect(mux_1h(select, &master_wen));
                 out.req
                     .bits
                     .field("wstrb")
-                    .connect(mux_1h(c, select, &master_wstrb));
+                    .connect(mux_1h(select, &master_wstrb));
                 out.req
                     .bits
                     .field("user")
-                    .connect(mux_1h(c, select, &master_user));
-                out.req
-                    .bits
-                    .field("id")
-                    .connect(mux_1h(c, select, &master_id));
+                    .connect(mux_1h(select, &master_user));
+                out.req.bits.field("id").connect(mux_1h(select, &master_id));
             }
             let next_rr = (grant_index[ss] + c.uint(1, m_idx_width)).bits(m_idx_width - 1, 0);
             let last = c.uint((m - 1) as u64, m_idx_width);
             let wrapped = grant_index[ss]
                 .eq(last)
                 .mux(c.uint(0, m_idx_width), next_rr);
-            c.when(send[ss], || rr[ss].connect(wrapped));
+            when(send[ss], || rr[ss].connect(wrapped));
             owns[ss].update(send[ss], resp_routed[ss], &[grant_index[ss]]);
             out.resp.ready.connect(resp_routed[ss]);
         }
@@ -335,7 +310,7 @@ impl Generator for LiteBusCrossbar {
             if let Some(sel) = &selected[mm] {
                 let fire = bus.req.valid & granted;
                 for ss in 0..s {
-                    c.when(fire, || sel[ss].connect(hits[mm][ss]));
+                    when(fire, || sel[ss].connect(hits[mm][ss]));
                 }
             }
             let out = bus.resp;
@@ -358,9 +333,9 @@ impl Generator for LiteBusCrossbar {
             m_occ[mm].connect(next_occ);
 
             let select = bits_oh(&from_slave[mm]);
-            let chosen_data = mux_1h(c, select, &slave_data);
-            let chosen_user = mux_1h(c, select, &slave_user);
-            let chosen_id = mux_1h(c, select, &slave_id);
+            let chosen_data = mux_1h(select, &slave_data);
+            let chosen_user = mux_1h(select, &slave_user);
+            let chosen_id = mux_1h(select, &slave_id);
             let push_data = arrived.mux(chosen_data, c.uint(0, width));
             let push_user = arrived.mux(chosen_user, bus.req_user());
             let push_id = arrived.mux(chosen_id, bus.req_id());
@@ -398,8 +373,9 @@ fn can_access(master: &MasterPort, slave: &SlavePort) -> bool {
     !master.fetch || !slave.kind.is_device()
 }
 
-fn decode_hit<'a>(c: &'a Circuit, addr: Value<'a>, range: AddrRange, width: u32) -> Value<'a> {
-    let limit = 1u128 << width;
+fn decode_hit<'a>(addr: Value<'a>, range: AddrRange) -> Value<'a> {
+    let c = addr.circuit();
+    let limit = 1u128 << addr.width();
     let base = range.base() as u128;
     let end = range.end_exclusive();
     if base >= limit {
@@ -409,12 +385,12 @@ fn decode_hit<'a>(c: &'a Circuit, addr: Value<'a>, range: AddrRange, width: u32)
     let lower = if base == 0 {
         None
     } else {
-        Some(addr.geq(c.uint(base as u64, width)))
+        Some(addr.geq_uint(base as u64))
     };
     let upper = if high == limit {
         None
     } else {
-        Some(addr.lt(c.uint(high as u64, width)))
+        Some(addr.lt_uint(high as u64))
     };
     match (lower, upper) {
         (Some(a), Some(b)) => a & b,
@@ -439,17 +415,11 @@ fn lowest<'a>(cand: &[Value<'a>], zero: Value<'a>) -> Vec<Value<'a>> {
         .collect()
 }
 
-fn grants<'a>(
-    c: &'a Circuit,
-    cand: &[Value<'a>],
-    ptr: Value<'a>,
-    index_width: u32,
-    zero: Value<'a>,
-) -> Vec<Value<'a>> {
+fn grants<'a>(cand: &[Value<'a>], ptr: Value<'a>, zero: Value<'a>) -> Vec<Value<'a>> {
     let mut above = Vec::with_capacity(cand.len());
     let mut below = Vec::with_capacity(cand.len());
     for (index, &candidate) in cand.iter().enumerate() {
-        let literal = c.uint(index as u64, index_width);
+        let literal = ptr.uint_like(index as u64);
         above.push(candidate & literal.geq(ptr));
         below.push(candidate & literal.lt(ptr));
     }
@@ -467,10 +437,11 @@ fn bits_oh<'a>(oh: &[Value<'a>]) -> Value<'a> {
     rest.iter().rev().fold(last, |high, &bit| high.cat(bit))
 }
 
-fn index_oh<'a>(c: &'a Circuit, oh: &[Value<'a>], width: u32) -> Value<'a> {
+fn index_oh<'a>(oh: &[Value<'a>], width: u32) -> Value<'a> {
     let select = bits_oh(oh);
+    let c = select.circuit();
     let values: Vec<Value<'a>> = (0..oh.len())
         .map(|index| c.uint(index as u64, width))
         .collect();
-    mux_1h(c, select, &values)
+    mux_1h(select, &values)
 }

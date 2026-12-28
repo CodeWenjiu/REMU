@@ -132,10 +132,10 @@ module Ddr3RefreshAccept;
       .odt     (ddr3_odt)
   );
 
-  wire controller_clock = dut.boardLogic.clkDdr;
-  wire near_clock = dut.boardLogic.clkCore;
-  wire ddr3_ready = dut.boardLogic.readySync.syncN;
-  wire boot_sync_n = dut.boardLogic.bootSync.syncN;
+  wire controller_clock = dut.boardLogic.clk_ddr;
+  wire near_clock = dut.boardLogic.clk_core;
+  wire ddr3_ready = dut.boardLogic.readySync.sync_n;
+  wire boot_sync_n = dut.boardLogic.bootSync.sync_n;
 
   // The request the bench presents to the controller. The nets are forced once (xsim drops a second force on the same
   // net silently), and the registers behind the forces are what moves them.

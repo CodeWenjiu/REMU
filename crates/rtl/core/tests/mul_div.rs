@@ -180,9 +180,9 @@ fn testbench(
 const TB: &str = r#"`timescale 1ns/1ps
 module tb;
   localparam integer XLEN = XLEN_VALUE;
-  reg clock, resetN, start, kill;
-  reg [XLEN-1:0] in_opA, in_opB;
-  reg [OP_WIDTH-1:0] in_op;
+  reg clock, reset_n, start, kill;
+  reg [XLEN-1:0] input_a, input_b;
+  reg [OP_WIDTH-1:0] input_op;
   wire done;
   wire [XLEN-1:0] data;
   DUT_NAME dut(.*);
@@ -193,13 +193,13 @@ module tb;
 
   task automatic drive(input integer op, input [XLEN-1:0] a, b);
     begin
-      start = 1; in_op = 1 << op; in_opA = a; in_opB = b;
+      start = 1; input_op = 1 << op; input_a = a; input_b = b;
     end
   endtask
 
   task automatic bubble;
     begin
-      start = 0; in_op = 0; in_opA = '1; in_opB = 0;
+      start = 0; input_op = 0; input_a = '1; input_b = 0;
     end
   endtask
 
@@ -227,23 +227,23 @@ module tb;
   endtask
 
   initial begin
-    clock = 0; kill = 0; resetN = 0;
-    bubble(); quiet(); resetN = 1;
+    clock = 0; kill = 0; reset_n = 0;
+    bubble(); quiet(); reset_n = 1;
     drive(1, '1, 3); quiet();
     drive(0, 5, 7); quiet();
     kill = 1; drive(0, 9, 11); quiet();
     kill = 0; bubble(); repeat (XLEN + 3) quiet();
 
     drive(0, 13, 3); quiet();
-    resetN = 0; quiet(); resetN = 1;
+    reset_n = 0; quiet(); reset_n = 1;
     bubble(); repeat (XLEN + 3) quiet();
 
     drive(0, 13, 3); tick(); bubble();
     repeat (XLEN + 2) if (done !== 1) tick();
     if (done !== 1) $fatal(1, "STYLE_NAME missing completion");
-    resetN = 0; #1;
+    reset_n = 0; #1;
     if (done !== 1) $fatal(1, "STYLE_NAME reset must be synchronous");
-    resetN = 1; kill = 1; #1;
+    reset_n = 1; kill = 1; #1;
     if (done !== 0) $fatal(1, "STYLE_NAME kill did not mask done");
     quiet(); kill = 0; quiet();
     ARITHMETIC_CASES

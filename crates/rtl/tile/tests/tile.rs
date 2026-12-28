@@ -1,16 +1,18 @@
 use nzea::Generator;
-use rtl_cache::{CacheConfig, Replacement, WritePolicy};
+use rtl_cache::{CacheAccess, CacheConfig, Replacement, WritePolicy};
 use rtl_core::{CoreConfig, Xlen};
 use rtl_tile::{Memory, NzeaTile};
 
 fn tile(memory: Memory, cached: bool) -> NzeaTile {
-    let cache = cached.then_some(CacheConfig {
-        sets: 64,
-        ways: 4,
-        line_bytes: 16,
-        replacement: Replacement::Plru,
-        write_policy: WritePolicy::WriteThrough,
-    });
+    let cache = |access| {
+        cached.then_some(CacheConfig {
+            sets: 64,
+            ways: 4,
+            line_bytes: 16,
+            replacement: Replacement::Plru,
+            access,
+        })
+    };
     NzeaTile {
         core: CoreConfig {
             xlen: Xlen::Rv32,
@@ -21,8 +23,8 @@ fn tile(memory: Memory, cached: bool) -> NzeaTile {
             has_f: false,
         },
         clock_hz: 50_000_000,
-        icache: cache,
-        dcache: cache,
+        icache: cache(CacheAccess::ReadOnly),
+        dcache: cache(CacheAccess::ReadWrite(WritePolicy::WriteThrough)),
         tcm: true,
         memory,
     }
@@ -59,7 +61,7 @@ fn tile_boots_and_finishes_with_and_without_caches() {
 
 const TB_LOCAL: &str = r#"
 module tb;
-  reg clock=0, ram_clock=0, reset=1, timeReset=1;
+  reg clock=0, ram_clock=0, reset=1, time_reset=1;
   wire uart16550_txd, finisher_finished, clint_timer_interrupt;
   NzeaTile dut(.*);
   always #5 clock=!clock;
@@ -80,7 +82,7 @@ module tb;
     dut.ram.mem.mem_ext.Memory[12]=32'h00742023;
     dut.ram.mem.mem_ext.Memory[13]=32'h0000006f;
     repeat(5) @(negedge clock);
-    reset=0; timeReset=0;
+    reset=0; time_reset=0;
     repeat(6000) begin
       @(negedge clock);
       if (finisher_finished === 1'b1) begin
@@ -95,7 +97,7 @@ endmodule
 
 const TB: &str = r#"
 module tb;
-  reg clock=0, reset=1, timeReset=1;
+  reg clock=0, reset=1, time_reset=1;
   wire uart16550_txd, finisher_finished, clint_timer_interrupt;
   wire ram_req_valid, ram_req_bits_wen, ram_req_bits_id, ram_resp_ready;
   wire [31:0] ram_req_bits_addr, ram_req_bits_wdata;
@@ -141,7 +143,7 @@ module tb;
     mem[12]=32'h00742023; // sw x7,0(x8)
     mem[13]=32'h0000006f;
     repeat(5) @(negedge clock);
-    reset=0; timeReset=0;
+    reset=0; time_reset=0;
     repeat(3000) begin
       @(negedge clock);
       if (finisher_finished === 1'b1) begin

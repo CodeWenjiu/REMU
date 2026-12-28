@@ -1,7 +1,7 @@
 use nzea::{
-    Circuit, Decoupled, Definition, Generator, Port,
+    Circuit, Decoupled, Generator,
     Type::{Bool, Clock},
-    bundle, interface,
+    bundle, interface, when,
 };
 use rtl_common::arith::{add_wrap, ceil_log2, const_uint, mask, sub_wrap};
 
@@ -72,7 +72,7 @@ bundle! {
 interface! {
     pub struct I2cMasterIo(p: I2cMasterParameter) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         bus: Input(rtl_common::signals::lite_bus(p.width, p.user_width, p.id_width, true)),
         boundary: Output(I2cPins::ty()),
     }
@@ -105,27 +105,22 @@ impl I2cMaster {
 
 impl Generator for I2cMaster {
     const NAME: &'static str = "I2cMaster";
+    type Io<'a> = I2cMasterIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
+    fn parameters(&self) -> I2cMasterParameter {
+        self.0
+    }
+
+    fn validate_parameters(&self) {
         self.0.validate();
-        I2cMasterIo::ports(self.0)
     }
 
-    fn elaborate(&self) -> Circuit {
-        let circuit = Circuit::with_ports(&self.module_name(), &self.ports());
-        self.architecture(&circuit);
-        circuit
+    fn definition_name(&self) -> std::borrow::Cow<'static, str> {
+        self.module_name().into()
     }
 
-    fn define<'a>(&self, parent: &'a Circuit) -> Definition<'a> {
-        let name = self.module_name();
-        parent.define(&name, &self.ports(), |c| self.architecture(c))
-    }
-
-    fn architecture(&self, c: &Circuit) {
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        p.validate();
-        let io = I2cMasterIo::bind(c);
         let req = Decoupled::bind(io.bus.field("req"));
         let resp = Decoupled::bind(io.bus.field("resp"));
         let domain = c.domain(io.clock, !io.reset_n);
@@ -176,11 +171,11 @@ impl Generator for I2cMaster {
         let last_bit_of_field = bit_in_field.eq(bit_eight);
         let last_data_byte = byte_in_data.eq(byte_three);
 
-        c.when(!busy, || {
+        when(!busy, || {
             counter.connect(reload);
         })
         .otherwise(|| {
-            c.when(tick, || {
+            when(tick, || {
                 counter.connect(reload);
             })
             .otherwise(|| {
@@ -194,34 +189,34 @@ impl Generator for I2cMaster {
         let addr_write = c.uint(u64::from(slave_word & 0xff), 8);
         let addr_read = c.uint(u64::from((slave_word | 1) & 0xff), 8);
 
-        c.when(busy & tick & bit_in_field.lt(bit_eight), || {
-            c.when(
+        when(busy & tick & bit_in_field.lt(bit_eight), || {
+            when(
                 field.eq(field_addr) | field.eq(field_pointer) | field.eq(field_addr_read),
                 || {
                     tx_byte.connect((tx_byte << 1).bits(7, 0));
                 },
             )
             .otherwise(|| {
-                c.when(field.eq(field_data), || {
+                when(field.eq(field_data), || {
                     tx_word.connect((tx_word << 1).bits(width - 1, 0));
                 });
             });
         });
 
-        c.when(busy & tick, || {
+        when(busy & tick, || {
             let is_start = field.eq(field_start);
             let is_addr = field.eq(field_addr);
             let is_pointer = field.eq(field_pointer);
             let is_restart = field.eq(field_restart);
             let is_addr_read = field.eq(field_addr_read);
             let is_data = field.eq(field_data);
-            c.when(is_start, || {
+            when(is_start, || {
                 field.connect(field_addr);
                 bit_in_field.connect(bit_zero);
                 tx_byte.connect(addr_write);
             })
             .elsewhen(is_addr, || {
-                c.when(last_bit_of_field, || {
+                when(last_bit_of_field, || {
                     field.connect(field_pointer);
                     bit_in_field.connect(bit_zero);
                     tx_byte.connect(pointer_byte);
@@ -231,9 +226,9 @@ impl Generator for I2cMaster {
                 });
             })
             .elsewhen(is_pointer, || {
-                c.when(last_bit_of_field, || {
+                when(last_bit_of_field, || {
                     bit_in_field.connect(bit_zero);
-                    c.when(is_read, || {
+                    when(is_read, || {
                         field.connect(field_restart);
                     })
                     .otherwise(|| {
@@ -252,7 +247,7 @@ impl Generator for I2cMaster {
                 tx_byte.connect(addr_read);
             })
             .elsewhen(is_addr_read, || {
-                c.when(last_bit_of_field, || {
+                when(last_bit_of_field, || {
                     field.connect(field_data);
                     bit_in_field.connect(bit_zero);
                     byte_in_data.connect(byte_zero);
@@ -264,9 +259,9 @@ impl Generator for I2cMaster {
                 });
             })
             .elsewhen(is_data, || {
-                c.when(last_bit_of_field, || {
+                when(last_bit_of_field, || {
                     bit_in_field.connect(bit_zero);
-                    c.when(last_data_byte, || {
+                    when(last_data_byte, || {
                         field.connect(field_stop);
                     })
                     .otherwise(|| {
@@ -284,14 +279,14 @@ impl Generator for I2cMaster {
             });
         });
 
-        c.when(resp_valid & resp.ready, || {
+        when(resp_valid & resp.ready, || {
             resp_valid.connect(zero_bit);
         });
 
         let req_ready = (!busy) & (!resp_valid | resp.ready) & io.reset_n;
         req.ready.connect(req_ready);
         let fire = req.valid & req_ready;
-        c.when(fire, || {
+        when(fire, || {
             addr_reg.connect(req.bits.field("addr"));
             wdata_reg.connect(req.bits.field("wdata"));
             wstrb_reg.connect(req.bits.field("wstrb"));

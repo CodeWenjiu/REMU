@@ -1,11 +1,16 @@
 use nzea::Generator;
-use rtl_cache::{AddrRange, CacheConfig, CacheParameter, DCache, ICache, Replacement, WritePolicy};
+use rtl_cache::{
+    AddrRange,
+    CacheAccess::{self, ReadOnly, ReadWrite},
+    CacheConfig, CacheParameter, DCache, ICache, Replacement,
+    WritePolicy::{WriteBack, WriteThrough},
+};
 
-fn parameter(policy: WritePolicy) -> CacheParameter {
-    parameter_with(policy, 2, 2)
+fn parameter(access: CacheAccess) -> CacheParameter {
+    parameter_with(access, 2, 2)
 }
 
-fn parameter_with(policy: WritePolicy, sets: u32, ways: u32) -> CacheParameter {
+fn parameter_with(access: CacheAccess, sets: u32, ways: u32) -> CacheParameter {
     CacheParameter {
         addr_width: 32,
         data_width: 32,
@@ -16,11 +21,118 @@ fn parameter_with(policy: WritePolicy, sets: u32, ways: u32) -> CacheParameter {
             ways,
             line_bytes: 8,
             replacement: Replacement::Plru,
-            write_policy: policy,
+            access,
         },
         cacheable: vec![AddrRange::new(0x8000_0000, 0x1000)],
         outstanding: 2,
     }
+}
+
+#[test]
+fn geometry_is_checked_before_computing_bit_widths() {
+    let mut cfg = parameter(ReadOnly).config;
+    for (sets, ways, line_bytes, field) in [
+        (0, 2, 4, "sets"),
+        (1, 2, 4, "sets"),
+        (3, 2, 4, "sets"),
+        (2, 0, 4, "ways"),
+        (2, 1, 4, "ways"),
+        (2, 3, 4, "ways"),
+        (2, 2, 0, "lineBytes"),
+        (2, 2, 2, "lineBytes"),
+        (2, 2, 6, "lineBytes"),
+        (2, 2, 1 << 29, "lineBytes"),
+    ] {
+        cfg.sets = sets;
+        cfg.ways = ways;
+        cfg.line_bytes = line_bytes;
+        let error = cfg.validate(32).unwrap_err();
+        assert!(error.contains(field), "{error}");
+    }
+}
+
+#[test]
+fn replacement_width_is_independent_of_cli_size_limits() {
+    let mut cfg = parameter_with(ReadOnly, 2048, 65536).config;
+    for replacement in [Replacement::Random, Replacement::Nmru] {
+        cfg.replacement = replacement;
+        cfg.ways = 65536;
+        cfg.validate(32).unwrap();
+        cfg.ways = 131072;
+        assert!(cfg.validate(32).unwrap_err().contains("ways <= 65536"));
+    }
+    cfg.replacement = Replacement::Plru;
+    cfg.validate(32).unwrap();
+}
+
+#[test]
+fn bus_width_constrains_valid_geometry() {
+    let mut cfg = parameter(ReadWrite(WriteBack)).config;
+    cfg.validate(64).unwrap();
+    for width in [0, 4, 12, 24] {
+        assert!(cfg.validate(width).is_err());
+    }
+    cfg.line_bytes = 4;
+    cfg.validate(32).unwrap();
+    assert!(cfg.validate(64).unwrap_err().contains("bus word"));
+    cfg.sets = 32;
+    cfg.validate(8).unwrap();
+    cfg.sets = 64;
+    assert!(cfg.validate(8).unwrap_err().contains("tag"));
+}
+
+#[test]
+fn cache_parameter_validation_reports_invalid_connections_and_windows() {
+    let mut params = parameter(ReadOnly);
+    params.validate().unwrap();
+    params.data_width = 64;
+    assert!(params.validate().unwrap_err().contains("lite_bus"));
+    params.data_width = 32;
+    params.cacheable[0] = AddrRange {
+        base: u64::MAX,
+        size: 1,
+    };
+    assert!(params.validate().unwrap_err().contains("overflows"));
+    params.cacheable.clear();
+    assert!(params.validate().unwrap_err().contains("cacheable window"));
+}
+
+#[test]
+fn cache_generators_check_upstream_access() {
+    ICache(parameter(ReadOnly)).validate().unwrap();
+    assert!(
+        DCache(parameter(ReadOnly))
+            .validate()
+            .unwrap_err()
+            .contains("read-write")
+    );
+    for policy in [WriteThrough, WriteBack] {
+        DCache(parameter(ReadWrite(policy))).validate().unwrap();
+        assert!(
+            ICache(parameter(ReadWrite(policy)))
+                .validate()
+                .unwrap_err()
+                .contains("read-only")
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "DCache requires read-write access")]
+fn data_cache_rejects_read_only_before_elaboration() {
+    DCache(parameter(ReadOnly)).ports();
+}
+
+#[test]
+#[should_panic(expected = "ICache requires read-only access")]
+fn instruction_cache_rejects_write_back_before_elaboration() {
+    ICache(parameter(ReadWrite(WriteBack))).ports();
+}
+
+#[test]
+#[should_panic(expected = "ways must be a power of two >= 2, got 0")]
+fn data_cache_checks_geometry_before_elaboration() {
+    DCache(parameter_with(ReadWrite(WriteThrough), 2, 0)).ports();
 }
 
 fn testbench(dut: &str, pass: &str, body: &str) -> String {
@@ -33,7 +145,7 @@ fn testbench(dut: &str, pass: &str, body: &str) -> String {
 const HARNESS: &str = r#"`timescale 1ns/1ps
 module tb;
   reg clock;
-  reg resetN;
+  reg reset_n;
   reg top_req_valid;
   wire top_req_ready;
   reg [31:0] top_req_bits_addr;
@@ -83,7 +195,7 @@ module tb;
   always #5 clock = ~clock;
 
   always @(posedge clock) begin
-    if (!resetN) begin
+    if (!reset_n) begin
       q_head <= 0;
       q_tail <= 0;
       q_count <= 0;
@@ -196,7 +308,7 @@ module tb;
 
   initial begin
     clock = 1'b0;
-    resetN = 1'b0;
+    reset_n = 1'b0;
     top_req_valid = 1'b0;
     top_req_bits_addr = 32'h0;
     top_req_bits_wdata = 32'h0;
@@ -221,7 +333,7 @@ module tb;
     write_n = 0;
     repeat (3) @(posedge clock);
     @(negedge clock);
-    resetN = 1'b1;
+    reset_n = 1'b1;
     @(posedge clock);
     @(negedge clock);
     __BODY__
@@ -288,9 +400,71 @@ fn icache_read_miss_hit_uncached_and_backpressure() {
       $fatal(1, "backpressured refill read count %0d", read_n);
 "#;
     nzea_test::simulate(
-        &ICache(parameter(WritePolicy::WriteThrough)).elaborate(),
+        &ICache(parameter(ReadOnly)).elaborate(),
         "ICache",
         &testbench("ICache", "icache", body),
+    );
+}
+
+#[test]
+fn icache_refills_single_beat_and_pipelined_lines_in_word_order() {
+    for beats in [1, 8] {
+        let mut params = parameter(ReadOnly);
+        params.config.line_bytes = beats * 4;
+        params.outstanding = 4;
+        let body = format!(
+            r#"
+    begin : check_refill
+      integer i, overlap;
+      overlap = 0;
+      issue_top(32'h8000_0100 + 4 * ({beats} - 1), 0, 0, 0, 4'h5, 2'h1);
+      while (!top_resp_valid) begin
+        if (bottom_req_valid && bottom_req_ready && bottom_resp_valid && bottom_resp_ready)
+          overlap = overlap + 1;
+        @(negedge clock);
+      end
+      await_resp(32'h5a00_0100 + 4 * ({beats} - 1), 4'h5, 2'h1, "last word");
+      if ({beats} > 1 && overlap == 0) $fatal(1, "no overlapping request and response");
+      for (i = 0; i < {beats}; i = i + 1) begin
+        if (log_addr[i] !== 32'h8000_0100 + 4 * i) $fatal(1, "address at beat %d", i);
+        read_word(32'h8000_0100 + 4 * i, 4'h6, 2'h2, 32'h5a00_0100 + 4 * i, "installed word");
+      end
+      if (read_n !== {beats}) $fatal(1, "unexpected refill count %d", read_n);
+    end
+"#
+        );
+        nzea_test::simulate(
+            &ICache(params).elaborate(),
+            "ICache",
+            &testbench("ICache", "refill-order", &body),
+        );
+    }
+}
+
+#[test]
+fn icache_holds_a_completed_refill_until_acknowledged() {
+    let mut params = parameter(ReadOnly);
+    params.config.line_bytes = 16;
+    params.outstanding = 1;
+    let body = r#"
+    issue_top(32'h8000_000c, 0, 0, 0, 4'h5, 2'h1);
+    issue_top(32'h8000_0000, 0, 0, 0, 4'h6, 2'h2);
+    while (!top_resp_valid) @(negedge clock);
+    repeat (4) begin
+      if (!top_resp_valid || top_resp_bits_data !== 32'h5a00_000c ||
+          top_resp_bits_user !== 4'h5 || top_resp_bits_id !== 2'h1)
+        $fatal(1, "refill response changed before acknowledgement");
+      @(negedge clock);
+    end
+    await_resp(32'h5a00_000c, 4'h5, 2'h1, "held refill");
+    await_resp(32'h5a00_0000, 4'h6, 2'h2, "queued read of installed line");
+    if (read_n !== 4)
+      $fatal(1, "expected one four-beat refill, got %0d reads", read_n);
+"#;
+    nzea_test::simulate(
+        &ICache(params).elaborate(),
+        "ICache",
+        &testbench("ICache", "held-refill", body),
     );
 }
 
@@ -316,10 +490,10 @@ fn icache_four_way_valid_bits_and_reset() {
       $fatal(1, "five tags overfilled set read_n=%0d log_n=%0d", read_n, log_n);
 
     @(negedge clock);
-    resetN = 1'b0;
+    reset_n = 1'b0;
     @(posedge clock);
     @(negedge clock);
-    resetN = 1'b1;
+    reset_n = 1'b1;
     repeat (2) @(posedge clock);
     @(negedge clock);
     read_word(32'h8000_0000, 4'h8, 2'h0, 32'h5a00_0000, "post-reset miss");
@@ -327,7 +501,7 @@ fn icache_four_way_valid_bits_and_reset() {
       $fatal(1, "reset did not clear valid bits read_n=%0d log_n=%0d", read_n, log_n);
 "#;
     nzea_test::simulate(
-        &ICache(parameter_with(WritePolicy::WriteThrough, 2, 4)).elaborate(),
+        &ICache(parameter_with(ReadOnly, 2, 4)).elaborate(),
         "ICache",
         &testbench("ICache", "icache4", body),
     );
@@ -409,7 +583,7 @@ fn dcache_write_through_store_and_backpressure() {
              write_n, log_n, log_addr[7]);
 "#;
     nzea_test::simulate(
-        &DCache(parameter(WritePolicy::WriteThrough)).elaborate(),
+        &DCache(parameter(ReadWrite(WriteThrough))).elaborate(),
         "DCache",
         &testbench("DCache", "dcache-wt", body),
     );
@@ -473,7 +647,7 @@ fn dcache_write_back_dirty_eviction_and_clean_replacement() {
              log_addr[8], log_addr[9]);
 "#;
     nzea_test::simulate(
-        &DCache(parameter(WritePolicy::WriteBack)).elaborate(),
+        &DCache(parameter(ReadWrite(WriteBack))).elaborate(),
         "DCache",
         &testbench("DCache", "dcache-wb", body),
     );
@@ -481,16 +655,13 @@ fn dcache_write_back_dirty_eviction_and_clean_replacement() {
 
 #[test]
 fn elaborate_cache() {
+    nzea_test::lower(&ICache(parameter(ReadOnly)).elaborate(), "ICache");
     nzea_test::lower(
-        &ICache(parameter(WritePolicy::WriteThrough)).elaborate(),
-        "ICache",
-    );
-    nzea_test::lower(
-        &DCache(parameter(WritePolicy::WriteThrough)).elaborate(),
+        &DCache(parameter(ReadWrite(WriteThrough))).elaborate(),
         "DCache",
     );
     nzea_test::lower(
-        &DCache(parameter(WritePolicy::WriteBack)).elaborate(),
+        &DCache(parameter(ReadWrite(WriteBack))).elaborate(),
         "DCache",
     );
 }

@@ -1,7 +1,7 @@
 use nzea::{
-    Circuit, Decoupled, Definition, Generator, Port,
+    Circuit, Decoupled, Generator,
     Type::{Bool, Clock, UInt},
-    interface, mux_tree,
+    interface, mux_tree, when,
 };
 use rtl_common::arith::{ceil_log2, const_uint, sub_wrap};
 
@@ -73,7 +73,7 @@ impl PeripheralBusParameter {
 interface! {
     pub struct PeripheralBusIo(p: PeripheralBusParameter) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         bus: Input(rtl_common::signals::lite_bus(p.width, p.user_width, p.id_width, true)),
     }
 }
@@ -109,27 +109,22 @@ impl PeripheralBus {
 
 impl Generator for PeripheralBus {
     const NAME: &'static str = "PeripheralBus";
+    type Io<'a> = PeripheralBusIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
+    fn parameters(&self) -> PeripheralBusParameter {
+        self.0
+    }
+
+    fn validate_parameters(&self) {
         self.0.validate();
-        PeripheralBusIo::ports(self.0)
     }
 
-    fn elaborate(&self) -> Circuit {
-        let circuit = Circuit::with_ports(&self.module_name(), &self.ports());
-        self.architecture(&circuit);
-        circuit
+    fn definition_name(&self) -> std::borrow::Cow<'static, str> {
+        self.module_name().into()
     }
 
-    fn define<'a>(&self, parent: &'a Circuit) -> Definition<'a> {
-        let name = self.module_name();
-        parent.define(&name, &self.ports(), |c| self.architecture(c))
-    }
-
-    fn architecture(&self, c: &Circuit) {
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        p.validate();
-        let io = PeripheralBusIo::bind(c);
         let domain = c.domain(io.clock, !io.reset_n);
         let width = p.width;
         let lanes = width / 8;
@@ -169,7 +164,7 @@ impl Generator for PeripheralBus {
         for lane in 0..lanes {
             let hi = (lane + 1) * 8 - 1;
             let lo = lane * 8;
-            let strobed = wstrobes.bit(lane).eq(c.uint(1, 1));
+            let strobed = wstrobes.bit(lane).eq_uint(1);
             lanes_written.push(strobed.mux(wdata.bits(hi, lo), held.bits(hi, lo)));
         }
         let merged = lanes_written
@@ -180,24 +175,24 @@ impl Generator for PeripheralBus {
 
         let remain_init = const_uint(c, u64::from(access_cycles - 1), count_width);
         let one_count = c.uint(1, count_width);
-        c.when(fire, || {
+        when(fire, || {
             busy.connect(c.uint(1, 1));
             remain.connect(remain_init);
             resp_data.connect(held);
             resp_user.connect(req.bits.field("user"));
             resp_id.connect(req.bits.field("id"));
-            c.when(req.bits.field("wen"), || {
+            when(req.bits.field("wen"), || {
                 for (index, reg) in bank.iter().enumerate() {
-                    c.when(word_addr.eq(c.uint(index as u64, INDEX_WIDTH)), || {
+                    when(word_addr.eq_uint(index as u64), || {
                         (*reg).connect(merged);
                     });
                 }
             });
         })
         .otherwise(|| {
-            c.when(busy, || {
-                c.when(remain.eq(zero_count), || {
-                    c.when(resp.ready, || {
+            when(busy, || {
+                when(remain.eq(zero_count), || {
+                    when(resp.ready, || {
                         busy.connect(c.uint(0, 1));
                     });
                 })

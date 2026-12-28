@@ -232,7 +232,7 @@ module tb;
 
   reg clock = 0;
   reg reset = 1;
-  wire resetN = !reset;
+  wire reset_n = !reset;
   reg [31:0] irq = 0;
 
   wire ibus_req_ready;
@@ -323,11 +323,11 @@ module tb;
     end
   endtask
 
-  assign ibus_req_ready = resetN && !ibus_resp_valid;
-  assign dbus_req_ready = resetN && !dbus_resp_valid;
+  assign ibus_req_ready = reset_n && !ibus_resp_valid;
+  assign dbus_req_ready = reset_n && !dbus_resp_valid;
 
   always @(posedge clock) begin
-    if (!resetN) begin
+    if (!reset_n) begin
       ibus_resp_valid <= 0;
     end else begin
       if (ibus_resp_valid && ibus_resp_ready)
@@ -343,7 +343,7 @@ module tb;
 
   integer b;
   always @(posedge clock) begin
-    if (!resetN) begin
+    if (!reset_n) begin
       dbus_resp_valid <= 0;
     end else begin
       if (dbus_resp_valid && dbus_resp_ready)
@@ -365,7 +365,7 @@ module tb;
   end
 
   always @(posedge clock) begin
-    if (!resetN) begin
+    if (!reset_n) begin
       cycle <= 0;
     end else begin
       cycle <= cycle + 1;

@@ -13,8 +13,8 @@ fn boot_ddr_loads_program_and_releases_hold() {
         "BootDdr",
         r#"
 module tb;
-  reg clock = 0, resetN = 0, rxd = 1;
-  wire bootHoldN;
+  reg clock = 0, reset_n = 0, rxd = 1;
+  wire boot_hold_n;
   wire load_req_valid;
   reg load_req_ready = 1;
   wire [31:0] load_req_bits_addr;
@@ -39,8 +39,8 @@ module tb;
 
   BootDdr dut(.*);
 
-  always @(posedge clock or negedge resetN) begin
-    if (!resetN) begin
+  always @(posedge clock or negedge reset_n) begin
+    if (!reset_n) begin
       load_resp_valid <= 0;
       writes <= 0;
     end else if (load_req_valid && load_req_ready) begin
@@ -94,9 +94,9 @@ module tb;
   integer i;
   initial begin
     repeat (2) tick();
-    if (bootHoldN !== 1'b0 || load_req_valid !== 1'b0)
+    if (boot_hold_n !== 1'b0 || load_req_valid !== 1'b0)
       $fatal(1, "reset state");
-    resetN = 1;
+    reset_n = 1;
     repeat (3) tick();
 
     send_byte(8'h55);
@@ -107,7 +107,7 @@ module tb;
     send_word(32'hdead_beef);
 
     repeat (40) tick();
-    if (bootHoldN !== 1'b1) $fatal(1, "hold not released");
+    if (boot_hold_n !== 1'b1) $fatal(1, "hold not released");
     if (writes !== 2) $fatal(1, "writes %0d", writes);
     for (i = 0; i < 2; i = i + 1) begin
       if (written_addr[i] !== 32'h8000_0000 + i * 4)
@@ -123,15 +123,15 @@ module tb;
     send_word(32'hb007_b007);
     send_word(32'h8000_0100);
     repeat (20) tick();
-    if (bootHoldN !== 1'b0) $fatal(1, "frame did not hold core");
+    if (boot_hold_n !== 1'b0) $fatal(1, "frame did not hold core");
     send_word(32'd0);
     repeat (30) tick();
     if (writes !== 2) $fatal(1, "reset-only frame wrote %0d", writes);
-    if (bootHoldN !== 1'b1) $fatal(1, "hold not restored");
+    if (boot_hold_n !== 1'b1) $fatal(1, "hold not restored");
 
-    resetN = 0;
+    reset_n = 0;
     #1;
-    if (bootHoldN !== 1'b0 || load_req_valid !== 1'b0)
+    if (boot_hold_n !== 1'b0 || load_req_valid !== 1'b0)
       $fatal(1, "async reset did not drop hold");
 
     $display("BEHAVIOR_PASS boot_ddr");
@@ -149,8 +149,8 @@ fn blinkers_pwm_and_independent_resets() {
         "Blinkers",
         r#"
 module tb;
-  reg clock50 = 0, resetN50 = 0;
-  reg clock100 = 0, resetN100 = 0;
+  reg clock50 = 0, reset_n50 = 0;
+  reg clock100 = 0, reset_n100 = 0;
   reg finished = 0;
   wire led1, led2;
 
@@ -177,8 +177,8 @@ module tb;
     repeat (2) tick100();
     if (led1 !== 1'b1 || led2 !== 1'b1)
       $fatal(1, "reset leds %b %b", led1, led2);
-    resetN50 = 1;
-    resetN100 = 1;
+    reset_n50 = 1;
+    reset_n100 = 1;
     #1;
     if (led1 !== 1'b1 || led2 !== 1'b1)
       $fatal(1, "released leds %b %b", led1, led2);
@@ -187,9 +187,9 @@ module tb;
     if (led1 !== 1'b1 || led2 !== 1'b1)
       $fatal(1, "idle leds %b %b", led1, led2);
 
-    resetN100 = 0;
+    reset_n100 = 0;
     #1;
-    resetN100 = 1;
+    reset_n100 = 1;
     #1;
 
     finished = 1;
@@ -207,13 +207,13 @@ module tb;
 
     repeat (30) tick100();
     if (led2 !== 1'b1) $fatal(1, "led2 was not dim before reset");
-    resetN100 = 0;
+    reset_n100 = 0;
     #1;
-    if (led2 !== 1'b0) $fatal(1, "resetN100 did not reset window");
+    if (led2 !== 1'b0) $fatal(1, "reset_n100 did not reset window");
     finished = 0;
     #1;
     if (led2 !== 1'b1) $fatal(1, "lit stayed after finished cleared");
-    resetN100 = 1;
+    reset_n100 = 1;
     #1;
     if (led2 !== 1'b1) $fatal(1, "led2 after reset release");
 

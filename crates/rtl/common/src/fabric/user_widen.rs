@@ -1,5 +1,5 @@
 use super::bus::{LiteBus, LiteBusShape};
-use nzea::{Circuit, Generator, Instance, Port, Value};
+use nzea::{Circuit, Generator, interface};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiteBusUserWiden {
@@ -35,43 +35,26 @@ impl LiteBusUserWiden {
     }
 }
 
-pub struct LiteBusUserWidenIo<'a> {
-    pub narrow: Value<'a>,
-    pub wide: Value<'a>,
-}
-
-impl<'a> LiteBusUserWidenIo<'a> {
-    #[track_caller]
-    pub fn bind(c: &'a Circuit) -> Self {
-        Self {
-            narrow: c.signal("narrow"),
-            wide: c.signal("wide"),
-        }
-    }
-
-    #[track_caller]
-    pub fn instance(value: &Instance<'a>) -> Self {
-        Self {
-            narrow: value.signal("narrow"),
-            wide: value.signal("wide"),
-        }
+interface! {
+    pub struct LiteBusUserWidenIo(p: LiteBusUserWiden) {
+        narrow: Input(LiteBusShape::new(p.width, p.narrow_user_width, p.id_width, true).ty()),
+        wide: Output(LiteBusShape::new(p.width, p.wide_user_width, p.id_width, true).ty()),
     }
 }
 
 impl Generator for LiteBusUserWiden {
     const NAME: &'static str = "LiteBusUserWiden";
+    type Io<'a> = LiteBusUserWidenIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        self.validate();
-        let narrow =
-            LiteBusShape::new(self.width, self.narrow_user_width, self.id_width, true).ty();
-        let wide = LiteBusShape::new(self.width, self.wide_user_width, self.id_width, true).ty();
-        vec![Port::Input("narrow", narrow), Port::Output("wide", wide)]
+    fn parameters(&self) -> LiteBusUserWiden {
+        *self
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn validate_parameters(&self) {
         self.validate();
-        let io = LiteBusUserWidenIo::bind(c);
+    }
+
+    fn architecture<'a>(&self, _c: &'a Circuit, io: Self::Io<'a>) {
         let narrow = LiteBus::bind(io.narrow);
         let wide = LiteBus::bind(io.wide);
 

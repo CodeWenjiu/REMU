@@ -1,8 +1,8 @@
 use crate::{CoreConfig, back::int::AluStyle, signals};
 use nzea::{
-    Circuit, Decoupled, Domain, Field, Generator, Port,
+    Circuit, Decoupled, Domain, Field, Generator,
     Type::{self, Bool, Bundle, Clock, UInt},
-    Value, interface, mux_1h, mux_case, mux_tree, prefix_add, valid,
+    Value, interface, mux_1h, mux_case, mux_tree, prefix_add, valid, when,
 };
 use rtl_common::fabric::AddrRange;
 
@@ -28,7 +28,7 @@ fn mem_face(cfg: CoreConfig) -> Type {
         Field::aligned("issue", issue),
         Field::flipped("done", Bool),
         Field::flipped("result", signals::result(cfg.width())),
-        Field::flipped("slotRelease", Bool),
+        Field::flipped("slot_release", Bool),
     ])
 }
 
@@ -39,20 +39,20 @@ fn queue_face(cfg: CoreConfig) -> Type {
         Field::aligned("tag", UInt(TAG_WIDTH)),
         Field::aligned("data", UInt(width)),
     ]);
-    let mut fields = vec![Field::aligned("reqTag", UInt(TAG_WIDTH))];
+    let mut fields = vec![Field::aligned("req_tag", UInt(TAG_WIDTH))];
     if !policy.lsu_format_in_lsu && policy.lsq_depth > 0 {
         fields.push(Field::aligned("offset", UInt(offset_width(width))));
     }
     fields.extend([
         Field::aligned("resp", valid(response)),
-        Field::flipped("canAccept", Bool),
-        Field::flipped("flushRisk", Bool),
+        Field::flipped("can_accept", Bool),
+        Field::flipped("flush_risk", Bool),
         Field::flipped("irrevocable", Bool),
     ]);
     if policy.store_buffer_depth > 0 {
         fields.extend([
-            Field::aligned("storePush", Bool),
-            Field::flipped("commitStore", Bool),
+            Field::aligned("store_push", Bool),
+            Field::flipped("commit_store", Bool),
         ]);
     }
     fields.push(Field::flipped("flush", Bool));
@@ -62,7 +62,7 @@ fn queue_face(cfg: CoreConfig) -> Type {
 interface! {
     pub struct MemPathIo(cfg: CoreConfig) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         path: Input(mem_face(cfg)),
         queue: Output(queue_face(cfg)),
         dbus: Output(rtl_common::signals::dbus(cfg.width())),
@@ -70,7 +70,8 @@ interface! {
     }
 }
 
-fn write_strobe<'a>(c: &'a Circuit, stores: Value<'a>, offset: Value<'a>) -> Value<'a> {
+fn write_strobe<'a>(stores: Value<'a>, offset: Value<'a>) -> Value<'a> {
+    let c = offset.circuit();
     let lanes = 1u32 << offset.width();
     let masks: Vec<_> = (0..stores.width())
         .map(|size| {
@@ -82,10 +83,11 @@ fn write_strobe<'a>(c: &'a Circuit, stores: Value<'a>, offset: Value<'a>) -> Val
             mux_tree(offset, &choices)
         })
         .collect();
-    mux_1h(c, stores, &masks)
+    mux_1h(stores, &masks)
 }
 
-fn load_mask<'a>(c: &'a Circuit, op: Value<'a>, offset: Value<'a>) -> Value<'a> {
+fn load_mask<'a>(op: Value<'a>, offset: Value<'a>) -> Value<'a> {
+    let c = offset.circuit();
     let lanes = 1u32 << offset.width();
     let width = lanes * 8;
     let strobe = |bytes: u32| {
@@ -115,12 +117,7 @@ fn load_mask<'a>(c: &'a Circuit, op: Value<'a>, offset: Value<'a>) -> Value<'a> 
     }
 }
 
-pub(super) fn load_word<'a>(
-    c: &'a Circuit,
-    data: Value<'a>,
-    offset: Value<'a>,
-    op: Value<'a>,
-) -> Value<'a> {
+pub(super) fn load_word<'a>(data: Value<'a>, offset: Value<'a>, op: Value<'a>) -> Value<'a> {
     let width = data.width();
     let lane = |bits: u32| {
         if bits == width {
@@ -143,9 +140,9 @@ pub(super) fn load_word<'a>(
         byte.pad(width),
         half.pad(width),
     ];
-    let common = mux_1h(c, op.bits(4, 0), &loads);
+    let common = mux_1h(op.bits(4, 0), &loads);
     if width == 64 {
-        common | mux_1h(c, op.bit(10).cat(op.bit(8)), &[data, word.pad(width)])
+        common | mux_1h(op.bit(10).cat(op.bit(8)), &[data, word.pad(width)])
     } else {
         common
     }
@@ -173,7 +170,7 @@ fn track_loads<'a>(
     let successors = outstanding.bit(0).cat(outstanding.bits(LOAD_TAGS - 1, 1));
     let successor_busy = (select & successors).or_reduce();
     let successor = (next_tag + c.uint(1, LOAD_BITS)).bits(LOAD_BITS - 1, 0);
-    c.when(advance, || next_tag.connect(successor));
+    when(advance, || next_tag.connect(successor));
     tag_busy.connect(advance.mux(
         successor_busy & !(load_response & returned.eq(successor)),
         tag_busy & !(load_response & returned.eq(next_tag)),
@@ -213,11 +210,11 @@ fn load_metadata<'a>(
         };
         earlier_free = earlier_free | free;
         valid.connect(!flush & (!free | (allocate & selected)));
-        c.when(selected, || tag.connect(load_tag));
+        when(selected, || tag.connect(load_tag));
         let meta = domain.reg_enable(&format!("metaPayload_{i}"), payload, selected);
         cases.push((hit, meta));
     }
-    mux_case(c.uint(0, payload.width()), &cases)
+    mux_case(payload.zero(), &cases)
 }
 
 #[derive(Clone, Copy)]
@@ -244,12 +241,13 @@ pub struct MemPath<'a>(pub CoreConfig, pub &'a [AddrRange]);
 
 impl Generator for MemPath<'_> {
     const NAME: &'static str = "MemPath";
+    type Io<'a> = MemPathIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        MemPathIo::ports(self.0)
+    fn parameters(&self) -> CoreConfig {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let cfg = self.0;
         let policy = cfg.policy;
         let width = cfg.width();
@@ -272,7 +270,6 @@ impl Generator for MemPath<'_> {
             "lsq depth must be zero or a power of two of at least 2"
         );
 
-        let io = MemPathIo::bind(c);
         let domain = c.domain(io.clock, !io.reset_n);
         let zero = c.uint(0, 1);
         let one = c.uint(1, 1);
@@ -287,7 +284,7 @@ impl Generator for MemPath<'_> {
         let addr = if policy.alu == AluStyle::Carry {
             (base + displacement).bits(width - 1, 0).node("addr")
         } else {
-            prefix_add(c, "memAddr", base, displacement, zero)
+            prefix_add("memAddr", base, displacement, zero)
                 .0
                 .node("addr")
         };
@@ -295,8 +292,7 @@ impl Generator for MemPath<'_> {
         let word_addr = addr
             .bits(width - 1, offset_bits)
             .cat(c.uint(0, offset_bits));
-        let mmio =
-            super::mmio::decode(c, base, displacement, addr, self.1, policy.alu).node("isMmio");
+        let mmio = super::mmio::decode(base, displacement, addr, self.1, policy.alu).node("isMmio");
         let op = slot.field("op").bits(op_width - 1, 0);
         let stores = if width == 64 {
             op.bit(9).cat(op.bits(7, 5))
@@ -304,19 +300,19 @@ impl Generator for MemPath<'_> {
             op.bits(7, 5)
         };
         let is_store = stores.or_reduce().node("isStore");
-        let wstrb = write_strobe(c, stores, offset);
+        let wstrb = write_strobe(stores, offset);
         let wdata = src.index(2).shl_fixed(offset.cat(c.uint(0, 3)));
 
         let req = Decoupled::bind(io.dbus.field("req"));
         let resp = Decoupled::bind(io.dbus.field("resp"));
         let pending_stores = domain.reg_init("pendingStores", c.uint(0, COUNT_WIDTH));
-        let store_room = pending_stores.lt(c.uint(MAX_STORES, COUNT_WIDTH));
+        let store_room = pending_stores.lt_uint(MAX_STORES);
         let next_tag = domain.reg_init("nextTag", c.uint(0, LOAD_BITS));
         let tag_busy = domain.reg_init("tagBusy", zero);
         let sent = domain.reg_init("sent", zero);
         let cur_tag = domain.reg("curTag", UInt(TAG_WIDTH));
 
-        let can_issue = io.queue.field("canAccept") & !io.queue.field("flushRisk");
+        let can_issue = io.queue.field("can_accept") & !io.queue.field("flush_risk");
         let irrevocable = io.queue.field("irrevocable");
         let flush_in = io.queue.field("flush");
         let waiting = sent & !issue_first;
@@ -382,7 +378,7 @@ impl Generator for MemPath<'_> {
             let empty = !any_valid;
             let full = all_valid;
 
-            let lmask = load_mask(c, op, offset);
+            let lmask = load_mask(op, offset);
             let age_indices: Vec<_> = (0..sb_depth)
                 .map(|k| (sb_head + c.uint(u64::from(k), sb_ptr_w)).bits(sb_ptr_w - 1, 0))
                 .collect();
@@ -390,9 +386,7 @@ impl Generator for MemPath<'_> {
                 .iter()
                 .map(|&idx| {
                     let strb_and = sb_strb.at(idx) & lmask;
-                    sb_valid.at(idx)
-                        & sb_addr.at(idx).eq(word_addr)
-                        & strb_and.neq(c.uint(0, lanes))
+                    sb_valid.at(idx) & sb_addr.at(idx).eq(word_addr) & strb_and.neq_uint(0)
                 })
                 .collect();
             let any_overlap = overlaps.iter().fold(zero, |acc, &hit| acc | hit);
@@ -435,27 +429,27 @@ impl Generator for MemPath<'_> {
                 .field("user")
                 .connect(bus_write.mux(store_tag, load_tag));
 
-            let commit_store = io.queue.field("commitStore");
-            c.when(drain_fire, || {
+            let commit_store = io.queue.field("commit_store");
+            when(drain_fire, || {
                 for i in 0..sb_depth {
-                    c.when(sb_head.eq(c.uint(u64::from(i), sb_ptr_w)), || {
+                    when(sb_head.eq_uint(u64::from(i)), || {
                         sb_valid_i[i as usize].connect(zero);
                         sb_committed_i[i as usize].connect(zero);
                     });
                 }
                 sb_head.connect((sb_head + c.uint(1, sb_ptr_w)).bits(sb_ptr_w - 1, 0));
             });
-            c.when(commit_store, || {
+            when(commit_store, || {
                 for i in 0..sb_depth {
-                    c.when(sb_commit.eq(c.uint(u64::from(i), sb_ptr_w)), || {
+                    when(sb_commit.eq_uint(u64::from(i)), || {
                         sb_committed_i[i as usize].connect(one);
                     });
                 }
                 sb_commit.connect((sb_commit + c.uint(1, sb_ptr_w)).bits(sb_ptr_w - 1, 0));
             });
-            c.when(push_store, || {
+            when(push_store, || {
                 for i in 0..sb_depth {
-                    c.when(sb_tail.eq(c.uint(u64::from(i), sb_ptr_w)), || {
+                    when(sb_tail.eq_uint(u64::from(i)), || {
                         sb_valid_i[i as usize].connect(one);
                         sb_committed_i[i as usize].connect(zero);
                         sb_addr_i[i as usize].connect(word_addr);
@@ -466,21 +460,21 @@ impl Generator for MemPath<'_> {
                 sb_tail.connect((sb_tail + c.uint(1, sb_ptr_w)).bits(sb_ptr_w - 1, 0));
             });
             sb_resp_valid.connect(forward);
-            c.when(forward, || {
+            when(forward, || {
                 sb_resp_tag.connect(load_tag);
                 sb_resp_data.connect(youngest_data);
                 sb_resp_offset.connect(offset);
                 sb_resp_op.connect(op);
             });
-            c.when(flush_in, || {
+            when(flush_in, || {
                 for i in 0..sb_depth {
-                    c.when(!sb_committed_i[i as usize], || {
+                    when(!sb_committed_i[i as usize], || {
                         sb_valid_i[i as usize].connect(zero);
                     });
                 }
                 sb_tail.connect(sb_commit);
             });
-            c.when(!io.reset_n, || {
+            when(!io.reset_n, || {
                 for i in 0..sb_depth {
                     sb_valid_i[i as usize].connect(zero);
                     sb_committed_i[i as usize].connect(zero);
@@ -513,8 +507,8 @@ impl Generator for MemPath<'_> {
         let fwd_valid = fwd.valid;
         let tag_advance = bus_load_allocate | fwd_hit;
 
-        c.when(!issue_valid | issue_first, || sent.connect(zero));
-        c.when(uop_bus_fire, || {
+        when(!issue_valid | issue_first, || sent.connect(zero));
+        when(uop_bus_fire, || {
             cur_tag.connect(tag);
             sent.connect(one);
         });
@@ -540,7 +534,7 @@ impl Generator for MemPath<'_> {
             .connect(!pending_loads & !pending_stores.or_reduce() & access.sb_empty);
 
         let count_one = c.uint(1, COUNT_WIDTH);
-        c.when(bus_store_fire & !store_ack, || {
+        when(bus_store_fire & !store_ack, || {
             pending_stores.connect((pending_stores + count_one).bits(COUNT_WIDTH - 1, 0));
         })
         .elsewhen(store_ack & !bus_store_fire, || {
@@ -548,14 +542,14 @@ impl Generator for MemPath<'_> {
         });
 
         io.path
-            .field("slotRelease")
+            .field("slot_release")
             .connect(uop_bus_fire | sb_push | fwd_hit);
-        io.queue.field("reqTag").connect(req_tag);
+        io.queue.field("req_tag").connect(req_tag);
         if !lsu_format_in_lsu && lsq_depth > 0 {
             io.queue.field("offset").connect(offset);
         }
         if sb_depth > 0 {
-            io.queue.field("storePush").connect(sb_push);
+            io.queue.field("store_push").connect(sb_push);
         }
         let answer = io.queue.field("resp");
         answer.field("valid").connect(fwd_valid | load_response);
@@ -578,7 +572,7 @@ impl Generator for MemPath<'_> {
             let bus_op = meta.bits(op_width - 1, 0);
             let fmt_offset = fwd_valid.mux(fwd.offset, bus_offset);
             let fmt_op = fwd_valid.mux(fwd.op, bus_op);
-            load_word(c, resp_word, fmt_offset, fmt_op)
+            load_word(resp_word, fmt_offset, fmt_op)
         } else {
             resp_word
         };
@@ -591,7 +585,7 @@ impl Generator for MemPath<'_> {
             (bus_store_fire, zero_word)
         } else {
             let hit = load_response & issue_valid & waiting & response_tag.eq(req_tag);
-            let load_data = load_word(c, bus_data, offset, op);
+            let load_data = load_word(bus_data, offset, op);
             (
                 (uop_bus_fire & is_store) | hit,
                 is_store.mux(zero_word, load_data),

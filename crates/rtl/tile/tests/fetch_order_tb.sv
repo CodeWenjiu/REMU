@@ -1,5 +1,5 @@
 module fetch_order_tb;
-    bit clock, resetN, fetch, take, dataReq, ramReply, localReply, uartReply, dataTake = 1;
+    bit clock, reset_n, fetch, take, dataReq, ramReply, localReply, uartReply, dataTake = 1;
     always #5 clock = !clock;
     logic [31:0] addr, ramData, dataAddr = 32'h10000000;
     logic [5:0] dataUser = 6'd3, ramUser = 6'd3, uartUser = 6'd3;
@@ -10,7 +10,7 @@ module fetch_order_tb;
     wire dataRespId;
 
     LiteBusCrossbar dut(
-        .clock(clock), .resetN(resetN),
+        .clock(clock), .reset_n(reset_n),
         .ins_0_req_valid(fetch), .ins_0_req_ready(fetchReady), .ins_0_req_bits_addr(addr),
         .ins_0_req_bits_user(6'd3), .ins_0_req_bits_id(1'b1), .ins_0_req_bits_wen(1'b0),
         .ins_0_resp_ready(take), .ins_0_resp_valid(valid), .ins_0_resp_bits_data(result),
@@ -45,7 +45,7 @@ module fetch_order_tb;
 
     initial begin
         repeat (2) @(negedge clock);
-        resetN = 1; fetch = 1; addr = 'h80000000;
+        reset_n = 1; fetch = 1; addr = 'h80000000;
         repeat (2) begin
             @(posedge clock);
             if (fetchReady !== 1) $fatal(1, "same-target fetch stalled");

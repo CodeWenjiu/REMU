@@ -2,7 +2,7 @@ use super::{BpuConfig, fetch::FetchIo, predict::BpuIo, reg_next, reg_next_init};
 use nzea::{
     Decoupled, Domain,
     Type::{Bool, UInt},
-    Value, prefix_add,
+    Value, prefix_add, when,
 };
 
 pub(super) struct Response<'a> {
@@ -24,8 +24,8 @@ pub(super) fn track<'a>(
     let c = domain.circuit();
     let zero = c.uint(0, 1);
     let one = c.uint(1, 1);
-    let out = Decoupled::bind(io.out);
-    let pc = out.bits.field("pc");
+    let out = io.out;
+    let pc = out.bits.pc;
     let width = pc.width();
     let fall = (pc + c.uint(4, width)).bits(width - 1, 0);
     let mut response = Response {
@@ -54,21 +54,21 @@ pub(super) fn track<'a>(
     } else {
         !full | accept
     };
-    c.when(request, || {
+    when(request, || {
         tail.connect(next);
-        c.when(!accept, || full.connect(next.eq(head)));
+        when(!accept, || full.connect(next.eq(head)));
     });
-    c.when(accept, || {
+    when(accept, || {
         head.connect((head + one).bits(n - 1, 0));
-        c.when(!request, || full.connect(zero));
+        when(!request, || full.connect(zero));
     });
-    c.when(restart, || {
+    when(restart, || {
         head.connect(c.uint(0, n));
         tail.connect(c.uint(0, n));
         full.connect(zero);
     });
-    let inst = out.bits.field("inst");
-    let branch = inst.bits(6, 0).eq(c.uint(0x63, 7));
+    let inst = out.bits.inst;
+    let branch = inst.bits(6, 0).eq_uint(0x63);
     let (snapshot, prediction) = if cfg.staged {
         // The tagged answer can arrive with the response, or before it if memory stalls.
         let arriving = reg_next_init(domain, "arriving", zero, request & !restart);
@@ -86,7 +86,7 @@ pub(super) fn track<'a>(
             }
         }
         let snapshots = domain.reg("snapshots", result.ty().vector(depth));
-        c.when(arriving, || snapshots.at(slot).connect(result));
+        when(arriving, || snapshots.at(slot).connect(result));
         let selected = (arriving & slot.eq(head)).mux(result, snapshots.at(head));
         if cfg.early_restart {
             response.predicted = selected.bit(size + 1);
@@ -100,8 +100,8 @@ pub(super) fn track<'a>(
             .cat(inst.bits(30, 25))
             .cat(inst.bits(11, 8))
             .cat(zero);
-        let target = prefix_add(c, "branchTarget", pc, offset, zero).0;
-        let distinct = offset.neq(c.uint(4, width));
+        let target = prefix_add("branchTarget", pc, offset, zero).0;
+        let distinct = offset.neq_uint(4);
         let direction = selected.bit(size) & distinct;
         if cfg.early_restart && cfg.ahead {
             response.change = branch & distinct.mux(selected.bit(size + 2), response.predicted);
@@ -113,7 +113,7 @@ pub(super) fn track<'a>(
         (selected.bits(size - 1, 0), direction)
     } else {
         let snapshots = domain.reg("snapshots", UInt(size).vector(depth));
-        c.when(request, || snapshots.at(tail).connect(bpu.evidence));
+        when(request, || snapshots.at(tail).connect(bpu.evidence));
         (snapshots.at(head), response.predicted)
     };
     let flush = io.redirect.field("valid");
@@ -137,11 +137,7 @@ pub(super) fn track<'a>(
         let append =
             |past: Value<'a>, valid: Value<'a>, bit| valid.mux(past.cat(bit).bits(h - 1, 0), past);
         let resolved = domain.reg_init("resolved", c.uint(0, h));
-        let confirmed = append(
-            resolved,
-            io.resolution.field("valid"),
-            io.resolution.field("bits"),
-        );
+        let confirmed = append(resolved, io.resolution.valid, io.resolution.bits);
         resolved.connect(confirmed);
         if ibuf_depth != 0 {
             let speculative = domain.reg_init("speculative", c.uint(0, h));
@@ -153,8 +149,8 @@ pub(super) fn track<'a>(
         }
         let held = domain.reg_init("heldBranch", zero);
         let taken = domain.reg("heldTaken", Bool);
-        c.when(io.issued | flush, || held.connect(zero));
-        c.when(accept, || {
+        when(io.issued | flush, || held.connect(zero));
+        when(accept, || {
             held.connect(branch);
             taken.connect(prediction);
         });

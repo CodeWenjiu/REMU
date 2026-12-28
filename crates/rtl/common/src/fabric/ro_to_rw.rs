@@ -1,5 +1,5 @@
 use super::bus::{LiteBus, LiteBusShape};
-use nzea::{Circuit, Generator, Instance, Port, Value};
+use nzea::{Circuit, Generator, interface};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LiteBusRoToRw {
@@ -27,42 +27,26 @@ impl LiteBusRoToRw {
     }
 }
 
-pub struct LiteBusRoToRwIo<'a> {
-    pub ro: Value<'a>,
-    pub rw: Value<'a>,
-}
-
-impl<'a> LiteBusRoToRwIo<'a> {
-    #[track_caller]
-    pub fn bind(c: &'a Circuit) -> Self {
-        Self {
-            ro: c.signal("ro"),
-            rw: c.signal("rw"),
-        }
-    }
-
-    #[track_caller]
-    pub fn instance(value: &Instance<'a>) -> Self {
-        Self {
-            ro: value.signal("ro"),
-            rw: value.signal("rw"),
-        }
+interface! {
+    pub struct LiteBusRoToRwIo(p: LiteBusRoToRw) {
+        ro: Input(LiteBusShape::new(p.width, p.user_width, p.id_width, false).ty()),
+        rw: Output(LiteBusShape::new(p.width, p.user_width, p.id_width, true).ty()),
     }
 }
 
 impl Generator for LiteBusRoToRw {
     const NAME: &'static str = "LiteBusROToRW";
+    type Io<'a> = LiteBusRoToRwIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        self.validate();
-        let ro = LiteBusShape::new(self.width, self.user_width, self.id_width, false).ty();
-        let rw = LiteBusShape::new(self.width, self.user_width, self.id_width, true).ty();
-        vec![Port::Input("ro", ro), Port::Output("rw", rw)]
+    fn parameters(&self) -> LiteBusRoToRw {
+        *self
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn validate_parameters(&self) {
         self.validate();
-        let io = LiteBusRoToRwIo::bind(c);
+    }
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let ro = LiteBus::bind(io.ro);
         let rw = LiteBus::bind(io.rw);
 

@@ -1,6 +1,6 @@
 module ahead_order #(parameter XLEN = 32, SET_BITS = 2);
     localparam [XLEN-1:0] LAST = {XLEN{1'b1}} - 3;
-    reg clock = 0, resetN = 0, update_valid = 0, update_jump = 0;
+    reg clock = 0, reset_n = 0, update_valid = 0, update_jump = 0;
     reg [XLEN-1:0] lookup_pc = 0, update_pc = 0, update_target = 0;
     reg [SET_BITS-1:0] ahead_index = 0;
     wire pred_hit;
@@ -35,7 +35,7 @@ module ahead_order #(parameter XLEN = 32, SET_BITS = 2);
 
     initial begin
         repeat (2) @(negedge clock);
-        resetN = 1;
+        reset_n = 1;
         train('h100, 'h900);
         check('h100, 'h100, 0, 0);
         check('h100, 'h100, 'h900, 1);
@@ -54,7 +54,7 @@ module ahead_order #(parameter XLEN = 32, SET_BITS = 2);
         train(0, LAST);
         check(LAST, LAST, 0, 1);
         check(0, 0, LAST, 1);
-        resetN = 0;
+        reset_n = 0;
         check(0, 0, 0, 0);
         $display("AHEAD_ORDER PASS");
         $finish;

@@ -30,7 +30,7 @@ cargo run --locked --quiet -j 2 -p rtl_cli -- --target alu --isa riscv64i --alu 
 
 `just dump` runs `cargo run --locked --quiet -j 2 -p rtl_cli -- --workspace-layout`, and `just dump-rust` runs the same command without `--workspace-layout`. The CLI default (and `just dump-rust`) places full designs under the isolated `build/rust/<isa>/<target>` tree described below. With `--workspace-layout` (`just dump`), non-fast-boot full designs and `subject` default to `build/<target>/<platform>/<isa>`, where `platform` is `--platform` (default `yosys`) or the board name for `fpga` (for example `build/core/yosys/riscv32im` or `build/fpga/lxb_artix7/riscv32im`); an explicit `--out-dir`/`--outDir` still wins. `just sta-rust [core|tile] [isa]` generates synthesis-shaped RTL with `just dump-rust --flow yosys` (defaults `core` and `riscv32i`) and runs the existing synthesis/STA scripts on `build/rust/<isa>/<target>`.
 
-Targets and restrictions:
+The same `--target` option selects either a design (`core`, `tile`, `subject`, `fpga`) or a standalone module (`alu`, `bru`, `sysu`, `int-path`). Both support RTL generation through CIRCT. Design targets handle integration, including simulation boundaries and companion files. Modules use the requested ISA and applicable integer unit options. They reject design-only flags such as `--platform`, `--default-pc`, `--clock-hz`, board and cache options, and `--flow verilator`.
 
 | Target | Generates | Restrictions |
 |---|---|---|
@@ -82,7 +82,10 @@ Execution policy flags:
 
 Tile cache options:
 
-- `--icache`/`--dcache` accept `none`, `baseline`, `write-back` (DCache only), or `setsxwaysxlineBytes:plru|random|nmru:registers[:wt|wb]`. Sets and ways must be powers of two >= 2; lines are powers of two >= 4 and a multiple of the bus word. Limits are 1024 sets, 64 ways, 1024 line bytes and 1 MiB total. Macro storage choices are not supported.
+- Both caches accept `none`, `baseline` (the default), or `setsxwaysxlineBytes:plru|random|nmru:registers`. The baseline has 64 sets, 4 ways, 16-byte lines and PLRU replacement.
+- `--icache` accepts reads only. The legacy suffixes `:wt` and `:write-through` have no effect. `--dcache` accepts reads and writes, using write-through by default. Append `:wt` or `:wb` to a custom DCache configuration, or use `--dcache write-back` for the baseline geometry with write-back.
+- In `resolved-config.json`, each enabled cache reports `access` as `ReadOnly` or `ReadWrite`. The `writePolicy` field is `null` for read-only access and `WriteThrough` or `WriteBack` for read-write access. A disabled cache is `null`.
+- Sets and ways must be powers of two >= 2. Lines are powers of two >= 4 and a multiple of the bus word. The CLI limits generation to 1024 sets, 64 ways, 1024 line bytes and 1 MiB total per cache. See [RTL configuration validation](../README.md) for how hardware constraints and CLI limits are enforced. Macro storage choices are not supported.
 
 `rtl_core` depends on the Rust DSL (`nzea`), not on `rtl_cli` or the test harness. Units implement `Generator`; standalone leaves and `int-path` share bundle declarations with the integrated core. For non-M profiles the integer path has two tag bits selecting ALU, BRU or SYSU above a 10-bit RV32 or 15-bit RV64 payload; the fourth encoding does not complete. M profiles add MUL and DIV tags. A branch redirects only on a valid first cycle, and the predictor update is registered one clock later.
 
@@ -100,7 +103,7 @@ This runs the native packages together. Use `just test rtl_cache`, `just test rt
 
 Use `CONTROL_PRESET=ipc just test-control` to compare a complete core preset (`baseline`, `area`, `ppa`, `freq`, `ipc`) on RV32IM and RV32IMF. Each preset has its own `preset-<name>` subdirectory. Do not combine this with frontend overrides: the preset supplies its own buffer and predictor.
 
-For optional Carry equivalence checks, set `NZEA_CARRY_REFERENCE` to an absolute path containing independent `rv32i-carry/` and `rv64i-carry/` RTL snapshots, each with `Alu.sv`, `Bru.sv`, `Sysu.sv` and `IntPath.sv`:
+For optional Carry equivalence checks, set `NZEA_CARRY_REFERENCE` to an absolute path containing independent `rv32i-carry/` and `rv64i-carry/` RTL snapshots, each with `Alu.sv`, `Bru.sv`, `Sysu.sv` and `IntPath.sv`. The [test harness](tests/common/mod.rs) renames legacy top-level ports in the flattened reference before building the miter. The snapshot files stay unchanged.
 
 ```sh
 cargo test --offline --locked -p rtl_core equivalent_to_reference_carry -- --ignored

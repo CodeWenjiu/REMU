@@ -1,4 +1,4 @@
-use crate::{Decoupled, Domain, Value};
+use crate::{Decoupled, Domain, Value, when};
 
 #[track_caller]
 pub fn fifo(
@@ -17,13 +17,13 @@ pub fn fifo(
     let count = domain.reg_init(&format!("{name}Count"), zero);
     let head = domain.reg(&format!("{name}Head"), input.bits.ty());
     let empty = count.eq(zero);
-    let full = count.eq(c.uint(depth.into(), width));
+    let full = count.eq_uint(depth.into());
     let ready = !full | output.ready;
     let push = input.valid & ready;
     let pop = !empty & output.ready;
     input.ready.connect(ready);
     output.valid.connect(!empty);
-    c.when(flush, || count.connect(zero))
+    when(flush, || count.connect(zero))
         .elsewhen(push & !pop, || {
             count.connect((count + one).bits(width - 1, 0))
         })
@@ -32,7 +32,7 @@ pub fn fifo(
         });
 
     if depth == 1 {
-        c.when(push, || head.connect(input.bits));
+        when(push, || head.connect(input.bits));
         output.bits.connect(head);
         return;
     }
@@ -47,7 +47,7 @@ pub fn fifo(
     let last = c.uint((depth - 1).into(), addr_width);
     let pointer = |suffix: &str, advance: Value<'_>| {
         let ptr = domain.reg_init(&format!("{name}{suffix}"), start);
-        c.when(flush, || ptr.connect(start)).elsewhen(advance, || {
+        when(flush, || ptr.connect(start)).elsewhen(advance, || {
             let next = (ptr + one).bits(addr_width - 1, 0);
             ptr.connect(ptr.eq(last).mux(start, next));
         });
@@ -61,7 +61,6 @@ pub fn fifo(
     let returning = domain.reg_init(&format!("{name}Returning"), c.uint(0, 1));
     returning.connect(read & !flush);
     // A disabled synchronous read has no hold guarantee. Save the response on a stall.
-    c.when(push & bypass, || head.connect(input.bits))
-        .elsewhen(returning, || head.connect(data));
+    when(push & bypass, || head.connect(input.bits)).elsewhen(returning, || head.connect(data));
     output.bits.connect(returning.mux(data, head));
 }

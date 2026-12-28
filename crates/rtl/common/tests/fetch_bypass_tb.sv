@@ -1,5 +1,5 @@
 module fetch_bypass_tb;
-    bit clock, resetN, fetch, fetchTake, dataReq, ramReply;
+    bit clock, reset_n, fetch, fetchTake, dataReq, ramReply;
     always #5 clock = !clock;
 
     logic [31:0] fetchAddr = 32'h80000000;
@@ -20,7 +20,7 @@ module fetch_bypass_tb;
     wire uartReqValid;
 
     LiteBusCrossbar dut(
-        .clock(clock), .resetN(resetN),
+        .clock(clock), .reset_n(reset_n),
         .ins_0_req_valid(fetch), .ins_0_req_ready(fetchReady),
         .ins_0_req_bits_addr(fetchAddr), .ins_0_req_bits_wdata(32'b0),
         .ins_0_req_bits_wen(1'b0), .ins_0_req_bits_wstrb(4'b0),
@@ -56,9 +56,9 @@ module fetch_bypass_tb;
         fetchTake = 0;
         dataReq = 0;
         ramReply = 0;
-        resetN = 0;
+        reset_n = 0;
         repeat (2) @(negedge clock);
-        resetN = 1;
+        reset_n = 1;
 
         fetch = 1;
         fetchTake = 1;

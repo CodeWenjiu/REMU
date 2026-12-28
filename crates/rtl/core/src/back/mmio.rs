@@ -1,5 +1,5 @@
 use crate::back::int::AluStyle;
-use nzea::{Circuit, Value, sum_matches_grouped};
+use nzea::{Value, sum_matches_grouped};
 use rtl_common::fabric::AddrRange;
 
 const OFFSET_BITS: u32 = 12;
@@ -17,7 +17,8 @@ fn blocks(mut start: u64, mut size: u64) -> impl Iterator<Item = (u64, u32)> {
     })
 }
 
-fn carry_into<'a>(c: &'a Circuit, x: Value<'a>, y: Value<'a>, low: u32) -> Value<'a> {
+fn carry_into<'a>(x: Value<'a>, y: Value<'a>, low: u32) -> Value<'a> {
+    let c = x.circuit();
     let group = |start, end, carry_in| {
         if end - start > 9 {
             let a = x.bits(end - 1, start);
@@ -47,13 +48,13 @@ fn carry_into<'a>(c: &'a Circuit, x: Value<'a>, y: Value<'a>, low: u32) -> Value
 }
 
 pub(super) fn decode<'a>(
-    c: &'a Circuit,
     x: Value<'a>,
     y: Value<'a>,
     addr: Value<'a>,
     ranges: &[AddrRange],
     alu: AluStyle,
 ) -> Value<'a> {
+    let c = x.circuit();
     let width = x.width();
     let carry = alu == AluStyle::Carry;
     let zero = c.uint(0, 1);
@@ -84,7 +85,7 @@ pub(super) fn decode<'a>(
                 )
             });
         }
-        let incoming = carry_into(c, x, y, low);
+        let incoming = carry_into(x, y, low);
         let a = x.bits(width - 1, low);
         let b = y.bits(width - 1, low);
         let bits = width - low;
@@ -99,9 +100,7 @@ pub(super) fn decode<'a>(
                     if skip >= bits {
                         return c.uint(1, 1);
                     }
-                    hit | page
-                        .bits(bits - 1, skip)
-                        .eq(c.uint((target & mask) >> skip, bits - skip))
+                    hit | page.bits(bits - 1, skip).eq_uint((target & mask) >> skip)
                 })
             };
             let same = pages(a, first);

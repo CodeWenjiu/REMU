@@ -60,7 +60,7 @@ fn branch_decode_covers_all_opcodes_and_funct3() {
         ),
     ];
     c.signal("op")
-        .connect(decode(&c, c.signal("inst"), BruOp::WIDTH, 0, &table));
+        .connect(decode(c.signal("inst"), BruOp::WIDTH, 0, &table));
     nzea_test::simulate(
         &c,
         "BranchDecode",
@@ -98,11 +98,11 @@ endmodule
 const BRU_TB: &str = r#"`timescale 1ns/1ps
 module tb;
   localparam integer XLEN = XLEN_VALUE;
-  reg [7:0] in_op;
-  reg [XLEN-1:0] in_base, in_offset, in_rs1, in_rs2, in_predNextPc, in_fallThrough, in_jalrSum;
-  reg in_fallMismatch;
+  reg [7:0] input_op;
+  reg [XLEN-1:0] input_base, input_offset, input_rs1, input_rs2, input_predicted, input_fall_through, input_jalr_sum;
+  reg input_fall_mismatch;
   wire taken, mispredict;
-  wire [XLEN-1:0] nextPc, target;
+  wire [XLEN-1:0] next_pc, target;
   reg [XLEN-1:0] psum, jsum, expTarget, expNext;
   reg signed [XLEN-1:0] s1, s2;
   reg expTaken, expMis;
@@ -113,40 +113,40 @@ module tb;
   task fail(input [8*16-1:0] what);
     begin
       $display("FAIL %0s op=%b base=%h off=%h rs1=%h rs2=%h pred=%h fall=%h fm=%b js=%h",
-               what, in_op, in_base, in_offset, in_rs1, in_rs2, in_predNextPc, in_fallThrough, in_fallMismatch, in_jalrSum);
+               what, input_op, input_base, input_offset, input_rs1, input_rs2, input_predicted, input_fall_through, input_fall_mismatch, input_jalr_sum);
       $display("got t=%b m=%b npc=%h tgt=%h exp t=%b m=%b npc=%h tgt=%h",
-               taken, mispredict, nextPc, target, expTaken, expMis, expNext, expTarget);
+               taken, mispredict, next_pc, target, expTaken, expMis, expNext, expTarget);
       $fatal(1);
     end
   endtask
 
   task check_op(input integer op);
     begin
-      in_op = 8'b1 << op;
-      psum = in_base + in_offset;
-      jsum = in_rs1 + in_offset;
-      s1 = in_rs1; s2 = in_rs2;
+      input_op = 8'b1 << op;
+      psum = input_base + input_offset;
+      jsum = input_rs1 + input_offset;
+      s1 = input_rs1; s2 = input_rs2;
       case (op)
         0, 1: expTaken = 1'b1;
-        2: expTaken = in_rs1 == in_rs2;
-        3: expTaken = in_rs1 != in_rs2;
+        2: expTaken = input_rs1 == input_rs2;
+        3: expTaken = input_rs1 != input_rs2;
         4: expTaken = s1 < s2;
         5: expTaken = s1 >= s2;
-        6: expTaken = in_rs1 < in_rs2;
-        7: expTaken = in_rs1 >= in_rs2;
+        6: expTaken = input_rs1 < input_rs2;
+        7: expTaken = input_rs1 >= input_rs2;
       endcase
-      expTarget = op == 0 ? in_jalrSum : psum;
+      expTarget = op == 0 ? input_jalr_sum : psum;
       expTarget[0] = 1'b0;
-      expNext = expTaken ? expTarget : in_fallThrough;
-      if (!expTaken) expMis = in_fallMismatch;
-      else expMis = in_predNextPc[0] |
-        (op == 0 ? in_predNextPc[XLEN-1:1] != jsum[XLEN-1:1] :
-                   in_predNextPc[XLEN-1:1] != psum[XLEN-1:1]);
+      expNext = expTaken ? expTarget : input_fall_through;
+      if (!expTaken) expMis = input_fall_mismatch;
+      else expMis = input_predicted[0] |
+        (op == 0 ? input_predicted[XLEN-1:1] != jsum[XLEN-1:1] :
+                   input_predicted[XLEN-1:1] != psum[XLEN-1:1]);
       #1;
       if (taken !== expTaken) fail("taken");
       if (mispredict !== expMis) fail("mispredict");
       if (target !== expTarget) fail("target");
-      if (nextPc !== expNext) fail("nextPc");
+      if (next_pc !== expNext) fail("next_pc");
     end
   endtask
 
@@ -158,32 +158,32 @@ module tb;
 
   initial begin
     rng = 64'h9e3779b97f4a7c15;
-    in_base = {XLEN{1'b1}} - 1; in_offset = 2; in_rs1 = {XLEN{1'b1}}; in_rs2 = {XLEN{1'b1}};
-    in_jalrSum = {XLEN{1'b1}}; in_predNextPc = 0; in_fallThrough = 64'h5a5a5a5a_5a5a5a5a; in_fallMismatch = 1;
+    input_base = {XLEN{1'b1}} - 1; input_offset = 2; input_rs1 = {XLEN{1'b1}}; input_rs2 = {XLEN{1'b1}};
+    input_jalr_sum = {XLEN{1'b1}}; input_predicted = 0; input_fall_through = 64'h5a5a5a5a_5a5a5a5a; input_fall_mismatch = 1;
     check_all();
-    in_base = 0; in_offset = 0; in_jalrSum = 0; in_predNextPc = 0; in_fallThrough = 64'h01234567_89abcdef; in_fallMismatch = 0;
-    in_rs1 = 0; in_rs2 = 0; check_all();
-    in_rs1 = 1; in_rs2 = 0; check_all(); in_rs1 = 0; in_rs2 = 1; check_all();
-    in_rs1 = {XLEN{1'b1}}; in_rs2 = 0; check_all(); in_rs1 = 0; in_rs2 = {XLEN{1'b1}}; check_all();
-    in_rs1 = {XLEN{1'b1}}; in_rs2 = {XLEN{1'b1}} - 1; check_all();
-    in_rs1 = {1'b1, {(XLEN-1){1'b0}}}; in_rs2 = {1'b0, {(XLEN-1){1'b1}}}; check_all();
-    in_rs1 = {1'b0, {(XLEN-1){1'b1}}}; in_rs2 = {1'b1, {(XLEN-1){1'b0}}}; check_all();
-    in_base = 1; in_offset = 0; in_rs1 = 1; in_rs2 = 0; in_jalrSum = 0; in_predNextPc = 1; in_fallThrough = 64'h55; check_all();
-    in_predNextPc = 2; check_all();
-    in_offset = 1; check_all();
-    in_base = 64'h100; in_offset = 64'h20; in_rs1 = 64'h300; in_rs2 = 64'h400;
-    in_jalrSum = 64'h777; in_fallThrough = 64'h999; in_fallMismatch = 1;
-    in_predNextPc = 64'h120; check_all(); in_predNextPc = 64'h320; check_all();
+    input_base = 0; input_offset = 0; input_jalr_sum = 0; input_predicted = 0; input_fall_through = 64'h01234567_89abcdef; input_fall_mismatch = 0;
+    input_rs1 = 0; input_rs2 = 0; check_all();
+    input_rs1 = 1; input_rs2 = 0; check_all(); input_rs1 = 0; input_rs2 = 1; check_all();
+    input_rs1 = {XLEN{1'b1}}; input_rs2 = 0; check_all(); input_rs1 = 0; input_rs2 = {XLEN{1'b1}}; check_all();
+    input_rs1 = {XLEN{1'b1}}; input_rs2 = {XLEN{1'b1}} - 1; check_all();
+    input_rs1 = {1'b1, {(XLEN-1){1'b0}}}; input_rs2 = {1'b0, {(XLEN-1){1'b1}}}; check_all();
+    input_rs1 = {1'b0, {(XLEN-1){1'b1}}}; input_rs2 = {1'b1, {(XLEN-1){1'b0}}}; check_all();
+    input_base = 1; input_offset = 0; input_rs1 = 1; input_rs2 = 0; input_jalr_sum = 0; input_predicted = 1; input_fall_through = 64'h55; check_all();
+    input_predicted = 2; check_all();
+    input_offset = 1; check_all();
+    input_base = 64'h100; input_offset = 64'h20; input_rs1 = 64'h300; input_rs2 = 64'h400;
+    input_jalr_sum = 64'h777; input_fall_through = 64'h999; input_fall_mismatch = 1;
+    input_predicted = 64'h120; check_all(); input_predicted = 64'h320; check_all();
     for (cases = 0; cases < 1024; cases = cases + 1) begin
-      next_rand(); in_base = rng; next_rand(); in_offset = rng;
-      next_rand(); in_rs1 = rng; next_rand(); in_rs2 = rng;
-      next_rand(); in_predNextPc = rng; next_rand(); in_fallThrough = rng;
-      next_rand(); in_jalrSum = rng; next_rand(); in_fallMismatch = rng[0];
+      next_rand(); input_base = rng; next_rand(); input_offset = rng;
+      next_rand(); input_rs1 = rng; next_rand(); input_rs2 = rng;
+      next_rand(); input_predicted = rng; next_rand(); input_fall_through = rng;
+      next_rand(); input_jalr_sum = rng; next_rand(); input_fall_mismatch = rng[0];
       next_rand(); op = rng % 8;
       if ((cases & 3) != 3) begin
-        in_predNextPc = (op == 0 ? in_rs1 : in_base) + in_offset;
-        in_predNextPc[0] = cases[0];
-        if (cases[1]) in_predNextPc[1] = ~in_predNextPc[1];
+        input_predicted = (op == 0 ? input_rs1 : input_base) + input_offset;
+        input_predicted[0] = cases[0];
+        if (cases[1]) input_predicted[1] = ~input_predicted[1];
       end
       check_op(op);
     end

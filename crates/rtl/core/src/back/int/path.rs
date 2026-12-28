@@ -1,16 +1,16 @@
 use super::{
     Alu, AluStyle, Bru, BruOp, Sysu, SysuOp,
-    alu::{AluInput, AluIo},
-    bru::{BruInput, BruIo},
-    div::{Div, DivInput, DivIo},
-    mul::{Mul, MulInput, MulIo},
+    alu::AluInput,
+    bru::BruInput,
+    div::{Div, DivInput},
+    mul::{Mul, MulInput},
     sysu::{CSR_WIDTH, SysuInput, SysuIo},
 };
 use crate::{CoreConfig, CorePolicy, Xlen, signals};
 use nzea::{
-    Circuit, Field, Generator, Port,
+    Circuit, Field, Generator,
     Type::{self, Bool, Bundle, Clock, UInt},
-    Value, interface, sum_matches, valid,
+    Value, interface, sum_matches, valid, when,
 };
 
 const TAG_WIDTH: u32 = 2;
@@ -80,9 +80,9 @@ fn config_face(cfg: CoreConfig, queued: bool) -> Type {
 interface! {
     pub struct IntPathIo(xlen: Xlen) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         path: Input(int_face(xlen)),
-        mem_drained as "memDrained": Input(Bool),
+        mem_drained: Input(Bool),
         redirect: Output(Bundle(vec![
             Field::aligned("valid", Bool),
             Field::aligned("next_pc", UInt(xlen.width())),
@@ -97,11 +97,11 @@ interface! {
 }
 
 interface! {
-    struct IntPathConfigIo(cfg: CoreConfig, queued: bool) {
+    pub(in crate::back) struct IntPathConfigIo(cfg: CoreConfig, queued: bool) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         path: Input(config_face(cfg, queued)),
-        mem_drained as "memDrained": Input(Bool),
+        mem_drained: Input(Bool),
         redirect: Output(signals::flush(cfg.width())),
         bp_update: Output(signals::bp_update(cfg)),
         resolution: Output(valid(Bool)),
@@ -148,19 +148,19 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     let b = src.index(1);
     let op = slot.field("op");
     let tag = op.bits(payload + tag_width - 1, payload);
-    let is_alu = tag.eq(c.uint(0, tag_width));
-    let is_bru = tag.eq(c.uint(1, tag_width));
+    let is_alu = tag.eq_uint(0);
+    let is_bru = tag.eq_uint(1);
     let is_mul = if shape.has_m {
-        tag.eq(c.uint(2, tag_width))
+        tag.eq_uint(2)
     } else {
         c.uint(0, 1)
     };
     let is_div = if shape.has_m {
-        tag.eq(c.uint(3, tag_width))
+        tag.eq_uint(3)
     } else {
         c.uint(0, 1)
     };
-    let is_sysu = tag.eq(c.uint(if shape.has_m { 4 } else { 2 }, tag_width));
+    let is_sysu = tag.eq_uint(if shape.has_m { 4 } else { 2 });
     let resolved = (issue_valid & issue_first & is_bru).node("branchResolved");
     let step = if shape.has_c {
         slot.field("is_rvc").mux(c.uint(2, width), c.uint(4, width))
@@ -170,7 +170,7 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     let fall = (pc + step).bits(width - 1, 0);
     let early = shape.xlen == Xlen::Rv32 && shape.policy.alu == AluStyle::Carry;
     let unit = Alu(shape.xlen).with_style(shape.policy.alu);
-    let alu = AluIo::instance(&c.instance("alu", &unit.define(c)));
+    let alu = unit.instantiate(c, "alu");
     let alu_in = AluInput::bind(alu.input);
     let alu_op = op.bits(payload - 1, 0);
     // Clearing the RV32 opcode suppresses data without suppressing the JALR adder.
@@ -182,7 +182,7 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     alu_in.a.connect(a);
     alu_in.b.connect(b);
 
-    let bru = BruIo::instance(&c.instance("bru", &Bru(shape.xlen).define(c)));
+    let bru = Bru(shape.xlen).instantiate(c, "bru");
     let bru_in = BruInput::bind(bru.input);
     bru_in.op.connect(op.bits(BruOp::WIDTH - 1, 0));
     bru_in.base.connect(pc);
@@ -202,7 +202,7 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     let jal = BruOp::Jal.is_set(bru_in.op);
     let jalr = BruOp::Jalr.is_set(bru_in.op);
     let rd = slot.field("rd_index");
-    let push = (jal | jalr) & (rd.eq(c.uint(1, 5)) | rd.eq(c.uint(5, 5)));
+    let push = (jal | jalr) & (rd.eq_uint(1) | rd.eq_uint(5));
     let pop = jalr & slot.field("jalr_pop");
     if rtl_common::stat::active() {
         let stats = rtl_common::stat::StatScope::root()
@@ -261,7 +261,7 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     sys_in.rs1.connect(a);
     sys_in.old.connect(b);
     sys_in.csr_type.connect(csr);
-    let fence = is_sysu & sys_op.eq(c.uint(SysuOp::Fence as u64, SysuOp::WIDTH));
+    let fence = is_sysu & sys_op.eq_uint(SysuOp::Fence as u64);
 
     let zero = c.uint(0, width);
     let zero_bit = c.uint(0, 1);
@@ -269,7 +269,7 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     let (serial_done, mul_data, div_data) = if shape.has_m {
         let mul_unit = Mul(shape.xlen, shape.policy.mul);
         let mul_op_width = mul_unit.op_width();
-        let mul = MulIo::instance(&c.instance("mul", &mul_unit.define(c)));
+        let mul = mul_unit.instantiate(c, "mul");
         mul.clock.connect(io.clock);
         mul.reset_n.connect(io.reset_n);
         let mul_in = MulInput::bind(mul.input);
@@ -279,7 +279,7 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
 
         let div_unit = Div(shape.xlen, shape.policy.div);
         let div_op_width = div_unit.op_width();
-        let div = DivIo::instance(&c.instance("div", &div_unit.define(c)));
+        let div = div_unit.instantiate(c, "div");
         div.clock.connect(io.clock);
         div.reset_n.connect(io.reset_n);
         let div_in = DivInput::bind(div.input);
@@ -315,8 +315,8 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     let fast_done = single_cycle & (!fence | io.mem_drained);
     let done = if shape.has_m && !shape.queued {
         let serial_held = domain.reg_init("serialHeld", zero_bit);
-        c.when(issue_first | !issue_valid, || serial_held.connect(zero_bit));
-        c.when(serial_done, || serial_held.connect(one_bit));
+        when(issue_first | !issue_valid, || serial_held.connect(zero_bit));
+        when(serial_done, || serial_held.connect(one_bit));
         issue_valid & (fast_done | serial_done | (serial_held & !issue_first))
     } else {
         issue_valid & fast_done
@@ -396,7 +396,7 @@ impl IntPath {
         ConfiguredIntPath { cfg, queued: false }
     }
 
-    pub(crate) fn for_backend(cfg: crate::CoreConfig) -> impl Generator {
+    pub(in crate::back) fn for_backend(cfg: crate::CoreConfig) -> ConfiguredIntPath {
         ConfiguredIntPath {
             cfg,
             queued: cfg.has_m && cfg.policy.lsq_depth != 0,
@@ -406,13 +406,13 @@ impl IntPath {
 
 impl Generator for IntPath {
     const NAME: &'static str = "IntPath";
+    type Io<'a> = IntPathIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        IntPathIo::ports(self.0)
+    fn parameters(&self) -> Xlen {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
-        let io = IntPathIo::bind(c);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         architecture(
             c,
             PathIo {
@@ -438,20 +438,20 @@ impl Generator for IntPath {
     }
 }
 
-struct ConfiguredIntPath {
+pub(in crate::back) struct ConfiguredIntPath {
     cfg: CoreConfig,
     queued: bool,
 }
 
 impl Generator for ConfiguredIntPath {
     const NAME: &'static str = "IntPath";
+    type Io<'a> = IntPathConfigIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        IntPathConfigIo::ports(self.cfg, self.queued)
+    fn parameters(&self) -> (CoreConfig, bool) {
+        (self.cfg, self.queued)
     }
 
-    fn architecture(&self, c: &Circuit) {
-        let io = IntPathConfigIo::bind(c);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let payload = Alu(self.cfg.xlen).op_width();
         architecture(
             c,

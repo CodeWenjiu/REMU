@@ -1,21 +1,21 @@
 use std::fmt::Write as _;
 
 use nzea::Generator;
-use rtl_cache::{CacheConfig, Replacement, WritePolicy};
+use rtl_cache::{CacheAccess, CacheConfig, Replacement, WritePolicy};
 use rtl_core::{CoreConfig, Xlen};
 use rtl_sim::{SimTile, tile_dpi_sources};
 
 const BASE: u64 = 0x8000_0000;
 const DATA_OFFSET: i32 = 0x400;
 
-fn cache(policy: WritePolicy) -> Option<CacheConfig> {
-    Some(CacheConfig {
+fn cache(access: CacheAccess) -> CacheConfig {
+    CacheConfig {
         sets: 64,
         ways: 4,
         line_bytes: 16,
         replacement: Replacement::Plru,
-        write_policy: policy,
-    })
+        access,
+    }
 }
 
 fn tile(cached: bool, tcm: bool) -> SimTile {
@@ -29,8 +29,8 @@ fn tile(cached: bool, tcm: bool) -> SimTile {
             has_f: false,
         },
         clock_hz: 50_000_000,
-        icache: cached.then(|| cache(WritePolicy::WriteThrough).unwrap()),
-        dcache: cached.then(|| cache(WritePolicy::WriteThrough).unwrap()),
+        icache: cached.then(|| cache(CacheAccess::ReadOnly)),
+        dcache: cached.then(|| cache(CacheAccess::ReadWrite(WritePolicy::WriteThrough))),
         tcm,
     }
 }
@@ -53,7 +53,7 @@ fn sim_tile_lowers_platform_devices_and_shares_dpi_symbols() {
         "finisher",
         "clint",
         "uart16550",
-        "timeReset",
+        "time_reset",
     ] {
         assert!(!header.contains(absent), "top exposes {absent}:\n{header}");
     }

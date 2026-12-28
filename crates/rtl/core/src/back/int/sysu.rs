@@ -1,6 +1,6 @@
 use crate::Xlen;
 use nzea::{
-    Circuit, Generator, Port,
+    Circuit, Generator,
     Type::{Bool, UInt},
     bundle, interface, mux_case,
 };
@@ -30,14 +30,14 @@ bundle! {
     pub(super) struct SysuInput(width: u32) {
         op: UInt(SysuOp::WIDTH),
         rs1: UInt(width),
-        old as "csrRdata": UInt(width),
-        csr_type as "csrType": UInt(CSR_WIDTH),
+        old: UInt(width),
+        csr_type: UInt(CSR_WIDTH),
     }
 }
 
 interface! {
-    pub(super) struct SysuIo(width: u32) {
-        input as "in": Input(SysuInput::ty(width)),
+    pub struct SysuIo(width: u32) {
+        input: Input(SysuInput::ty(width)),
         data: Output(UInt(width)),
         leaves: Output(Bool),
         write: Output(Bool),
@@ -49,31 +49,31 @@ pub struct Sysu(pub Xlen);
 
 impl Generator for Sysu {
     const NAME: &'static str = "Sysu";
+    type Io<'a> = SysuIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        SysuIo::ports(self.0.width())
+    fn parameters(&self) -> u32 {
+        self.0.width()
     }
 
-    fn architecture(&self, c: &Circuit) {
-        self.build(c, false);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
+        self.build(c, io, false);
     }
 }
 
 impl Sysu {
     pub(super) fn define_for<'a>(&self, c: &'a Circuit, has_f: bool) -> nzea::Definition<'a> {
-        c.define(Self::NAME, &self.ports(), |child| self.build(child, has_f))
+        self.define_with(c, |child, io| self.build(child, io, has_f))
     }
 
-    fn build(&self, c: &Circuit, has_f: bool) {
+    fn build<'a>(&self, c: &'a Circuit, io: SysuIo<'a>, has_f: bool) {
         use SysuOp::*;
-        let io = SysuIo::bind(c);
         let SysuInput {
             op,
             rs1,
             old,
             csr_type,
         } = SysuInput::bind(io.input);
-        let is = |kind: SysuOp| op.eq(c.uint(kind as u64, SysuOp::WIDTH));
+        let is = |kind: SysuOp| op.eq_uint(kind as u64);
         let replace = is(Csrrw) | is(Csrrwi);
         let set = is(Csrrs) | is(Csrrsi);
         let clear = is(Csrrc) | is(Csrrci);
@@ -84,10 +84,8 @@ impl Sysu {
             &[(replace, rs1), (set, old | rs1), (clear, old & !rs1)],
         );
         io.data.connect(if has_f {
-            let sd = data.bits(14, 13).eq(c.uint(3, 2));
-            csr_type
-                .eq(c.uint(1, CSR_WIDTH))
-                .mux(sd.cat(data.bits(w - 2, 0)), data)
+            let sd = data.bits(14, 13).eq_uint(3);
+            csr_type.eq_uint(1).mux(sd.cat(data.bits(w - 2, 0)), data)
         } else {
             data
         });

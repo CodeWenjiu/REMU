@@ -1,7 +1,7 @@
 module staged_order #(parameter XLEN = 32, EARLY = 0);
     localparam [XLEN-1:0] A = 'h80000000, IRQ = A + 'h400, WORD_MASK = ~(XLEN/8-1);
     localparam [31:0] BACK = 32'hfe000ee3, NOP = 32'h00000013;
-    reg clock = 0, resetN = 0, fetch = 0, valid = 0, ready = 1, flush = 0, issued = 0, train = 0, taken = 0;
+    reg clock = 0, reset_n = 0, fetch = 0, valid = 0, ready = 1, flush = 0, issued = 0, train = 0, taken = 0;
     reg [XLEN-1:0] restart = A, writer = A, data = 0;
     reg [3:0] epoch = 0, response, branch, younger, stale, resumed;
     wire [3:0] request;
@@ -10,7 +10,7 @@ module staged_order #(parameter XLEN = 32, EARLY = 0);
     wire [1:0] count;
     wire requesting, resp_ready, delivered;
     always #5 clock = ~clock;
-    Ifu dut(.clock(clock), .resetN(resetN), .ibus_req_ready(fetch), .ibus_req_valid(requesting),
+    Ifu dut(.clock(clock), .reset_n(reset_n), .ibus_req_ready(fetch), .ibus_req_valid(requesting),
         .ibus_req_bits_addr(addr), .ibus_req_bits_user(request), .ibus_resp_ready(resp_ready),
         .ibus_resp_valid(valid), .ibus_resp_bits_data(data),
         .ibus_resp_bits_user(response), .ibus_resp_bits_id(1'b0), .redirect_valid(flush),
@@ -79,7 +79,7 @@ module staged_order #(parameter XLEN = 32, EARLY = 0);
 
     initial begin
         repeat (2) @(negedge clock);
-        resetN = 1;
+        reset_n = 1;
         issue_fetch(A, branch);
         check_request(A+4);
         answer(branch, A, BACK, A+4, 0);

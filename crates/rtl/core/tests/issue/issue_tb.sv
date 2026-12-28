@@ -1,7 +1,7 @@
 module tb;
-    reg clock = 0, resetN = 0;
+    reg clock = 0, reset_n = 0;
     reg decoded_valid = 1, moved_ready = 1, operands = 0, permitted = 0;
-    Middle dut(.clock(clock), .resetN(resetN), .decoded_valid(decoded_valid),
+    Middle dut(.clock(clock), .reset_n(reset_n), .decoded_valid(decoded_valid),
                .moved_ready(moved_ready), .redirect_valid(1'b0), .retire_valid(1'b0), .irq(32'b0));
     wire operand_en = dut.stat_core_middle_operand_wait.en;
     wire fp_en = dut.stat_core_middle_fp_wait.en;
@@ -16,7 +16,7 @@ module tb;
         $dumpvars(1, dut);
         #1 clock = 1;
         #1 clock = 0;
-        resetN = 1;
+        reset_n = 1;
         for (integer i = 0; i < 16; i = i + 1) begin
             {decoded_valid, moved_ready, operands, permitted} = i[3:0];
             #1 clock = 1;

@@ -13,6 +13,107 @@ fn files(dir: &Path) -> HashSet<String> {
 }
 
 #[test]
+fn design_and_module_names_share_the_target_option() {
+    let tmp = TempDir::new("cli_targets");
+    let help = run(CLI, &["--help"], tmp.path());
+    assert!(help.contains("alu, bru, sysu, int-path, core, tile, subject, fpga"));
+}
+
+#[test]
+fn module_targets_print_standalone_rtl_even_in_workspace_layout() {
+    let tmp = TempDir::new("cli_modules");
+    for (target, top) in [
+        ("alu", "Alu"),
+        ("bru", "Bru"),
+        ("sysu", "Sysu"),
+        ("int-path", "IntPath"),
+    ] {
+        let rtl = run(
+            CLI,
+            &[
+                "--workspace-layout",
+                "--target",
+                target,
+                "--isa",
+                "riscv64i",
+            ],
+            tmp.path(),
+        );
+        assert!(rtl.contains(&format!("module {top}(")));
+        assert!(rtl.contains("[63:0]"));
+        assert!(!rtl.contains("Dpi"));
+    }
+    assert!(!tmp.path().join("build").exists());
+}
+
+#[test]
+fn integer_path_split_output_includes_the_selected_extensions_without_design_metadata() {
+    let tmp = TempDir::new("cli_int_path");
+    run(
+        CLI,
+        &[
+            "--target",
+            "int-path",
+            "--isa",
+            "riscv64imc",
+            "--flow",
+            "yosys",
+            "--alu",
+            "fast",
+            "--mul",
+            "iterative",
+            "--div",
+            "radix4",
+            "--outDir",
+            "rtl",
+        ],
+        tmp.path(),
+    );
+    let dir = tmp.path().join("rtl");
+    let list = files(&dir);
+    for name in [
+        "IntPath.sv",
+        "Alu.sv",
+        "Bru.sv",
+        "Sysu.sv",
+        "Mul.sv",
+        "Div.sv",
+    ] {
+        assert!(list.contains(name), "missing {name}");
+    }
+    assert!(
+        fs::read_to_string(dir.join("IntPath.sv"))
+            .unwrap()
+            .contains("is_rvc")
+    );
+    assert!(!dir.join("resolved-config.json").exists());
+    assert!(!dir.join("IntPath.stats.toml").exists());
+}
+
+#[test]
+fn alu_bytecode_defaults_to_carry_and_accepts_style_overrides() {
+    let tmp = TempDir::new("cli_alu_bytecode");
+    let bytecode = |args: &[&str]| {
+        let output = std::process::Command::new(CLI)
+            .args(["--target", "alu", "--bytecode"])
+            .args(args)
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.starts_with(b"ML\xefR"));
+        output.stdout
+    };
+    let default = bytecode(&[]);
+    assert_eq!(default, bytecode(&["--alu", "carry"]));
+    assert_ne!(default, bytecode(&["--alu", "fast"]));
+}
+
+#[test]
 fn core_defaults_and_synthesis_outputs_are_separate() {
     let tmp = TempDir::new("cli_core");
     run(CLI, &[], tmp.path());
@@ -60,6 +161,20 @@ fn workspace_layout_reuses_the_design_directory_without_simulation_metadata() {
     run(CLI, &["--workspace-layout", "--target", "fpga"], tmp.path());
     let board = tmp.path().join("build/fpga/lxb_artix7/riscv32i");
     assert!(files(&board).contains("Top.sv"));
+    run(
+        "iverilog",
+        &[
+            "-g2012",
+            "-i",
+            "-t",
+            "null",
+            "-s",
+            "Top",
+            "Top.sv",
+            "BoardLogic.sv",
+        ],
+        &board,
+    );
     for file in [
         "ipfiles.f",
         "xcdfiles.f",

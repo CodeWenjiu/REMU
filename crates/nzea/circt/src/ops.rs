@@ -23,6 +23,20 @@ binary!(BitAnd, bitand, "firrtl.and");
 binary!(BitOr, bitor, "firrtl.or");
 binary!(BitXor, bitxor, "firrtl.xor");
 
+macro_rules! comparison {
+    ($method:ident, $literal:ident, $op:literal) => {
+        #[track_caller]
+        pub fn $method(self, rhs: Self) -> Self {
+            self.binary($op, rhs)
+        }
+
+        #[track_caller]
+        pub fn $literal(self, rhs: u64) -> Self {
+            self.$method(self.uint_like(rhs))
+        }
+    };
+}
+
 impl Not for Value<'_> {
     type Output = Self;
 
@@ -135,30 +149,12 @@ impl Value<'_> {
         self.expr(name, [self, rhs], &[])
     }
 
-    #[track_caller]
-    pub fn eq(self, rhs: Self) -> Self {
-        self.binary("firrtl.eq", rhs)
-    }
-    #[track_caller]
-    pub fn neq(self, rhs: Self) -> Self {
-        self.binary("firrtl.neq", rhs)
-    }
-    #[track_caller]
-    pub fn lt(self, rhs: Self) -> Self {
-        self.binary("firrtl.lt", rhs)
-    }
-    #[track_caller]
-    pub fn leq(self, rhs: Self) -> Self {
-        self.binary("firrtl.leq", rhs)
-    }
-    #[track_caller]
-    pub fn gt(self, rhs: Self) -> Self {
-        self.binary("firrtl.gt", rhs)
-    }
-    #[track_caller]
-    pub fn geq(self, rhs: Self) -> Self {
-        self.binary("firrtl.geq", rhs)
-    }
+    comparison!(eq, eq_uint, "firrtl.eq");
+    comparison!(neq, neq_uint, "firrtl.neq");
+    comparison!(lt, lt_uint, "firrtl.lt");
+    comparison!(leq, leq_uint, "firrtl.leq");
+    comparison!(gt, gt_uint, "firrtl.gt");
+    comparison!(geq, geq_uint, "firrtl.geq");
 
     #[track_caller]
     pub fn mux(self, yes: Self, no: Self) -> Self {

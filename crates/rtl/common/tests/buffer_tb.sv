@@ -1,5 +1,5 @@
 module buffer_tb;
-    bit clock, resetN, flush, issue, accept, reply, take;
+    bit clock, reset_n, flush, issue, accept, reply, take;
     always #5 clock = !clock;
     bit [39:0] request = 40'h123456789a, response = 40'hfedcba9876;
     wire reqReady, reqValid, respReady, respValid, inReady, outValid;
@@ -7,7 +7,7 @@ module buffer_tb;
     wire [31:0] outBits;
 
     BusPipeTest_w32 dut(
-        .clock(clock), .resetN(resetN), .flush_valid(flush), .flush_next_pc(32'b0),
+        .clock(clock), .reset_n(reset_n), .flush_valid(flush), .flush_next_pc(32'b0),
         .ibus_req_valid(issue), .ibus_req_ready(reqReady), .ibus_req_bits_addr(request[39:8]),
         .ibus_req_bits_user(request[7:4]), .ibus_req_bits_id(request[3:0]),
         .fabric_req_valid(reqValid), .fabric_req_ready(accept), .fabric_req_bits_addr(reqOut[39:8]),
@@ -26,7 +26,7 @@ module buffer_tb;
     task automatic step(input bit sendReq, getReq, sendResp, getResp, redirect);
         logic [39:0] consumed;
         @(negedge clock);
-        resetN = 1;
+        reset_n = 1;
         {issue, accept, reply, take, flush} = {sendReq, getReq, sendResp, getResp, redirect};
         @(posedge clock);
         if (reqReady !== (requests.size() < 2) || reqValid !== (requests.size() > 0))
@@ -71,7 +71,7 @@ module buffer_tb;
         step(1, 0, 1, 0, 0);
         step(1, 0, 1, 0, 0);
         @(negedge clock);
-        resetN = 0;
+        reset_n = 0;
         @(posedge clock);
         requests.delete();
         responses.delete();

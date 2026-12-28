@@ -1,4 +1,4 @@
-use crate::{Circuit, Type, Value};
+use crate::{Type, Value};
 
 #[track_caller]
 pub fn mux_case<'a>(default: Value<'a>, cases: &[(Value<'a>, Value<'a>)]) -> Value<'a> {
@@ -42,7 +42,7 @@ pub fn mux_tree<'a>(index: Value<'a>, values: &[Value<'a>]) -> Value<'a> {
 }
 
 #[track_caller]
-pub fn mux_1h<'a>(c: &'a Circuit, select: Value<'a>, values: &[Value<'a>]) -> Value<'a> {
+pub fn mux_1h<'a>(select: Value<'a>, values: &[Value<'a>]) -> Value<'a> {
     assert!(
         !values.is_empty() && select.ty() == Type::UInt(values.len() as u32),
         "expected one select bit per input"
@@ -52,7 +52,7 @@ pub fn mux_1h<'a>(c: &'a Circuit, select: Value<'a>, values: &[Value<'a>]) -> Va
         values.iter().all(|v| v.ty() == Type::UInt(width)),
         "mux_1h inputs must be equal-width UInts"
     );
-    let zero = c.uint(0, width);
+    let zero = values[0].zero();
     fn reduce<'a>(
         select: Value<'a>,
         offset: u32,

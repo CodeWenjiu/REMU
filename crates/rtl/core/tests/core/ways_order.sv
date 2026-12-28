@@ -1,6 +1,6 @@
 module ways_order #(parameter XLEN = 32, PIPE = 0);
     localparam [XLEN-1:0] A = 'h100, B = 'h110, C = 'h120, E = 'h130, D = A | (1 << (XLEN-1));
-    reg clock = 0, resetN = 0;
+    reg clock = 0, reset_n = 0;
     reg [XLEN-1:0] lookup_pc, update_pc, update_target;
     reg update_valid, update_jump;
     wire pred_hit;
@@ -23,7 +23,7 @@ module ways_order #(parameter XLEN = 32, PIPE = 0);
 
     initial begin
         repeat (2) check(A, 0, 0, 0, 0);
-        resetN = 1;
+        reset_n = 1;
         check(A, 0, A, 'h400, 0);
         if (PIPE) begin
             check(A, 0, A, 'h404, 0);
@@ -53,9 +53,9 @@ module ways_order #(parameter XLEN = 32, PIPE = 0);
             check(D, 'h800, 0, 0, 0);
             check(A, 0, 0, 0, 0);
         end
-        resetN = 0;
+        reset_n = 0;
         check(D, 0, 0, 0, 0);
-        resetN = 1;
+        reset_n = 1;
         check(D, 0, 0, 0, 0);
         $display("WAYS_ORDER PASS");
         $finish;

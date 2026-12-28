@@ -437,6 +437,7 @@ name = "nzea"
 version = "0.1.0"
 dependencies = [
  "nzea_circt",
+ "nzea_syntax",
  "nzea_test",
 ]
 
@@ -447,6 +448,15 @@ version = "0.1.0"
 [[package]]
 name = "nzea_macro"
 version = "0.1.0"
+
+[[package]]
+name = "nzea_syntax"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "nzea_test"
@@ -655,6 +665,7 @@ name = "rtl_cache"
 version = "0.1.0"
 dependencies = [
  "nzea",
+ "nzea_macro",
  "nzea_test",
  "rtl_common",
 ]
@@ -665,6 +676,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "nzea",
+ "nzea_macro",
  "nzea_test",
  "rtl_cache",
  "rtl_common",
@@ -721,6 +733,7 @@ name = "rtl_lab"
 version = "0.1.0"
 dependencies = [
  "nzea",
+ "nzea_macro",
  "nzea_test",
 ]
 

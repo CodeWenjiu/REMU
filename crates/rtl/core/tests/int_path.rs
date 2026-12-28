@@ -23,7 +23,7 @@ module tb;
   localparam integer PAYLOAD = (XLEN == 64) ? 15 : 10;
   localparam integer OPW = PAYLOAD + 2;
   localparam [1:0] TAG_ALU = 2'd0, TAG_BRU = 2'd1, TAG_SYSU = 2'd2, TAG_BAD = 2'd3;
-  reg clock, resetN, memDrained;
+  reg clock, reset_n, mem_drained;
   reg path_issue_valid, path_issue_first;
   reg [XLEN-1:0] path_issue_bits_pc, path_issue_bits_next_pc;
   reg [1:0] path_issue_bits_pht_count;
@@ -71,7 +71,7 @@ module tb;
       $display("FAIL %0s op=%b pc=%h next=%h src0=%h src1=%h src2=%h csr=%0d valid=%b first=%b md=%b",
                what, path_issue_bits_op, path_issue_bits_pc, path_issue_bits_next_pc,
                path_issue_bits_src_0, path_issue_bits_src_1, path_issue_bits_src_2,
-               path_issue_bits_csr_type, path_issue_valid, path_issue_first, memDrained);
+               path_issue_bits_csr_type, path_issue_valid, path_issue_first, mem_drained);
       $display("got done=%b data=%h npc=%h ct=%0d cd=%h mret=%b ov=%b ot=%0d od=%h rv=%b rn=%h",
                path_done, path_result_data, path_result_next_pc, path_result_csr_type,
                path_result_csr_data, path_result_is_mret, path_csr_offer_valid,
@@ -137,7 +137,7 @@ module tb;
       csr_rw = sysu_op == 1 || sysu_op == 2 || sysu_op == 4 || sysu_op == 5;
       sysu_write = leaves && (csr_rw ? (path_issue_bits_src_0 != 0) : 1'b1);
       exp_done = path_issue_valid && (tag != TAG_BAD) &&
-        (!((tag == TAG_SYSU) && (sysu_op == 8)) || memDrained);
+        (!((tag == TAG_SYSU) && (sysu_op == 8)) || mem_drained);
       exp_data = tag == TAG_ALU ? alu_data : (tag == TAG_SYSU ? path_issue_bits_src_1 : fall);
       exp_next = (tag == TAG_BRU && bru_taken) ? bru_target : fall;
       csr_we = (tag == TAG_SYSU) && sysu_write;
@@ -167,7 +167,7 @@ module tb;
   endtask
 
   initial begin
-    clock = 0; resetN = 0; memDrained = 0;
+    clock = 0; reset_n = 0; mem_drained = 0;
     path_issue_valid = 0; path_issue_first = 0;
     path_issue_bits_pc = 0; path_issue_bits_next_pc = 0; path_issue_bits_pht_count = 0;
     path_issue_bits_backend = 0; path_issue_bits_op = 0; path_issue_bits_rd_index = 0;
@@ -175,7 +175,7 @@ module tb;
     path_issue_bits_src_0 = 0; path_issue_bits_src_1 = 0; path_issue_bits_src_2 = 0;
     @(posedge clock); #1;
     check_bp_valid(0);
-    @(negedge clock); resetN = 1;
+    @(negedge clock); reset_n = 1;
 
     path_issue_valid = 1; path_issue_first = 1;
     path_issue_bits_pc = 64'h100; path_issue_bits_next_pc = 1;
@@ -211,7 +211,7 @@ module tb;
     check_bp_bits(64'h200, 64'h240, 1'b1, 2'b01);
 
     @(negedge clock);
-    resetN = 0;
+    reset_n = 0;
     check_comb();
     check_bp_valid(1);
     check_bp_bits(64'h200, 64'h240, 1'b1, 2'b01);
@@ -219,7 +219,7 @@ module tb;
     check_bp_valid(0);
     check_bp_bits(64'h200, 64'h240, 1'b1, 2'b01);
     @(negedge clock);
-    resetN = 1; path_issue_valid = 0; path_issue_first = 0;
+    reset_n = 1; path_issue_valid = 0; path_issue_first = 0;
     @(posedge clock); #1;
     check_bp_valid(0);
     check_bp_bits(64'h200, 64'h240, 1'b1, 2'b01);
@@ -265,7 +265,7 @@ module tb;
     @(posedge clock); #1;
 
     @(negedge clock);
-    memDrained = 0;
+    mem_drained = 0;
     path_issue_bits_pc = 64'h500;
     path_issue_bits_op = make_op(TAG_SYSU, 9);
     path_issue_bits_csr_type = 0;
@@ -276,9 +276,9 @@ module tb;
     @(negedge clock);
     path_issue_bits_pc = 64'h540;
     path_issue_bits_op = make_op(TAG_SYSU, 8);
-    memDrained = 0;
+    mem_drained = 0;
     check_comb();
-    memDrained = 1;
+    mem_drained = 1;
     check_comb();
     @(posedge clock); #1;
 

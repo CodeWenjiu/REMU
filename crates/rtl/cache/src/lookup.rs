@@ -1,4 +1,4 @@
-use nzea::{Circuit, Value, mux_case, mux_tree};
+use nzea::{Value, mux_case, mux_tree};
 
 use super::config::{AddrRange, CacheConfig, CacheParameter, log2_ceil};
 
@@ -20,61 +20,46 @@ pub(crate) struct Stage<'a> {
     pub word: Value<'a>,
 }
 
-pub(crate) fn addr_view<'a>(
-    c: &'a Circuit,
-    cfg: &CacheConfig,
-    addr_width: u32,
-    data_width: u32,
-    addr: Value<'a>,
-) -> View<'a> {
+pub(crate) fn addr_view<'a>(parameter: &CacheParameter, addr: Value<'a>) -> View<'a> {
+    let cfg = &parameter.config;
+    let addr_width = parameter.addr_width;
+    let data_width = parameter.data_width;
     let index_bits = cfg.index_bits();
     let offset_bits = cfg.offset_bits();
     let byte_bits = log2_ceil(data_width / 8);
     let tag = addr.bits(addr_width - 1, index_bits + offset_bits);
     let set = addr.bits(index_bits + offset_bits - 1, offset_bits);
     let word = if cfg.word_off_bits(data_width) == 0 {
-        c.uint(0, 1)
+        addr.circuit().uint(0, 1)
     } else {
         addr.bits(offset_bits - 1, byte_bits)
     };
     View { tag, set, word }
 }
 
-pub(crate) fn line_base<'a>(
-    c: &'a Circuit,
-    cfg: &CacheConfig,
-    _addr_width: u32,
-    _data_width: u32,
+pub(crate) fn refill_addr<'a>(
+    parameter: &CacheParameter,
     view: View<'a>,
+    cacheable: Value<'a>,
 ) -> Value<'a> {
-    view.tag.cat(view.set).cat(c.uint(0, cfg.offset_bits()))
-}
-
-pub(crate) fn word_aligned<'a>(
-    c: &'a Circuit,
-    cfg: &CacheConfig,
-    _addr_width: u32,
-    data_width: u32,
-    view: View<'a>,
-) -> Value<'a> {
-    let mut aligned = view.tag.cat(view.set);
-    if cfg.word_off_bits(data_width) > 0 {
-        aligned = aligned.cat(view.word);
+    let cfg = &parameter.config;
+    let c = view.tag.circuit();
+    let base = view.tag.cat(view.set);
+    let line = base.cat(c.uint(0, cfg.offset_bits()));
+    let mut word = base;
+    if cfg.word_off_bits(parameter.data_width) > 0 {
+        word = word.cat(view.word);
     }
-    let byte_bits = log2_ceil(data_width / 8);
+    let byte_bits = log2_ceil(parameter.data_width / 8);
     if byte_bits > 0 {
-        aligned = aligned.cat(c.uint(0, byte_bits));
+        word = word.cat(c.uint(0, byte_bits));
     }
-    aligned
+    cacheable.mux(line, word)
 }
 
-pub(crate) fn cacheable<'a>(
-    c: &'a Circuit,
-    addr_width: u32,
-    addr: Value<'a>,
-    ranges: &[AddrRange],
-) -> Value<'a> {
-    let mut hit = c.uint(0, 1);
+fn cacheable<'a>(addr: Value<'a>, ranges: &[AddrRange]) -> Value<'a> {
+    let addr_width = addr.width();
+    let mut hit = addr.circuit().uint(0, 1);
     for range in ranges {
         let base = range.base;
         let end = range.end_exclusive();
@@ -83,15 +68,15 @@ pub(crate) fn cacheable<'a>(
             if base >= limit {
                 continue;
             }
-            let above = addr.geq(c.uint(base, addr_width));
+            let above = addr.geq_uint(base);
             let cond = if end >= limit {
                 above
             } else {
-                above & addr.lt(c.uint(end, addr_width))
+                above & addr.lt_uint(end)
             };
             hit = hit | cond;
         } else {
-            let cond = addr.geq(c.uint(base, addr_width)) & addr.lt(c.uint(end, addr_width));
+            let cond = addr.geq_uint(base) & addr.lt_uint(end);
             hit = hit | cond;
         }
     }
@@ -112,11 +97,11 @@ pub(crate) fn row_words<'a>(cfg: &CacheConfig, data_width: u32, row: Value<'a>) 
         .collect()
 }
 
-pub(crate) fn concat_low_first<'a>(values: &[Value<'a>]) -> Value<'a> {
-    assert!(!values.is_empty());
-    values[1..]
-        .iter()
-        .fold(values[0], |low, &high| high.cat(low))
+pub(crate) fn concat_low_first<'a>(values: impl IntoIterator<Item = Value<'a>>) -> Value<'a> {
+    values
+        .into_iter()
+        .reduce(|low, high| high.cat(low))
+        .expect("cannot concatenate an empty sequence")
 }
 
 fn hits<'a>(
@@ -131,7 +116,8 @@ fn hits<'a>(
         .collect()
 }
 
-fn way_of<'a>(c: &'a Circuit, cfg: &CacheConfig, hits: &[Value<'a>]) -> Value<'a> {
+fn way_of<'a>(cfg: &CacheConfig, hits: &[Value<'a>]) -> Value<'a> {
+    let c = hits[0].circuit();
     let way_bits = cfg.way_bits();
     let cases: Vec<_> = hits
         .iter()
@@ -160,7 +146,6 @@ fn word_of<'a>(
 }
 
 pub(crate) fn stage<'a>(
-    c: &'a Circuit,
     parameter: &CacheParameter,
     addr: Value<'a>,
     rows: &[Value<'a>],
@@ -169,16 +154,16 @@ pub(crate) fn stage<'a>(
     let cfg = &parameter.config;
     let addr_width = parameter.addr_width;
     let data_width = parameter.data_width;
-    let view = addr_view(c, cfg, addr_width, data_width, addr);
+    let view = addr_view(parameter, addr);
     let tag = view.tag;
-    let cacheable_hit = cacheable(c, addr_width, addr, &parameter.cacheable);
+    let cacheable_hit = cacheable(addr, &parameter.cacheable);
     let hit_ways = hits(cfg, addr_width, rows, vd, tag);
     let hit = hit_ways
         .iter()
-        .fold(c.uint(0, 1), |acc, &line_hit| acc | line_hit)
+        .fold(cacheable_hit.zero(), |acc, &line_hit| acc | line_hit)
         & cacheable_hit;
     let miss = !hit;
-    let way = way_of(c, cfg, &hit_ways);
+    let way = way_of(cfg, &hit_ways);
     let word = word_of(cfg, addr_width, data_width, rows, way, view.word);
     Stage {
         view,

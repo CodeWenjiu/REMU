@@ -1,8 +1,8 @@
 use crate::fabric::LiteBus;
 use nzea::{
-    Circuit, Generator, Port,
+    Circuit, Generator,
     Type::{Bool, Clock},
-    interface,
+    interface, when,
 };
 
 pub const NEAR_REQ_PAYLOAD: &str = "nearReqPayload";
@@ -62,8 +62,8 @@ impl LiteBusCdcParameter {
 
 interface! {
     pub struct LiteBusCdcIo(p: LiteBusCdcParameter) {
-        near_clock as "nearClock": Input(Clock),
-        near_reset_n as "nearResetN": Input(Bool),
+        near_clock: Input(Clock),
+        near_reset_n: Input(Bool),
         near: Input(crate::signals::lite_bus_with_data(
             p.addr_width,
             p.data_width,
@@ -71,8 +71,8 @@ interface! {
             p.id_width,
             true,
         )),
-        far_clock as "farClock": Input(Clock),
-        far_reset_n as "farResetN": Input(Bool),
+        far_clock: Input(Clock),
+        far_reset_n: Input(Bool),
         far: Output(crate::signals::lite_bus_with_data(
             p.addr_width,
             p.data_width,
@@ -87,16 +87,18 @@ pub struct LiteBusCdc(pub LiteBusCdcParameter);
 
 impl Generator for LiteBusCdc {
     const NAME: &'static str = "LiteBusCdc";
+    type Io<'a> = LiteBusCdcIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        self.0.validate();
-        LiteBusCdcIo::ports(self.0)
+    fn parameters(&self) -> LiteBusCdcParameter {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn validate_parameters(&self) {
+        self.0.validate();
+    }
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        p.validate();
-        let io = LiteBusCdcIo::bind(c);
         let zero = c.uint(0, 1);
         let one = c.uint(1, 1);
 
@@ -127,7 +129,7 @@ impl Generator for LiteBusCdc {
 
         near.req.ready.connect(!near_outstanding & !near_resp_valid);
         let near_req_fire = near.req.valid & near.req.ready;
-        c.when(near_req_fire, || {
+        when(near_req_fire, || {
             near_req_payload.connect(near.req.bits);
             near_req_toggle.connect(!near_req_toggle);
             near_outstanding.connect(one);
@@ -143,7 +145,7 @@ impl Generator for LiteBusCdc {
         }
         let far_req_last = *far_req_sync.last().unwrap();
         let far_req_changed = far_req_last.neq(far_req_seen);
-        c.when(far_req_changed, || {
+        when(far_req_changed, || {
             far_req_held.connect(near_req_payload);
             far_req_seen.connect(far_req_last);
             far_req_pending.connect(one);
@@ -153,12 +155,12 @@ impl Generator for LiteBusCdc {
         far.req.bits.connect(far_req_held);
         far.resp.ready.connect(one);
         let far_req_fire = far.req.valid & far.req.ready;
-        c.when(far_req_fire, || {
+        when(far_req_fire, || {
             far_req_pending.connect(zero);
             far_req_accepted.connect(one);
         });
         let far_resp_fire = far_req_accepted & far.resp.valid;
-        c.when(far_resp_fire, || {
+        when(far_resp_fire, || {
             far_resp_held.connect(far.resp.bits);
             far_resp_toggle.connect(!far_resp_toggle);
             far_req_accepted.connect(zero);
@@ -174,7 +176,7 @@ impl Generator for LiteBusCdc {
         }
         let near_resp_last = *near_resp_sync.last().unwrap();
         let near_resp_changed = near_resp_last.neq(near_resp_seen);
-        c.when(near_resp_changed, || {
+        when(near_resp_changed, || {
             near_resp_held.connect(far_resp_held);
             near_resp_seen.connect(near_resp_last);
             near_resp_valid.connect(one);
@@ -184,6 +186,6 @@ impl Generator for LiteBusCdc {
         near.resp.valid.connect(near_resp_valid);
         near.resp.bits.connect(near_resp_held);
         let near_resp_fire = near.resp.valid & near.resp.ready;
-        c.when(near_resp_fire, || near_resp_valid.connect(zero));
+        when(near_resp_fire, || near_resp_valid.connect(zero));
     }
 }

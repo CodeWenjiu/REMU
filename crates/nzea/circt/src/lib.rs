@@ -13,7 +13,7 @@ use std::rc::Rc;
 pub use domain::Domain;
 pub use memory::{Memory, ReadPort, WritePort};
 pub use types::{Field, Port, Type, UIntPort};
-pub use when::When;
+pub use when::{When, when};
 
 pub struct Circuit {
     module: Rc<native::Module>,
@@ -31,11 +31,13 @@ pub struct Instance<'a> {
 }
 
 impl<'a> Instance<'a> {
+    pub fn optional_signal(&self, name: &str) -> Option<Value<'a>> {
+        self.ports.get(name).copied()
+    }
+
     #[track_caller]
     pub fn signal(&self, name: &str) -> Value<'a> {
-        *self
-            .ports
-            .get(name)
+        self.optional_signal(name)
             .unwrap_or_else(|| panic!("unknown instance port {name}"))
     }
 }
@@ -177,6 +179,12 @@ impl Circuit {
         self.port(self.interface.index(name))
     }
 
+    pub fn optional_signal(&self, name: &str) -> Option<Value<'_>> {
+        self.interface
+            .find_index(name)
+            .map(|index| self.port(index))
+    }
+
     #[track_caller]
     pub fn uint(&self, value: u64, width: u32) -> Value<'_> {
         assert!(
@@ -253,13 +261,48 @@ impl Circuit {
     }
 }
 
-impl Value<'_> {
+impl<'a> Value<'a> {
+    #[track_caller]
+    pub fn circuit(self) -> &'a Circuit {
+        self.circuit.check(self);
+        self.circuit
+    }
+
     pub fn ty(self) -> Type {
         native::type_of(self.raw)
     }
 
     pub fn width(self) -> u32 {
         self.ty().width()
+    }
+
+    #[track_caller]
+    pub fn uint_like(self, value: u64) -> Self {
+        let c = self.circuit();
+        let Type::UInt(width) = self.ty() else {
+            panic!("uint_like requires a UInt");
+        };
+        c.uint(value, width)
+    }
+
+    #[track_caller]
+    fn small_literal(self, value: u8) -> Self {
+        let c = self.circuit();
+        match self.ty() {
+            Type::UInt(width) => c.uint(value.into(), width),
+            Type::SInt(width) => c.sint(value.into(), width),
+            _ => panic!("expected a UInt or SInt for an integer literal"),
+        }
+    }
+
+    #[track_caller]
+    pub fn zero(self) -> Self {
+        self.small_literal(0)
+    }
+
+    #[track_caller]
+    pub fn one(self) -> Self {
+        self.small_literal(1)
     }
 
     #[track_caller]

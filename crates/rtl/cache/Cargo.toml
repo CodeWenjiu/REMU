@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 nzea.workspace = true
+nzea_macro.workspace = true
 rtl_common.workspace = true
 
 [dev-dependencies]

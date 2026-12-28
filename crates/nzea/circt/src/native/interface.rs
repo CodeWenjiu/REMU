@@ -37,11 +37,13 @@ impl Interface {
         }
     }
 
+    pub(crate) fn find_index(&self, name: &str) -> Option<usize> {
+        self.indices.get(name).copied()
+    }
+
     #[track_caller]
     pub(crate) fn index(&self, name: &str) -> usize {
-        *self
-            .indices
-            .get(name)
+        self.find_index(name)
             .unwrap_or_else(|| panic!("unknown port {name} on {}", self.name))
     }
 }

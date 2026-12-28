@@ -1,4 +1,6 @@
-use super::Target;
+use crate::{Isa, invalid, require_unset, target::DesignTarget};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
+use nzea_macro::require;
 use rtl_core::{
     BpuConfig, BypassLevel, CorePolicy, Direction, Predecode, TaggedTable, TargetPolicy,
     back::int::{AluStyle, DivStyle, MulStyle},
@@ -22,7 +24,7 @@ impl Profile {
             "ppa" => Ok(Self::Ppa),
             "freq" => Ok(Self::Freq),
             "ipc" => Ok(Self::Ipc),
-            _ => Err(bpu_error(format!(
+            _ => Err(invalid(format!(
                 "unknown profile '{token}'; known: baseline, area, ppa, freq, ipc"
             ))),
         }
@@ -39,16 +41,62 @@ impl Profile {
     }
 }
 
+fn styles<T: Copy + Send + Sync + 'static, const N: usize>(
+    options: [(&'static str, T); N],
+) -> impl TypedValueParser<Value = T> {
+    PossibleValuesParser::new(options.map(|(name, _)| name))
+        .map(move |name| options.iter().find(|(key, _)| *key == name).unwrap().1)
+}
+
+#[derive(clap::Args)]
+pub(super) struct IntegerArgs {
+    #[arg(long, value_parser = styles([
+        ("compact", AluStyle::Compact),
+        ("carry", AluStyle::Carry),
+        ("fast", AluStyle::Fast),
+    ]))]
+    pub(super) alu: Option<AluStyle>,
+    #[arg(long, value_parser = styles([
+        ("balanced", MulStyle::Balanced),
+        ("deep-pipe", MulStyle::DeepPipe),
+        ("dsp", MulStyle::Dsp),
+        ("iterative", MulStyle::Iterative),
+    ]))]
+    mul: Option<MulStyle>,
+    #[arg(long, value_parser = styles([
+        ("restoring1b", DivStyle::Restoring1b),
+        ("early-out", DivStyle::EarlyOut),
+        ("radix4", DivStyle::Radix4),
+    ]))]
+    div: Option<DivStyle>,
+}
+
+impl IntegerArgs {
+    pub(super) fn validate(&self, has_alu: bool, has_m: bool) -> io::Result<()> {
+        require!(
+            has_alu || self.alu.is_none(),
+            invalid("--alu requires a target containing an ALU")
+        );
+        require!(
+            has_m || (self.mul.is_none() && self.div.is_none()),
+            invalid("--mul and --div require an M-enabled integer path")
+        );
+        Ok(())
+    }
+
+    pub(super) fn apply(&self, policy: &mut CorePolicy) {
+        policy.alu = self.alu.unwrap_or(policy.alu);
+        policy.mul = self.mul.unwrap_or(policy.mul);
+        policy.div = self.div.unwrap_or(policy.div);
+    }
+}
+
 #[derive(clap::Args)]
 pub(super) struct PolicyArgs {
-    #[arg(long, value_name = "baseline|area|ppa|freq|ipc")]
-    profile: Option<String>,
-    #[arg(long, value_parser = ["compact", "carry", "fast"])]
-    alu: Option<String>,
-    #[arg(long, value_parser = ["balanced", "deep-pipe", "dsp", "iterative"])]
-    mul: Option<String>,
-    #[arg(long, value_parser = ["restoring1b", "early-out", "radix4"])]
-    div: Option<String>,
+    #[arg(long, value_name = "baseline|area|ppa|freq|ipc", value_parser = Profile::parse)]
+    profile: Option<Profile>,
+    #[command(flatten)]
+    integer: IntegerArgs,
     #[arg(long, value_parser = ["execute", "commit", "none"])]
     bypass: Option<String>,
     #[arg(long, alias = "lsqDepth", value_name = "0|2|4|8")]
@@ -75,116 +123,57 @@ pub(super) struct PolicyArgs {
 
 impl PolicyArgs {
     pub(super) fn profile_name(&self) -> &str {
-        match self.profile.as_deref() {
-            None => Profile::Baseline.name(),
-            Some(token) => Profile::parse(token)
-                .map(Profile::name)
-                .unwrap_or_else(|_| Profile::Baseline.name()),
-        }
+        self.profile.unwrap_or(Profile::Baseline).name()
     }
 
-    pub(super) fn resolve(
-        &self,
-        target: Target,
-        has_m: bool,
-        has_c: bool,
-    ) -> io::Result<CorePolicy> {
-        let invalid = |s| io::Error::new(io::ErrorKind::InvalidInput, s);
-        let profile = match self.profile.as_deref() {
-            None => Profile::Baseline,
-            Some(token) => Profile::parse(token)?,
-        };
-        let cpu = matches!(target, Target::Core | Target::Tile | Target::Fpga);
-        if profile != Profile::Baseline && !cpu {
-            return Err(invalid("--profile requires a processor target"));
-        }
-        if !cpu
-            && (self.bypass.is_some()
-                || self.lsq_depth.is_some()
-                || self.bpu.is_some()
-                || self.power.is_some()
-                || self.csr_path.is_some()
-                || self.mem.is_some()
-                || self.fpu.is_some()
-                || self.issue.is_some())
-        {
-            return Err(invalid(
-                "bypass, LSQ, BPU, power, CSR, mem, FPU and issue require a processor target",
-            ));
-        }
-        if (self.mul.is_some() || self.div.is_some())
-            && (!has_m || !(cpu || target == Target::IntPath))
-        {
-            return Err(invalid("mul and div require an M-enabled integer path"));
-        }
-        if self.alu.is_some() && !(cpu || matches!(target, Target::Alu | Target::IntPath)) {
-            return Err(invalid("alu requires a target containing an ALU"));
-        }
-        let mut policy = profile_preset(profile)?;
-        if !cpu {
-            policy.alu = AluStyle::Carry;
-        }
-        if let Some(alu) = self.alu.as_deref() {
-            policy.alu = match alu {
-                "compact" => AluStyle::Compact,
-                "carry" => AluStyle::Carry,
-                "fast" => AluStyle::Fast,
-                other => {
-                    return Err(bpu_error(format!(
-                        "unknown alu style '{other}'; known: compact, carry, fast"
-                    )));
-                }
-            };
-        }
-        if let Some(mul) = self.mul.as_deref() {
-            policy.mul = match mul {
-                "balanced" => MulStyle::Balanced,
-                "deep-pipe" => MulStyle::DeepPipe,
-                "dsp" => MulStyle::Dsp,
-                "iterative" => MulStyle::Iterative,
-                other => {
-                    return Err(bpu_error(format!(
-                        "unknown mul style '{other}'; known: balanced, deep-pipe, dsp, iterative"
-                    )));
-                }
-            };
-        }
-        if let Some(div) = self.div.as_deref() {
-            policy.div = match div {
-                "restoring1b" => DivStyle::Restoring1b,
-                "early-out" => DivStyle::EarlyOut,
-                "radix4" => DivStyle::Radix4,
-                other => {
-                    return Err(bpu_error(format!(
-                        "unknown div style '{other}'; known: restoring1b, early-out, radix4"
-                    )));
-                }
-            };
-        }
+    pub(super) fn integer_only(&self) -> io::Result<&IntegerArgs> {
+        require_unset(
+            &[
+                (
+                    "--profile",
+                    self.profile.is_some_and(|p| p != Profile::Baseline),
+                ),
+                ("--front", self.front.is_some()),
+                ("--bypass", self.bypass.is_some()),
+                ("--lsq-depth", self.lsq_depth.is_some()),
+                ("--bpu", self.bpu.is_some()),
+                ("--power", self.power.is_some()),
+                ("--csrPath", self.csr_path.is_some()),
+                ("--mem", self.mem.is_some()),
+                ("--fpu", self.fpu.is_some()),
+                ("--issue", self.issue.is_some()),
+            ],
+            "a processor target",
+        )?;
+        Ok(&self.integer)
+    }
+
+    pub(super) fn resolve(&self, target: DesignTarget, isa: Isa) -> io::Result<CorePolicy> {
+        let has_m = isa.has_m();
+        let has_c = isa.has_c();
+        self.integer.validate(true, has_m)?;
+        let mut policy = profile_preset(self.profile.unwrap_or(Profile::Baseline))?;
+        self.integer.apply(&mut policy);
         if let Some(bypass) = self.bypass.as_deref() {
             policy.bypass = match bypass {
                 "none" => BypassLevel::None,
                 "commit" => BypassLevel::Commit,
                 "execute" => BypassLevel::Execute,
                 other => {
-                    return Err(bpu_error(format!(
+                    return Err(invalid(format!(
                         "unknown bypass level '{other}'; known: none, commit, execute"
                     )));
                 }
             };
         }
         if let Some(depth) = self.lsq_depth {
-            if !(depth == 0 || (depth >= 2 && depth.is_power_of_two())) {
-                return Err(invalid(
-                    "LSQ depth must be 0 or a power of two of at least 2",
-                ));
-            }
+            require!(
+                valid_depth(depth),
+                invalid("LSQ depth must be 0 or a power of two of at least 2")
+            );
             policy.lsq_depth = depth;
         }
         if let Some(front) = &self.front {
-            if !cpu {
-                return Err(invalid("--front requires a processor target"));
-            }
             policy.ibuf_depth = parse_front(front)?;
         }
         policy.bpu = match self.bpu.as_deref().map(str::trim) {
@@ -211,7 +200,7 @@ impl PolicyArgs {
         if let Some(issue) = self.issue.as_deref() {
             parse_issue(issue)?;
         }
-        if target == Target::Fpga {
+        if target == DesignTarget::Fpga {
             policy.alu = AluStyle::Carry;
             if policy.mul == MulStyle::Balanced && has_m {
                 policy.mul = MulStyle::Dsp;
@@ -225,14 +214,14 @@ impl PolicyArgs {
                 policy.lsu_format_in_lsu = false;
             }
         }
-        if policy.store_buffer_depth > 0 && policy.lsq_depth == 0 {
-            return Err(invalid(
-                "store buffer requires a completion queue (lsqDepth > 0)",
-            ));
-        }
-        if has_c && policy.ibuf_depth != 0 {
-            return Err(invalid("compressed fetch requires a coupled frontend"));
-        }
+        require!(
+            policy.store_buffer_depth == 0 || policy.lsq_depth > 0,
+            invalid("store buffer requires a completion queue (lsqDepth > 0)")
+        );
+        require!(
+            !has_c || policy.ibuf_depth == 0,
+            invalid("compressed fetch requires a coupled frontend")
+        );
         Ok(policy)
     }
 
@@ -290,6 +279,10 @@ fn profile_preset(profile: Profile) -> io::Result<CorePolicy> {
     })
 }
 
+fn valid_depth(depth: u32) -> bool {
+    depth == 0 || (depth >= 2 && depth.is_power_of_two())
+}
+
 fn parse_front(token: &str) -> io::Result<u32> {
     let norm = token.trim().to_ascii_lowercase();
     if norm == "coupled" || norm == "ibuf0" {
@@ -298,15 +291,16 @@ fn parse_front(token: &str) -> io::Result<u32> {
     if let Some(depth) = norm.strip_prefix("ibuf") {
         let depth = depth
             .parse::<u32>()
-            .map_err(|_| bpu_error(format!("bad ibuf depth '{token}'")))?;
-        if depth == 0 || (depth >= 2 && depth.is_power_of_two()) {
-            return Ok(depth);
-        }
-        return Err(bpu_error(format!(
-            "ibufDepth must be 0 or a power of two >= 2, got {depth}"
-        )));
+            .map_err(|_| invalid(format!("bad ibuf depth '{token}'")))?;
+        require!(
+            valid_depth(depth),
+            invalid(format!(
+                "ibufDepth must be 0 or a power of two >= 2, got {depth}"
+            ))
+        );
+        return Ok(depth);
     }
-    Err(bpu_error(format!(
+    Err(invalid(format!(
         "invalid front policy '{token}', expected coupled or ibuf<2|4|8>"
     )))
 }
@@ -315,7 +309,7 @@ fn parse_power(token: &str) -> io::Result<bool> {
     match token.trim().to_ascii_lowercase().as_str() {
         "none" | "false" | "off" => Ok(false),
         "isolate" | "true" | "on" => Ok(true),
-        other => Err(bpu_error(format!(
+        other => Err(invalid(format!(
             "unknown power policy '{other}'; known: none, isolate"
         ))),
     }
@@ -325,7 +319,7 @@ fn parse_csr_path(token: &str) -> io::Result<bool> {
     match token.trim().to_ascii_lowercase().as_str() {
         "per-entry" | "perentry" => Ok(true),
         "sideband" => Ok(false),
-        _ => Err(bpu_error(format!(
+        _ => Err(invalid(format!(
             "unknown csr path '{token}'; known: per-entry, sideband"
         ))),
     }
@@ -340,24 +334,25 @@ fn parse_mem(token: &str) -> io::Result<(u32, bool)> {
                 .strip_prefix("sb")
                 .unwrap_or_default()
                 .parse::<u32>()
-                .map_err(|_| bpu_error(format!("bad store buffer depth '{sb}'")))?;
+                .map_err(|_| invalid(format!("bad store buffer depth '{sb}'")))?;
             let lsu = match *fmt {
                 "lsu" => true,
                 "cq" => false,
                 other => {
-                    return Err(bpu_error(format!(
+                    return Err(invalid(format!(
                         "unknown lsu format location '{other}'; known: lsu, cq"
                     )));
                 }
             };
-            if !(depth == 0 || (depth >= 2 && depth.is_power_of_two())) {
-                return Err(bpu_error(format!(
+            require!(
+                valid_depth(depth),
+                invalid(format!(
                     "storeBufferDepth must be 0 or a power of two >= 2, got {depth}"
-                )));
-            }
+                ))
+            );
             Ok((depth, lsu))
         }
-        _ => Err(bpu_error(format!(
+        _ => Err(invalid(format!(
             "invalid mem policy '{token}', expected sb<0|2|4>:<lsu|cq>"
         ))),
     }
@@ -367,7 +362,7 @@ fn parse_fpu(token: &str) -> io::Result<bool> {
     match token.trim().to_ascii_lowercase().as_str() {
         "serial" => Ok(false),
         "pipelined" => Ok(true),
-        _ => Err(bpu_error(format!(
+        _ => Err(invalid(format!(
             "unknown fpu style '{token}'; known: serial, pipelined"
         ))),
     }
@@ -377,7 +372,7 @@ fn parse_issue(token: &str) -> io::Result<()> {
     if token.trim().eq_ignore_ascii_case("single") {
         Ok(())
     } else {
-        Err(bpu_error(format!(
+        Err(invalid(format!(
             "unknown issue policy '{token}'; known: single"
         )))
     }
@@ -514,15 +509,11 @@ const BPU_OPTIONS: [&str; 17] = [
     "history",
 ];
 
-fn bpu_error(message: impl Into<String>) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message.into())
-}
-
 fn bpu_size(text: &str) -> io::Result<u32> {
     text.parse::<u32>()
         .ok()
         .filter(|value| value.is_power_of_two() && (2..=4096).contains(value))
-        .ok_or_else(|| bpu_error("BPU sizes must be powers of two from 2 to 4096"))
+        .ok_or_else(|| invalid("BPU sizes must be powers of two from 2 to 4096"))
 }
 
 fn bpu_choice(
@@ -540,7 +531,7 @@ fn bpu_choice(
         .copied()
         .find(|&(name, _)| name == text)
         .map(|(_, value)| value)
-        .ok_or_else(|| bpu_error(message))
+        .ok_or_else(|| invalid(message))
 }
 
 fn bpu_storage(options: &HashMap<String, &str>, key: &str, default: bool) -> io::Result<bool> {
@@ -548,7 +539,7 @@ fn bpu_storage(options: &HashMap<String, &str>, key: &str, default: bool) -> io:
         None => Ok(default),
         Some("regs") => Ok(true),
         Some("ram") => Ok(false),
-        Some(_) => Err(bpu_error(format!("{key} must be regs or ram"))),
+        Some(_) => Err(invalid(format!("{key} must be regs or ram"))),
     }
 }
 
@@ -559,7 +550,7 @@ fn bpu_predecode(options: &HashMap<String, &str>) -> io::Result<Predecode> {
         Some("jal") => Ok(Predecode::Jal),
         Some("pair") => Ok(Predecode::Pair),
         Some("both") => Ok(Predecode::Both),
-        Some(_) => Err(bpu_error("predecode must be off, jal, pair or both")),
+        Some(_) => Err(invalid("predecode must be off, jal, pair or both")),
     }
 }
 
@@ -572,7 +563,7 @@ fn bpu_target_policy(
         Some("shared") => Ok(TargetPolicy::Shared),
         Some("split") => Ok(TargetPolicy::Split),
         Some("conditional") => Ok(TargetPolicy::Conditional),
-        Some(_) => Err(bpu_error("targets must be shared, split or conditional")),
+        Some(_) => Err(invalid("targets must be shared, split or conditional")),
     }
 }
 
@@ -581,16 +572,19 @@ fn bpu_options<'a>(fields: impl Iterator<Item = &'a str>) -> io::Result<HashMap<
     for modifier in fields {
         let mut parts = modifier.split(':');
         let (Some(key), Some(value), None) = (parts.next(), parts.next(), parts.next()) else {
-            return Err(bpu_error(format!("malformed bpu modifier '{modifier}'")));
+            return Err(invalid(format!("malformed bpu modifier '{modifier}'")));
         };
-        if !BPU_OPTIONS.contains(&key) {
-            return Err(bpu_error(format!(
+        require!(
+            BPU_OPTIONS.contains(&key),
+            invalid(format!(
                 "unknown bpu option '{key}' (unsupported by the native BPU)"
-            )));
-        }
-        if options.insert(key.to_owned(), value).is_some() {
-            return Err(bpu_error(format!("duplicate bpu option '{key}'")));
-        }
+            ))
+        );
+        let previous = options.insert(key.to_owned(), value);
+        require!(
+            previous.is_none(),
+            invalid(format!("duplicate bpu option '{key}'"))
+        );
     }
     Ok(options)
 }
@@ -604,7 +598,7 @@ fn bpu_strategy(head: &str) -> io::Result<(u32, u32, Direction)> {
                 .parse::<u32>()
                 .ok()
                 .filter(|history| (1..=256).contains(history))
-                .ok_or_else(|| bpu_error("gshare history must be from 1 to 256"))?;
+                .ok_or_else(|| invalid("gshare history must be from 1 to 256"))?;
             Ok((
                 bpu_size(parts[1])?,
                 bpu_size(parts[2])?,
@@ -616,38 +610,41 @@ fn bpu_strategy(head: &str) -> io::Result<(u32, u32, Direction)> {
                 .parse::<u32>()
                 .ok()
                 .filter(|value| (2..=8).contains(value))
-                .ok_or_else(|| bpu_error("TAGE counter bits must be from 2 to 8"))?;
+                .ok_or_else(|| invalid("TAGE counter bits must be from 2 to 8"))?;
             let useful_bits = parts[4]
                 .parse::<u32>()
                 .ok()
                 .filter(|value| (1..=8).contains(value))
-                .ok_or_else(|| bpu_error("TAGE useful bits must be from 1 to 8"))?;
+                .ok_or_else(|| invalid("TAGE useful bits must be from 1 to 8"))?;
             let mut tables: [Option<TaggedTable>; 8] = std::array::from_fn(|_| None);
             let mut previous_history = 0;
             for (index, bank) in parts[5].split(',').enumerate() {
-                if index == tables.len() {
-                    return Err(bpu_error("TAGE supports at most 8 tables"));
-                }
+                require!(
+                    index < tables.len(),
+                    invalid("TAGE supports at most 8 tables")
+                );
                 let table: Vec<&str> = bank.split('/').collect();
-                if table.len() != 3 {
-                    return Err(bpu_error(format!(
+                require!(
+                    table.len() == 3,
+                    invalid(format!(
                         "malformed TAGE table '{bank}', expected entries/history/tag"
-                    )));
-                }
+                    ))
+                );
                 let entries = bpu_size(table[0])?;
                 let history = table[1]
                     .parse::<u32>()
                     .ok()
                     .filter(|history| (1..=256).contains(history))
-                    .ok_or_else(|| bpu_error("TAGE table history must be from 1 to 256"))?;
+                    .ok_or_else(|| invalid("TAGE table history must be from 1 to 256"))?;
                 let tag = table[2]
                     .parse::<u32>()
                     .ok()
                     .filter(|tag| (2..=30).contains(tag))
-                    .ok_or_else(|| bpu_error("TAGE table tag must be from 2 to 30"))?;
-                if index > 0 && history <= previous_history {
-                    return Err(bpu_error("TAGE table histories must strictly increase"));
-                }
+                    .ok_or_else(|| invalid("TAGE table tag must be from 2 to 30"))?;
+                require!(
+                    history > previous_history,
+                    invalid("TAGE table histories must strictly increase")
+                );
                 previous_history = history;
                 tables[index] = Some(TaggedTable {
                     entries,
@@ -665,7 +662,7 @@ fn bpu_strategy(head: &str) -> io::Result<(u32, u32, Direction)> {
                 },
             ))
         }
-        _ => Err(bpu_error(BPU_SYNTAX)),
+        _ => Err(invalid(BPU_SYNTAX)),
     }
 }
 
@@ -684,7 +681,7 @@ fn parse_bpu(value: &str) -> io::Result<BpuConfig> {
                 .ok()
                 .filter(|depth| (1..=4096).contains(depth))
                 .ok_or_else(|| {
-                    bpu_error(format!(
+                    invalid(format!(
                         "bad ras depth '{text}': depth must be from 1 to 4096"
                     ))
                 })?,
@@ -695,23 +692,24 @@ fn parse_bpu(value: &str) -> io::Result<BpuConfig> {
         Some("btb") => Some(0),
         Some(text) => Some(bpu_size(text)?),
     };
-    if explicit_returns.is_some() && ras_depth.is_none() {
-        return Err(bpu_error("returns requires ras"));
-    }
+    require!(
+        explicit_returns.is_none() || ras_depth.is_some(),
+        invalid("returns requires ras")
+    );
     let ways = match options.get("ways").copied() {
         None => 1,
         Some(text) => text
             .parse::<u32>()
             .ok()
             .filter(|count| *count == 1 || (count.is_power_of_two() && (2..=4096).contains(count)))
-            .ok_or_else(|| bpu_error("ways must be 1 or a power of two from 2 to 4096"))?,
+            .ok_or_else(|| invalid("ways must be 1 or a power of two from 2 to 4096"))?,
     };
     let protection = match options.get("protect").copied() {
         None if targets <= 4 && ways == 1 => 15,
         None => 0,
         Some(text) => text
             .parse::<u32>()
-            .map_err(|_| bpu_error("protect must be a non-negative integer"))?,
+            .map_err(|_| invalid("protect must be a non-negative integer"))?,
     };
     let pht_regs = bpu_storage(&options, "pht", entries <= 64)?;
     let btb_regs = bpu_storage(&options, "btb", false)?;
@@ -739,11 +737,9 @@ fn parse_bpu(value: &str) -> io::Result<BpuConfig> {
     let snapshots = match options.get("snapshots").copied() {
         None => 8,
         Some(text) => {
-            if history_bits == 0 {
-                return Err(bpu_error("snapshots require history"));
-            }
+            require!(history_bits > 0, invalid("snapshots require history"));
             bpu_size(text)
-                .map_err(|_| bpu_error("snapshots must be a power of two from 2 to 4096"))?
+                .map_err(|_| invalid("snapshots must be a power of two from 2 to 4096"))?
         }
     };
     let piped_fill = bpu_choice(
@@ -795,39 +791,39 @@ fn parse_bpu(value: &str) -> io::Result<BpuConfig> {
         &[("resolved", false), ("spec", true)],
         "history must be resolved or spec",
     )?;
-    if history_bits > 0 && target_policy == TargetPolicy::Shared {
-        return Err(bpu_error("history requires conditional training"));
-    }
-    if speculative && history_bits == 0 {
-        return Err(bpu_error("speculation requires history"));
-    }
-    if (pipelined || staged) && !is_tage {
-        return Err(bpu_error(
-            "staged lookup and pipelined training require TAGE",
-        ));
-    }
-    if ways > targets / 2 {
-        return Err(bpu_error("BTB needs at least two sets"));
-    }
-    if piped_fill && ways <= 1 {
-        return Err(bpu_error("pipelined fills require a multiway BTB"));
-    }
-    if early_restart && !staged && predecode == Predecode::Off {
-        return Err(bpu_error("early restart requires a correction source"));
-    }
-    if compact_target && target_policy != TargetPolicy::Conditional {
-        return Err(bpu_error(
-            "page-relative BTB targets require conditional branches",
-        ));
-    }
-    if ways > 1 && protection != 0 {
-        return Err(bpu_error("multiway BTB requires zero protection"));
-    }
-    if target_policy == TargetPolicy::Conditional && ras_depth.is_some() && return_entries == 0 {
-        return Err(bpu_error(
-            "conditional targets require separate return tags with a RAS",
-        ));
-    }
+    require!(
+        history_bits == 0 || target_policy != TargetPolicy::Shared,
+        invalid("history requires conditional training")
+    );
+    require!(
+        !speculative || history_bits > 0,
+        invalid("speculation requires history")
+    );
+    require!(
+        is_tage || !(pipelined || staged),
+        invalid("staged lookup and pipelined training require TAGE")
+    );
+    require!(ways <= targets / 2, invalid("BTB needs at least two sets"));
+    require!(
+        !piped_fill || ways > 1,
+        invalid("pipelined fills require a multiway BTB")
+    );
+    require!(
+        !early_restart || staged || predecode != Predecode::Off,
+        invalid("early restart requires a correction source")
+    );
+    require!(
+        !compact_target || target_policy == TargetPolicy::Conditional,
+        invalid("page-relative BTB targets require conditional branches")
+    );
+    require!(
+        ways == 1 || protection == 0,
+        invalid("multiway BTB requires zero protection")
+    );
+    require!(
+        target_policy != TargetPolicy::Conditional || ras_depth.is_none() || return_entries > 0,
+        invalid("conditional targets require separate return tags with a RAS")
+    );
     Ok(BpuConfig {
         entries,
         targets,
@@ -855,14 +851,15 @@ fn parse_bpu(value: &str) -> io::Result<BpuConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Target;
 
     fn args(bpu: Option<&str>) -> PolicyArgs {
         PolicyArgs {
             profile: None,
-            alu: None,
-            mul: None,
-            div: None,
+            integer: IntegerArgs {
+                alu: None,
+                mul: None,
+                div: None,
+            },
             bypass: None,
             lsq_depth: None,
             power: None,
@@ -1221,46 +1218,51 @@ mod tests {
         ] {
             args.front = Some(policy.to_owned());
             assert_eq!(
-                args.resolve(Target::Core, false, false).unwrap().ibuf_depth,
+                args.resolve(DesignTarget::Core, Isa::Riscv32i)
+                    .unwrap()
+                    .ibuf_depth,
                 depth
             );
-            assert_eq!(args.resolve(Target::Tile, true, true).is_ok(), depth == 0);
-            assert!(args.resolve(Target::IntPath, true, false).is_err());
+            assert_eq!(
+                args.resolve(DesignTarget::Tile, Isa::Riscv32imc).is_ok(),
+                depth == 0
+            );
+            assert!(args.integer_only().is_err());
         }
         args.front = Some("ibuf3".to_owned());
-        assert!(args.resolve(Target::Core, false, false).is_err());
+        assert!(args.resolve(DesignTarget::Core, Isa::Riscv32i).is_err());
     }
 
     #[test]
     fn resolve_keeps_off_and_compressed_policy() {
         assert!(
             args(Some("off"))
-                .resolve(Target::Core, false, false)
+                .resolve(DesignTarget::Core, Isa::Riscv32i)
                 .unwrap()
                 .bpu
                 .is_none()
         );
         assert!(
             args(Some("off"))
-                .resolve(Target::Core, false, true)
+                .resolve(DesignTarget::Core, Isa::Riscv32ic)
                 .unwrap()
                 .bpu
                 .is_none()
         );
         assert!(
             args(None)
-                .resolve(Target::Core, false, true)
+                .resolve(DesignTarget::Core, Isa::Riscv32ic)
                 .unwrap()
                 .bpu
                 .is_none()
         );
         assert!(
             args(Some("bimodal:32:8"))
-                .resolve(Target::Core, false, true)
+                .resolve(DesignTarget::Core, Isa::Riscv32ic)
                 .is_err()
         );
         let resolved = args(Some("gshare:32:8:6+ras:4+predecode:jal"))
-            .resolve(Target::Core, false, false)
+            .resolve(DesignTarget::Core, Isa::Riscv32i)
             .unwrap();
         let bpu = resolved.bpu.unwrap();
         assert_eq!(bpu.ras_depth, Some(4));

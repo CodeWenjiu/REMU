@@ -1,97 +1,29 @@
 mod issue;
 mod retire;
 
-use crate::{CoreConfig, fp, signals};
+use crate::{CoreConfig, signals};
 use nzea::{
-    Circuit, Decoupled, Generator, Instance, Port,
+    Circuit, Decoupled, Generator,
     Type::{Bool, Clock, UInt},
-    Value, decoupled, valid,
+    Value, decoupled, interface, valid,
 };
 
-#[derive(Clone, Copy)]
-pub struct MiddleIo<'a> {
-    pub clock: Value<'a>,
-    pub reset_n: Value<'a>,
-    pub decoded: Value<'a>,
-    pub moved: Value<'a>,
-    pub mem_offset: Value<'a>,
-    pub retire: Value<'a>,
-    pub forward: Value<'a>,
-    pub irq: Value<'a>,
-    pub commit: Value<'a>,
-    pub flush: Value<'a>,
-    pub redirect: Value<'a>,
-    pub trap_report: Value<'a>,
-    pub fp_trace: Option<Value<'a>>,
-}
-
-impl<'a> MiddleIo<'a> {
-    pub fn ports(cfg: CoreConfig) -> Vec<Port<'static>> {
-        let w = cfg.width();
-        let mut ports = vec![
-            Port::Input("clock", Clock),
-            Port::Input("resetN", Bool),
-            Port::Input("decoded", decoupled(signals::decoded(cfg))),
-            Port::Output("moved", decoupled(signals::moved(cfg))),
-            Port::Output("mem_offset", UInt(12)),
-            Port::Input("retire", decoupled(signals::retire(w))),
-            Port::Input("forward", signals::forward(cfg)),
-            Port::Input("irq", UInt(32)),
-            Port::Output("commit", valid(signals::commit(w))),
-            Port::Output("flush", signals::flush(w)),
-            Port::Input("redirect", signals::flush(w)),
-            Port::Output("trap_report", valid(signals::trap(w))),
-        ];
-        fp::ports(&mut ports, cfg);
-        ports
-    }
-
-    #[track_caller]
-    pub fn bind(c: &'a Circuit, cfg: CoreConfig) -> Self {
-        let fp_trace = if cfg.has_f {
-            Some(c.signal("fp_trace"))
-        } else {
-            None
-        };
-        Self {
-            clock: c.signal("clock"),
-            reset_n: c.signal("resetN"),
-            decoded: c.signal("decoded"),
-            moved: c.signal("moved"),
-            mem_offset: c.signal("mem_offset"),
-            retire: c.signal("retire"),
-            forward: c.signal("forward"),
-            irq: c.signal("irq"),
-            commit: c.signal("commit"),
-            flush: c.signal("flush"),
-            redirect: c.signal("redirect"),
-            trap_report: c.signal("trap_report"),
-            fp_trace,
-        }
-    }
-
-    #[track_caller]
-    pub fn instance(instance: &Instance<'a>, cfg: CoreConfig) -> Self {
-        let fp_trace = if cfg.has_f {
-            Some(instance.signal("fp_trace"))
-        } else {
-            None
-        };
-        Self {
-            clock: instance.signal("clock"),
-            reset_n: instance.signal("resetN"),
-            decoded: instance.signal("decoded"),
-            moved: instance.signal("moved"),
-            mem_offset: instance.signal("mem_offset"),
-            retire: instance.signal("retire"),
-            forward: instance.signal("forward"),
-            irq: instance.signal("irq"),
-            commit: instance.signal("commit"),
-            flush: instance.signal("flush"),
-            redirect: instance.signal("redirect"),
-            trap_report: instance.signal("trap_report"),
-            fp_trace,
-        }
+interface! {
+    pub struct MiddleIo(cfg: CoreConfig) {
+        clock: Input(Clock),
+        reset_n: Input(Bool),
+        decoded: Input(decoupled(signals::decoded(cfg))),
+        moved: Output(decoupled(signals::moved(cfg))),
+        mem_offset: Output(UInt(12)),
+        retire: Input(decoupled(signals::retire(cfg.width()))),
+        forward: Input(signals::forward(cfg)),
+        irq: Input(UInt(32)),
+        commit: Output(valid(signals::commit(cfg.width()))),
+        flush: Output(signals::flush(cfg.width())),
+        redirect: Input(signals::flush(cfg.width())),
+        trap_report: Output(valid(signals::trap(cfg.width()))),
+        #[when(cfg.has_f)]
+        fp_trace: Output(valid(signals::fp_trace(cfg))),
     }
 }
 
@@ -121,13 +53,13 @@ pub struct Middle(pub CoreConfig);
 
 impl Generator for Middle {
     const NAME: &'static str = "Middle";
+    type Io<'a> = MiddleIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        MiddleIo::ports(self.0)
+    fn parameters(&self) -> CoreConfig {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
-        let io = MiddleIo::bind(c, self.0);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let domain = c.domain(io.clock, !io.reset_n);
         let decoded = Decoupled::bind(io.decoded);
         let moved = Decoupled::bind(io.moved);

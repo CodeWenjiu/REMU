@@ -4,7 +4,14 @@ use crate::{
     fp,
     signals::decoded,
 };
-use nzea::{BitPat, Circuit, Generator, Port, Type::UInt, Value, decode, mux_1h, mux_lookup};
+use nzea::{BitPat, Circuit, Generator, Type::UInt, Value, decode, mux_1h, mux_lookup};
+
+nzea::interface! {
+    pub struct IduIo(cfg: CoreConfig) {
+        inst: Input(UInt(32)),
+        out: Output(decoded(cfg)),
+    }
+}
 
 pub struct Idu(pub CoreConfig);
 
@@ -281,7 +288,8 @@ fn rows(cfg: CoreConfig) -> Vec<(BitPat, u64)> {
     rows
 }
 
-fn immediate<'a>(c: &'a Circuit, inst: Value<'a>, shape: Value<'a>, width: u32) -> Value<'a> {
+fn immediate<'a>(inst: Value<'a>, shape: Value<'a>, width: u32) -> Value<'a> {
+    let c = inst.circuit();
     let zero = c.uint(0, 1);
     let i = inst.bits(31, 20);
     let s = inst.bits(31, 25).cat(inst.bits(11, 7));
@@ -300,26 +308,24 @@ fn immediate<'a>(c: &'a Circuit, inst: Value<'a>, shape: Value<'a>, width: u32) 
         .cat(zero);
     let z = zero.cat(inst.bits(19, 15));
     let values = [i, s, b, u, j, z].map(|v| v.as_sint().pad(width).as_uint());
-    mux_1h(c, shape, &values)
+    mux_1h(shape, &values)
 }
 
 impl Generator for Idu {
     const NAME: &'static str = "Idu";
+    type Io<'a> = IduIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        vec![
-            Port::Input("inst", UInt(32)),
-            Port::Output("out", decoded(self.0)),
-        ]
+    fn parameters(&self) -> CoreConfig {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let cfg = self.0;
-        let inst = c.signal("inst");
-        let out = c.signal("out");
+        let inst = io.inst;
+        let out = io.out;
         let width = OP_LO + cfg.op_width();
         let default = control(Srcs::NoOperand, Imm::I, false, 0);
-        let ctrl = decode(c, inst, width, default, &rows(cfg)).node("control");
+        let ctrl = decode(inst, width, default, &rows(cfg)).node("control");
         let shape = ctrl.bits(WRITE - 1, IMM_LO);
         let rd = ctrl.bit(WRITE).mux(inst.bits(11, 7), c.uint(0, 5));
         let codes = [
@@ -334,13 +340,13 @@ impl Generator for Idu {
         .map(|(addr, code)| (c.uint(addr, 12), c.uint(code, 3)));
         for name in ["pc", "next_pc", "pht_count"] {
             let field = out.field(name);
-            field.connect(c.uint(0, field.width()));
+            field.connect(field.zero());
         }
         if cfg.has_c {
             out.field("is_rvc").connect(c.uint(0, 1));
         }
         out.field("imm")
-            .connect(immediate(c, inst, shape, cfg.width()));
+            .connect(immediate(inst, shape, cfg.width()));
         out.field("rd_index").connect(rd);
         out.field("rs1_index").connect(inst.bits(19, 15));
         out.field("rs2_index").connect(inst.bits(24, 20));
@@ -354,7 +360,7 @@ impl Generator for Idu {
                 .into_iter()
                 .map(|row| (row.pattern, u64::from(row.op)))
                 .collect();
-            let fp_op = decode(c, inst, fp::OP_WIDTH, u64::from(fp::OP_NONE), &rows).node("fpOp");
+            let fp_op = decode(inst, fp::OP_WIDTH, u64::from(fp::OP_NONE), &rows).node("fpOp");
             out.field("fp_op").connect(fp_op);
             out.field("fp_inst").connect(inst);
         }

@@ -1,7 +1,7 @@
 use nzea::{
-    Circuit, Decoupled, Definition, Generator, Port,
+    Circuit, Decoupled, Generator,
     Type::{Bool, Clock, UInt},
-    interface,
+    interface, when,
 };
 use rtl_common::arith::ceil_log2;
 
@@ -46,7 +46,7 @@ impl LocalRamParameter {
 interface! {
     pub struct LocalRamIo(p: LocalRamParameter) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         bus: Input(rtl_common::signals::lite_bus(p.width, p.user_width, p.id_width, true)),
     }
 }
@@ -65,27 +65,22 @@ impl LocalRam {
 
 impl Generator for LocalRam {
     const NAME: &'static str = "LocalRam";
+    type Io<'a> = LocalRamIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
+    fn parameters(&self) -> LocalRamParameter {
+        self.0
+    }
+
+    fn validate_parameters(&self) {
         self.0.validate();
-        LocalRamIo::ports(self.0)
     }
 
-    fn elaborate(&self) -> Circuit {
-        let circuit = Circuit::with_ports(&self.module_name(), &self.ports());
-        self.architecture(&circuit);
-        circuit
+    fn definition_name(&self) -> std::borrow::Cow<'static, str> {
+        self.module_name().into()
     }
 
-    fn define<'a>(&self, parent: &'a Circuit) -> Definition<'a> {
-        let name = self.module_name();
-        parent.define(&name, &self.ports(), |c| self.architecture(c))
-    }
-
-    fn architecture(&self, c: &Circuit) {
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        p.validate();
-        let io = LocalRamIo::bind(c);
         let domain = c.domain(io.clock, !io.reset_n);
         let width = p.width;
         let word_bytes = width / 8;
@@ -121,8 +116,8 @@ impl Generator for LocalRam {
         ram.writer
             .write_masked(ram_addr, data, fire & req.bits.field("wen"), mask);
 
-        c.when(ready, || valid.connect(req.valid));
-        c.when(fire, || {
+        when(ready, || valid.connect(req.valid));
+        when(fire, || {
             held_address.connect(address);
             write.connect(req.bits.field("wen"));
             user.connect(req.bits.field("user"));

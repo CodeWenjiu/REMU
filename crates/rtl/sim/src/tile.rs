@@ -1,17 +1,16 @@
 use super::{
-    Debugger, DebuggerIo, dpi_read_definition, dpi_read_instance, dpi_write_definition,
-    dpi_write_instance,
+    Debugger, dpi_read_definition, dpi_read_instance, dpi_write_definition, dpi_write_instance,
 };
 use nzea::{
-    Circuit, Definition, Generator, Port,
+    Circuit, Definition, Generator,
     Type::{Bool, Clock, UInt},
-    Value,
+    Value, when,
 };
 use rtl_cache::CacheConfig;
 use rtl_common::arith::ceil_log2;
 use rtl_common::fabric::{AddressMap, LiteBus, connect_master_to_slave};
 use rtl_core::CoreConfig;
-use rtl_device::{BenchTimer, Clint, I2cMasterParameter, LocalRam, Uart};
+use rtl_device::{BenchTimer, Clint, I2cMasterIo, I2cMasterParameter, LocalRam, Uart};
 use rtl_platform::*;
 use rtl_tile::{TileFabric, assemble_fabric};
 
@@ -23,7 +22,7 @@ mod i2c;
 nzea::interface! {
     struct DpiBusDeviceIo(w: u32) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         bus: Input(rtl_common::signals::dbus(w)),
     }
 }
@@ -31,7 +30,7 @@ nzea::interface! {
 nzea::interface! {
     struct RamFabricSlaveIo(w: u32) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         bus: Input(rtl_common::signals::dbus(w)),
         boundary_clock: Input(Clock),
     }
@@ -40,7 +39,7 @@ nzea::interface! {
 nzea::interface! {
     struct FinisherBridgeIo(w: u32) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         bus: Input(rtl_common::signals::dbus(w)),
         boundary_finished: Output(Bool),
     }
@@ -49,7 +48,7 @@ nzea::interface! {
 nzea::interface! {
     struct PeripheralBridgeBridgeIo(w: u32) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         bus: Input(rtl_common::signals::dbus(w)),
     }
 }
@@ -57,8 +56,8 @@ nzea::interface! {
 nzea::interface! {
     struct LiteBusDelayIo(w: u32) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
-        in_bus as "in": Input(rtl_common::signals::dbus(w)),
+        reset_n: Input(Bool),
+        in_bus: Input(rtl_common::signals::dbus(w)),
         out: Output(rtl_common::signals::dbus(w)),
     }
 }
@@ -66,7 +65,7 @@ nzea::interface! {
 nzea::interface! {
     struct UartTxBridgeIo() {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         txd: Input(Bool),
     }
 }
@@ -110,17 +109,26 @@ impl SimTile {
     }
 }
 
+nzea::interface! {
+    pub struct SimTileIo() {
+        clock: Input(Clock),
+        reset: Input(Bool),
+    }
+}
+
 impl Generator for SimTile {
     const NAME: &'static str = "NzeaTile";
+    type Io<'a> = SimTileIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
+    fn parameters(&self) {}
+
+    fn validate_parameters(&self) {
         self.validate();
-        vec![Port::Input("clock", Clock), Port::Input("reset", Bool)]
     }
 
-    fn architecture(&self, c: &Circuit) {
-        let clock = c.signal("clock");
-        let reset_n = !c.signal("reset");
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
+        let clock = io.clock;
+        let reset_n = !io.reset;
         let width = self.core.width();
         let TileFabric { map, core, xbar } = assemble_fabric(
             c,
@@ -162,18 +170,17 @@ impl Generator for SimTile {
                 bus.wdata(),
                 bus.wstrb().pad(32),
             );
-            child
-                .when(fire, || {
-                    resp_valid.connect(child.uint(1, 1));
-                    resp_data.connect(is_read.mux(rdata, child.uint(0, width)));
-                    resp_user.connect(bus.req_user());
-                    resp_id.connect(bus.req_id());
-                })
-                .otherwise(|| {
-                    child.when(resp_valid & advance, || {
-                        resp_valid.connect(child.uint(0, 1));
-                    });
+            when(fire, || {
+                resp_valid.connect(resp_valid.one());
+                resp_data.connect(is_read.mux(rdata, rdata.zero()));
+                resp_user.connect(bus.req_user());
+                resp_id.connect(bus.req_id());
+            })
+            .otherwise(|| {
+                when(resp_valid & advance, || {
+                    resp_valid.connect(resp_valid.zero());
                 });
+            });
             bus.resp.valid.connect(resp_valid);
             bus.resp_data().connect(resp_data);
             bus.resp_user().connect(resp_user);
@@ -227,7 +234,7 @@ impl Generator for SimTile {
             })
         });
 
-        let debugger = DebuggerIo::instance(&c.instance("debugger", &Debugger(width).define(c)));
+        let debugger = Debugger(width).instantiate(c, "debugger");
         debugger.clock.connect(clock);
         debugger.reset_n.connect(reset_n);
         debugger.trace.connect(core.commit_msg);
@@ -238,60 +245,59 @@ impl Generator for SimTile {
             let bus = xbar.output(&map, name);
             match name {
                 "ram" => {
-                    let dev = c.instance("ram", &ram_def);
-                    dev.signal("clock").connect(clock);
-                    dev.signal("resetN").connect(reset_n);
-                    dev.signal("boundary_clock").connect(clock);
-                    connect_master_to_slave(bus, dev.signal("bus"), true);
+                    let dev = RamFabricSlaveIo::instance(&c.instance("ram", &ram_def));
+                    dev.clock.connect(clock);
+                    dev.reset_n.connect(reset_n);
+                    dev.boundary_clock.connect(clock);
+                    connect_master_to_slave(bus, dev.bus, true);
                 }
                 "uart16550" if width == 32 => {
-                    let def = Uart::new(width, user, id, self.clock_hz, LINE_HZ).define(c);
-                    let dev = c.instance("uart16550", &def);
-                    dev.signal("clock").connect(clock);
-                    dev.signal("resetN").connect(reset_n);
-                    connect_master_to_slave(bus, dev.signal("bus"), true);
-                    let monitor = c.instance("uartTxBridge", uart_tx.as_ref().unwrap());
-                    monitor.signal("clock").connect(clock);
-                    monitor.signal("resetN").connect(reset_n);
-                    monitor
-                        .signal("txd")
-                        .connect(dev.signal("boundary").field("txd"));
+                    let dev = Uart::new(width, user, id, self.clock_hz, LINE_HZ)
+                        .instantiate(c, "uart16550");
+                    dev.clock.connect(clock);
+                    dev.reset_n.connect(reset_n);
+                    connect_master_to_slave(bus, dev.bus, true);
+                    let monitor = UartTxBridgeIo::instance(
+                        &c.instance("uartTxBridge", uart_tx.as_ref().unwrap()),
+                    );
+                    monitor.clock.connect(clock);
+                    monitor.reset_n.connect(reset_n);
+                    monitor.txd.connect(dev.boundary.field("txd"));
                 }
                 "uart16550" => connect_dpi_device(c, "uart16550", &dpi_def, clock, reset_n, bus),
                 "finisher" => {
-                    let dev = c.instance("finisher", &finisher_def);
-                    dev.signal("clock").connect(clock);
-                    dev.signal("resetN").connect(reset_n);
-                    connect_master_to_slave(bus, dev.signal("bus"), true);
+                    let dev = FinisherBridgeIo::instance(&c.instance("finisher", &finisher_def));
+                    dev.clock.connect(clock);
+                    dev.reset_n.connect(reset_n);
+                    connect_master_to_slave(bus, dev.bus, true);
                 }
                 "bench_timer" => {
-                    let def =
+                    let dev =
                         BenchTimer::new(width, user, id, port.range.base(), port.range.size())
-                            .define(c);
-                    let dev = c.instance(name, &def);
-                    dev.signal("clock").connect(clock);
-                    dev.signal("resetN").connect(reset_n);
-                    connect_master_to_slave(bus, dev.signal("bus"), true);
+                            .instantiate(c, name);
+                    dev.clock.connect(clock);
+                    dev.reset_n.connect(reset_n);
+                    connect_master_to_slave(bus, dev.bus, true);
                 }
                 "clint" => {
-                    let def =
+                    let dev =
                         Clint::new(width, user, id, port.range.base(), self.clock_hz, TIME_HZ)
-                            .define(c);
-                    let dev = c.instance(name, &def);
-                    dev.signal("clock").connect(clock);
-                    dev.signal("resetN").connect(reset_n);
-                    dev.signal("timeResetN").connect(c.uint(1, 1));
-                    connect_master_to_slave(bus, dev.signal("bus"), true);
-                    let interrupt = dev.signal("boundary").field("timer_interrupt");
+                            .instantiate(c, name);
+                    dev.clock.connect(clock);
+                    dev.reset_n.connect(reset_n);
+                    dev.time_reset_n.connect(c.uint(1, 1));
+                    connect_master_to_slave(bus, dev.bus, true);
+                    let interrupt = dev.boundary.field("timer_interrupt");
                     let irq = interrupt.mux(c.uint(1 << 7, 32), c.uint(0, 32));
                     core.irq.connect(irq);
                     debugger.irq.connect(irq);
                 }
                 "display" => {
-                    let dev = c.instance("display", &display_def);
-                    dev.signal("clock").connect(clock);
-                    dev.signal("resetN").connect(reset_n);
-                    connect_master_to_slave(bus, dev.signal("bus"), true);
+                    let dev =
+                        PeripheralBridgeBridgeIo::instance(&c.instance("display", &display_def));
+                    dev.clock.connect(clock);
+                    dev.reset_n.connect(reset_n);
+                    connect_master_to_slave(bus, dev.bus, true);
                 }
                 "arm" | "scan" | "motion" if width == 32 => {
                     let slave_addr = match name {
@@ -311,20 +317,20 @@ impl Generator for SimTile {
                     );
                     let def =
                         i2c::define(c, name, parameter, i2c_read.as_ref().unwrap(), &bus_write);
-                    let dev = c.instance(name, &def);
-                    dev.signal("clock").connect(clock);
-                    dev.signal("resetN").connect(reset_n);
-                    connect_master_to_slave(bus, dev.signal("bus"), true);
+                    let dev = I2cMasterIo::instance(&c.instance(name, &def));
+                    dev.clock.connect(clock);
+                    dev.reset_n.connect(reset_n);
+                    connect_master_to_slave(bus, dev.bus, true);
                 }
                 "arm" | "scan" | "motion" => {
                     connect_dpi_device(c, name, &dpi_def, clock, reset_n, bus)
                 }
                 "itcm" | "dtcm" => {
-                    let def = LocalRam::new(width, user, id, port.range.size() as u32).define(c);
-                    let dev = c.instance(name, &def);
-                    dev.signal("clock").connect(clock);
-                    dev.signal("resetN").connect(reset_n);
-                    connect_master_to_slave(bus, dev.signal("bus"), true);
+                    let dev = LocalRam::new(width, user, id, port.range.size() as u32)
+                        .instantiate(c, name);
+                    dev.clock.connect(clock);
+                    dev.reset_n.connect(reset_n);
+                    connect_master_to_slave(bus, dev.bus, true);
                 }
                 _ => unreachable!("unmapped tile window '{name}'"),
             }
@@ -332,13 +338,17 @@ impl Generator for SimTile {
     }
 }
 
+nzea::interface! {
+    struct I2cReadIo(width: u32) {
+        clock: Input(Clock),
+        enable: Input(Bool),
+        addr: Input(UInt(width)),
+        rdata: Output(UInt(width)),
+    }
+}
+
 fn i2c_read_definition<'a>(c: &'a Circuit, width: u32) -> Definition<'a> {
-    let ports = [
-        Port::Input("clock", Clock),
-        Port::Input("enable", Bool),
-        Port::Input("addr", UInt(width)),
-        Port::Output("rdata", UInt(width)),
-    ];
+    let ports = I2cReadIo::ports(width);
     c.ext_module("NzeaDpiI2cRead", "NzeaDpiI2cRead", &ports, &[])
 }
 
@@ -399,7 +409,7 @@ fn define_delay<'a>(c: &'a Circuit, width: u32, latency: u32) -> Definition<'a> 
         in_bus.resp.bits.field("id").connect(out_id);
 
         if stages > 0 {
-            child.when(advance, || {
+            when(advance, || {
                 for index in 1..stages {
                     stage_valid[index].connect(stage_valid[index - 1]);
                     stage_data[index].connect(stage_data[index - 1]);
@@ -407,7 +417,7 @@ fn define_delay<'a>(c: &'a Circuit, width: u32, latency: u32) -> Definition<'a> 
                     stage_id[index].connect(stage_id[index - 1]);
                 }
                 stage_valid[0].connect(take);
-                child.when(take, || {
+                when(take, || {
                     stage_data[0].connect(out_bus.resp.bits.field("data"));
                     stage_user[0].connect(out_bus.resp.bits.field("user"));
                     stage_id[0].connect(out_bus.resp.bits.field("id"));
@@ -426,18 +436,18 @@ fn dpi_slave_wrapper<'a>(
     dpi_def: &Definition<'_>,
 ) {
     let dpi_bus = if let Some(delay_def) = delay {
-        let delay = c.instance("delay", delay_def);
-        delay.signal("clock").connect(clock);
-        delay.signal("resetN").connect(reset_n);
-        connect_master_to_slave(bus, delay.signal("in"), true);
-        delay.signal("out")
+        let delay = LiteBusDelayIo::instance(&c.instance("delay", delay_def));
+        delay.clock.connect(clock);
+        delay.reset_n.connect(reset_n);
+        connect_master_to_slave(bus, delay.in_bus, true);
+        delay.out
     } else {
         bus
     };
-    let dpi = c.instance("dpi", dpi_def);
-    dpi.signal("clock").connect(clock);
-    dpi.signal("resetN").connect(reset_n);
-    connect_master_to_slave(dpi_bus, dpi.signal("bus"), true);
+    let dpi = DpiBusDeviceIo::instance(&c.instance("dpi", dpi_def));
+    dpi.clock.connect(clock);
+    dpi.reset_n.connect(reset_n);
+    connect_master_to_slave(dpi_bus, dpi.bus, true);
 }
 
 fn connect_dpi_device<'a>(
@@ -448,10 +458,10 @@ fn connect_dpi_device<'a>(
     reset_n: Value<'a>,
     bus: LiteBus<'a>,
 ) {
-    let dev = c.instance(name, dpi_def);
-    dev.signal("clock").connect(clock);
-    dev.signal("resetN").connect(reset_n);
-    connect_master_to_slave(bus, dev.signal("bus"), true);
+    let dev = DpiBusDeviceIo::instance(&c.instance(name, dpi_def));
+    dev.clock.connect(clock);
+    dev.reset_n.connect(reset_n);
+    connect_master_to_slave(bus, dev.bus, true);
 }
 
 fn uart_tx_bridge(c: &Circuit, width: u32, clock_hz: u32, write_def: &Definition<'_>) {
@@ -475,8 +485,8 @@ fn uart_tx_bridge(c: &Circuit, width: u32, clock_hz: u32, write_def: &Definition
     let state_data = c.uint(1, 2);
     let state_stop = c.uint(2, 2);
 
-    c.when(state.eq(state_idle), || {
-        c.when(!io.txd, || {
+    when(state.eq(state_idle), || {
+        when(!io.txd, || {
             state.connect(state_data);
             bit_index.connect(c.uint(0, 4));
             timer.connect(c.uint(u64::from(sample_delay), timer_width));
@@ -484,8 +494,8 @@ fn uart_tx_bridge(c: &Circuit, width: u32, clock_hz: u32, write_def: &Definition
         });
     })
     .elsewhen(state.eq(state_data), || {
-        c.when(timer.eq(zero_timer), || {
-            c.when(bit_index.lt(c.uint(8, 4)), || {
+        when(timer.eq(zero_timer), || {
+            when(bit_index.lt_uint(8), || {
                 data.connect(io.txd.cat(data.bits(7, 1)));
                 bit_index.connect((bit_index + c.uint(1, 4)).bits(3, 0));
                 timer.connect(c.uint(u64::from(bit_ticks - 1), timer_width));
@@ -500,7 +510,7 @@ fn uart_tx_bridge(c: &Circuit, width: u32, clock_hz: u32, write_def: &Definition
         });
     })
     .otherwise(|| {
-        c.when(timer.eq(zero_timer), || {
+        when(timer.eq(zero_timer), || {
             state.connect(state_idle);
         })
         .otherwise(|| {

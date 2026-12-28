@@ -1,7 +1,7 @@
 use nzea::{
-    Circuit, Decoupled, Generator, Port,
+    Circuit, Decoupled, Generator,
     Type::{Bool, Clock, UInt},
-    bundle, interface,
+    bundle, interface, when,
 };
 use rtl_common::arith::{add_wrap, const_uint, sub_wrap};
 
@@ -55,7 +55,7 @@ bundle! {
 interface! {
     pub struct UartIo(p: UartParameter) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         bus: Input(rtl_common::signals::lite_bus(p.width, p.user_width, p.id_width, true)),
         boundary: Output(UartPins::ty()),
     }
@@ -77,16 +77,18 @@ impl Uart {
 
 impl Generator for Uart {
     const NAME: &'static str = "Uart";
+    type Io<'a> = UartIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        self.0.validate();
-        UartIo::ports(self.0)
+    fn parameters(&self) -> UartParameter {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn validate_parameters(&self) {
+        self.0.validate();
+    }
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        p.validate();
-        let io = UartIo::bind(c);
         let domain = c.domain(io.clock, !io.reset_n);
         let width = p.width;
         let bit_period = p.bit_period();
@@ -113,41 +115,38 @@ impl Generator for Uart {
         let busy = domain.reg_init("busy", zero_bit);
         let tick = counter.eq(zero_period);
 
-        c.when(!busy, || counter.connect(period_const))
+        when(!busy, || counter.connect(period_const)).otherwise(|| {
+            when(!tick, || {
+                counter.connect(sub_wrap(counter, one_period, period_bits));
+            })
             .otherwise(|| {
-                c.when(!tick, || {
-                    counter.connect(sub_wrap(counter, one_period, period_bits));
-                })
-                .otherwise(|| {
-                    counter.connect(period_const);
-                });
+                counter.connect(period_const);
             });
+        });
 
-        c.when(pending & !busy, || pending.connect(zero_bit));
+        when(pending & !busy, || pending.connect(zero_bit));
 
-        c.when(busy & tick, || {
-            c.when(bit_reg.eq(c.uint(9, 4)), || busy.connect(zero_bit))
-                .otherwise(|| {
-                    shift.connect(zero_bit.cat(shift.bits(9, 1)));
-                });
+        when(busy & tick, || {
+            when(bit_reg.eq_uint(9), || busy.connect(zero_bit)).otherwise(|| {
+                shift.connect(zero_bit.cat(shift.bits(9, 1)));
+            });
         })
         .otherwise(|| {
-            c.when(!busy & pending, || {
+            when(!busy & pending, || {
                 busy.connect(one_bit);
                 shift.connect(one_bit.cat(transmit).cat(zero_bit));
             });
         });
 
-        c.when(!busy, || bit_reg.connect(c.uint(0, 4)))
-            .otherwise(|| {
-                c.when(busy & tick, || {
-                    bit_reg.connect(add_wrap(bit_reg, c.uint(1, 4), 4));
-                });
+        when(!busy, || bit_reg.connect(c.uint(0, 4))).otherwise(|| {
+            when(busy & tick, || {
+                bit_reg.connect(add_wrap(bit_reg, c.uint(1, 4), 4));
             });
+        });
 
         let data_bit = shift.bit(0).eq(one_bit);
-        let running_bit = bit_reg.eq(c.uint(9, 4)).mux(one_bit, data_bit);
-        let framed_bit = bit_reg.eq(c.uint(0, 4)).mux(zero_bit, running_bit);
+        let running_bit = bit_reg.eq_uint(9).mux(one_bit, data_bit);
+        let framed_bit = bit_reg.eq_uint(0).mux(zero_bit, running_bit);
         let txd = (!busy).mux(one_bit, framed_bit);
         io.boundary.field("txd").connect(txd);
 
@@ -165,7 +164,7 @@ impl Generator for Uart {
         let resp = Decoupled::bind(io.bus.field("resp"));
         let local = req.bits.field("addr");
         let word = local.bits(3, 2);
-        let word_lo = word.eq(c.uint(0, 2));
+        let word_lo = word.eq_uint(0);
         let wdata = req.bits.field("wdata");
         let strobe = req.bits.field("wstrb");
         let data_byte0 = wdata.bits(7, 0);
@@ -178,50 +177,49 @@ impl Generator for Uart {
         let read_data = word_lo.mux(read_low, read_high);
 
         let thr_write = req.bits.field("wen") & word_lo & !dlab & strobe_byte0;
-        let req_ready = bus_cycle.eq(c.uint(0, 2)) & !(thr_write & pending);
+        let req_ready = bus_cycle.eq_uint(0) & !(thr_write & pending);
         let req_fire = req.valid & req_ready;
 
         req.ready.connect(req_ready);
-        resp.valid.connect(bus_cycle.eq(c.uint(3, 2)));
+        resp.valid.connect(bus_cycle.eq_uint(3));
         resp.bits.field("data").connect(resp_data);
         resp.bits.field("user").connect(resp_user);
         resp.bits.field("id").connect(resp_id);
 
-        c.when(req_fire, || {
+        when(req_fire, || {
             resp_user.connect(req.bits.field("user"));
             resp_id.connect(req.bits.field("id"));
             resp_data.connect(read_data);
-            c.when(req.bits.field("wen"), || {
-                c.when(word_lo, || {
-                    c.when(strobe_byte0, || {
-                        c.when(dlab, || divisor_low.connect(data_byte0))
-                            .otherwise(|| {
-                                transmit.connect(data_byte0);
-                                pending.connect(one_bit);
-                            });
+            when(req.bits.field("wen"), || {
+                when(word_lo, || {
+                    when(strobe_byte0, || {
+                        when(dlab, || divisor_low.connect(data_byte0)).otherwise(|| {
+                            transmit.connect(data_byte0);
+                            pending.connect(one_bit);
+                        });
                     });
-                    c.when(strobe_byte1, || {
-                        c.when(dlab, || divisor_high.connect(data_byte1))
+                    when(strobe_byte1, || {
+                        when(dlab, || divisor_high.connect(data_byte1))
                             .otherwise(|| interrupt_enable.connect(data_byte1));
                     });
-                    c.when(strobe_byte3, || {
+                    when(strobe_byte3, || {
                         line_control.connect(data_byte3);
                         dlab.connect(dlab_bit);
                     });
                 })
                 .otherwise(|| {
-                    c.when(strobe_byte0, || modem_control.connect(data_byte0));
+                    when(strobe_byte0, || modem_control.connect(data_byte0));
                 });
             });
             bus_cycle.connect(c.uint(1, 2));
         });
-        c.when(bus_cycle.eq(c.uint(1, 2)), || {
+        when(bus_cycle.eq_uint(1), || {
             bus_cycle.connect(c.uint(2, 2));
         });
-        c.when(bus_cycle.eq(c.uint(2, 2)), || {
+        when(bus_cycle.eq_uint(2), || {
             bus_cycle.connect(c.uint(3, 2));
         });
-        c.when(bus_cycle.eq(c.uint(3, 2)) & resp.ready, || {
+        when(bus_cycle.eq_uint(3) & resp.ready, || {
             bus_cycle.connect(c.uint(0, 2));
         });
     }
@@ -257,9 +255,9 @@ impl UartRxParameter {
 }
 
 interface! {
-    pub struct UartRxIo(p: UartRxParameter) {
+    pub struct UartRxIo(_p: UartRxParameter) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         rxd: Input(Bool),
         data: Output(UInt(8)),
         valid: Output(Bool),
@@ -280,16 +278,18 @@ impl UartRx {
 
 impl Generator for UartRx {
     const NAME: &'static str = "UartRx";
+    type Io<'a> = UartRxIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        self.0.validate();
-        UartRxIo::ports(self.0)
+    fn parameters(&self) -> UartRxParameter {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn validate_parameters(&self) {
+        self.0.validate();
+    }
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        p.validate();
-        let io = UartRxIo::bind(c);
         let domain = c.domain(io.clock, !io.reset_n);
         let bit_period = p.bit_period();
         let half_period = bit_period / 2;
@@ -315,48 +315,43 @@ impl Generator for UartRx {
         let out_valid = domain.reg_init("outValid", zero_bit);
         let out_data = domain.reg_init("outData", c.uint(0, 8));
 
-        c.when(!busy, || counter.connect(half_const)).otherwise(|| {
-            c.when(!sample_tick, || {
+        when(!busy, || counter.connect(half_const)).otherwise(|| {
+            when(!sample_tick, || {
                 counter.connect(sub_wrap(counter, one_period, period_bits));
             })
             .otherwise(|| {
-                counter.connect(bit_reg.eq(c.uint(9, 4)).mux(zero_period, period_const));
+                counter.connect(bit_reg.eq_uint(9).mux(zero_period, period_const));
             });
         });
 
-        c.when(busy & sample_tick, || {
-            c.when(bit_reg.eq(c.uint(9, 4)), || busy.connect(zero_bit))
+        when(busy & sample_tick, || {
+            when(bit_reg.eq_uint(9), || busy.connect(zero_bit)).otherwise(|| {
+                when(bit_reg.eq_uint(0), || {
+                    when(rxd_reg, || busy.connect(zero_bit));
+                })
                 .otherwise(|| {
-                    c.when(bit_reg.eq(c.uint(0, 4)), || {
-                        c.when(rxd_reg, || busy.connect(zero_bit));
-                    })
-                    .otherwise(|| {
-                        shift.connect(rxd_reg.cat(shift.bits(7, 1)));
-                    });
+                    shift.connect(rxd_reg.cat(shift.bits(7, 1)));
                 });
+            });
         })
         .otherwise(|| {
-            c.when(!busy & !rxd_reg, || {
+            when(!busy & !rxd_reg, || {
                 busy.connect(one_bit);
                 shift.connect(c.uint(0, 8));
             });
         });
 
-        c.when(!busy, || bit_reg.connect(c.uint(0, 4)))
-            .otherwise(|| {
-                c.when(busy & sample_tick, || {
-                    bit_reg.connect(add_wrap(bit_reg, c.uint(1, 4), 4));
-                });
+        when(!busy, || bit_reg.connect(c.uint(0, 4))).otherwise(|| {
+            when(busy & sample_tick, || {
+                bit_reg.connect(add_wrap(bit_reg, c.uint(1, 4), 4));
             });
+        });
 
-        c.when(out_valid, || out_valid.connect(zero_bit));
-        c.when(
-            busy & sample_tick & bit_reg.eq(c.uint(9, 4)) & rxd_reg,
-            || {
-                out_data.connect(shift);
-                out_valid.connect(one_bit);
-            },
-        );
+        when(out_valid, || out_valid.connect(zero_bit));
+        when(busy & sample_tick & bit_reg.eq_uint(9) & rxd_reg, || {
+            out_data.connect(shift);
+            out_valid.connect(one_bit);
+        });
 
         io.data.connect(out_data);
         io.valid.connect(out_valid);

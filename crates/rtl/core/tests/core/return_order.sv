@@ -1,5 +1,5 @@
 module return_order #(parameter XLEN = 32);
-    reg clock = 0, resetN = 0, ras_clear = 0;
+    reg clock = 0, reset_n = 0, ras_clear = 0;
     reg [XLEN-1:0] lookup_pc, fall_through, update_bits_pc, update_bits_ras_link;
     reg [XLEN-1:0] update_bits_target = 'h600;
     reg update_valid, update_bits_ras_push, update_bits_ras_pop, update_bits_taken = 1;
@@ -29,7 +29,7 @@ module return_order #(parameter XLEN = 32);
 
     initial begin
         tick(HOT, 0, 0, 0, HOT + 4);
-        resetN = 1;
+        reset_n = 1;
         update_bits_pht_count = 2;
         repeat (2) tick(HOT, HOT, 0, 0, HOT + 4);
         update_bits_pht_count = 0;
@@ -46,9 +46,9 @@ module return_order #(parameter XLEN = 32);
         tick(HIGH, 0, 0, 0, HIGH + 4);
         ras_clear = 0;
         tick(HIGH, CALL, 0, LINK, LINK);
-        resetN = 0;
+        reset_n = 0;
         tick(HIGH, HIGH, 1, 0, HIGH + 4);
-        resetN = 1;
+        reset_n = 1;
         tick(HIGH, CALL, 0, LINK, HIGH + 4);
         tick(PAGE, 0, 0, 0, PAGE + 4);
         update_bits_pht_count = 2;

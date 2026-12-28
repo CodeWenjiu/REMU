@@ -21,10 +21,55 @@ fn reject(args: &[&str], expected: &str) {
         .unwrap();
     assert!(!output.status.success(), "accepted {args:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
     assert!(
         stderr.contains(expected),
         "missing {expected:?} in stderr:\n{stderr}"
     );
+}
+
+#[test]
+fn cache_hardware_constraints_and_cli_budgets_have_distinct_errors() {
+    for (flag, token, expected) in [
+        (
+            "--icache",
+            "write-back",
+            "write-back is a data cache option",
+        ),
+        (
+            "--dcache",
+            "2x131072x4:nmru:registers",
+            "--dcache: nmru replacement needs ways <= 65536",
+        ),
+        (
+            "--dcache",
+            "2x65536x4:nmru:registers",
+            "--dcache: ways 65536 exceeds the safe limit of 64",
+        ),
+        (
+            "--icache",
+            "1024x64x32:plru:registers",
+            "--icache: cache size 2097152 bytes exceeds the safe limit",
+        ),
+    ] {
+        reject(&["--target", "tile", flag, token], expected);
+    }
+}
+
+#[test]
+fn tile_defaults_to_read_only_and_write_through_caches() {
+    let tmp = TempDir::new("cli_cache_baseline");
+    run(CLI, &["--target", "tile", "--out-dir", "rtl"], tmp.path());
+    let config: serde_json::Value =
+        serde_json::from_slice(&fs::read(tmp.path().join("rtl/resolved-config.json")).unwrap())
+            .unwrap();
+    assert_eq!(config["icache"]["access"], "ReadOnly");
+    assert_eq!(
+        config["icache"].get("writePolicy"),
+        Some(&serde_json::Value::Null)
+    );
+    assert_eq!(config["dcache"]["access"], "ReadWrite");
+    assert_eq!(config["dcache"]["writePolicy"], "WriteThrough");
 }
 
 #[test]
@@ -54,11 +99,16 @@ fn custom_tile_sim_cache_configuration() {
     assert_eq!(config["icache"]["ways"], 2);
     assert_eq!(config["icache"]["lineBytes"], 8);
     assert_eq!(config["icache"]["replacement"], "Random");
-    assert_eq!(config["icache"]["writePolicy"], "WriteThrough");
+    assert_eq!(config["icache"]["access"], "ReadOnly");
+    assert_eq!(
+        config["icache"].get("writePolicy"),
+        Some(&serde_json::Value::Null)
+    );
     assert_eq!(config["dcache"]["sets"], 4);
     assert_eq!(config["dcache"]["ways"], 2);
     assert_eq!(config["dcache"]["lineBytes"], 16);
     assert_eq!(config["dcache"]["replacement"], "Nmru");
+    assert_eq!(config["dcache"]["access"], "ReadWrite");
     assert_eq!(config["dcache"]["writePolicy"], "WriteBack");
 }
 
@@ -74,7 +124,7 @@ fn rejects_invalid_cache_options() {
     );
     reject(
         &["--target", "tile", "--icache", "3x2x8:plru:registers"],
-        "power of two",
+        "--icache: sets must be a power of two",
     );
     reject(
         &["--target", "tile", "--icache", "2x2x8:lru:registers"],
@@ -89,7 +139,7 @@ fn rejects_invalid_cache_options() {
         "expected 'setsxwaysxlineBytes",
     );
     reject(
-        &["--target", "tile", "--icache", "write-back"],
+        &["--target", "tile", "--icache", "2x2x8:plru:registers:wb"],
         "write-back is a data cache option",
     );
     reject(

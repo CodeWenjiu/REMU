@@ -37,16 +37,13 @@ pub fn assemble_fabric<'a>(
     let map = &fabric.map;
     let user = map.user_width();
     let id = map.id_width();
-    let xbar = LiteBusCrossbarIo::instance(&c.instance("xbar", &fabric.define(c)));
+    let xbar = fabric.instantiate(c, "xbar");
     xbar.clock.connect(clock);
     xbar.reset_n.connect(reset_n);
-    let core = CoreIo::instance_with_config(
-        &c.instance(
-            "core",
-            &Core(core_config).define_with_mmio(c, &map.mmio_ranges()),
-        ),
-        core_config,
-    );
+    let core = CoreIo::instance(&c.instance(
+        "core",
+        &Core(core_config).define_with_mmio(c, &map.mmio_ranges()),
+    ));
     core.clock.connect(clock);
     core.reset_n.connect(reset_n);
     let cacheable: Vec<rtl_cache::AddrRange> = map
@@ -66,28 +63,25 @@ pub fn assemble_fabric<'a>(
     };
     let ibus_user = map.master("ibus").user_width;
     let ibus = if let Some(cfg) = icache {
-        let ic = c.instance("icache", &ICache(cache_parameter(cfg, ibus_user)).define(c));
-        ic.signal("clock").connect(clock);
-        ic.signal("resetN").connect(reset_n);
-        connect_master_to_slave(core.ibus, ic.signal("top"), false);
-        ic.signal("bottom")
+        let ic = ICache(cache_parameter(cfg, ibus_user)).instantiate(c, "icache");
+        ic.clock.connect(clock);
+        ic.reset_n.connect(reset_n);
+        connect_master_to_slave(core.ibus, ic.top, false);
+        ic.bottom
     } else {
-        let adapter = c.instance("ibus", &LiteBusRoToRw::new(w, ibus_user, id).define(c));
-        connect_master_to_slave(core.ibus, adapter.signal("ro"), false);
-        adapter.signal("rw")
+        let adapter = LiteBusRoToRw::new(w, ibus_user, id).instantiate(c, "ibus");
+        connect_master_to_slave(core.ibus, adapter.ro, false);
+        adapter.rw
     };
-    let wide = c.instance(
-        "ibusWide",
-        &LiteBusUserWiden::new(w, ibus_user, user, id).define(c),
-    );
-    connect_master_to_slave(ibus, wide.signal("narrow"), true);
-    connect_master_to_slave(wide.signal("wide"), xbar.input(map, "ibus"), true);
+    let wide = LiteBusUserWiden::new(w, ibus_user, user, id).instantiate(c, "ibusWide");
+    connect_master_to_slave(ibus, wide.narrow, true);
+    connect_master_to_slave(wide.wide, xbar.input(map, "ibus"), true);
     let dbus = if let Some(cfg) = dcache {
-        let dc = c.instance("dcache", &DCache(cache_parameter(cfg, user)).define(c));
-        dc.signal("clock").connect(clock);
-        dc.signal("resetN").connect(reset_n);
-        connect_master_to_slave(core.dbus, dc.signal("top"), true);
-        dc.signal("bottom")
+        let dc = DCache(cache_parameter(cfg, user)).instantiate(c, "dcache");
+        dc.clock.connect(clock);
+        dc.reset_n.connect(reset_n);
+        connect_master_to_slave(core.dbus, dc.top, true);
+        dc.bottom
     } else {
         core.dbus
     };
@@ -141,27 +135,37 @@ pub fn address_map(ram_bytes: u64, sim: bool, tcm: bool) -> AddressMap {
     )
 }
 
+nzea::interface! {
+    pub struct NzeaTileIo() {
+        clock: Input(Clock),
+        reset: Input(Bool),
+        time_reset: Input(Bool),
+        uart16550: Output(UartPins::ty()),
+        finisher: Output(FinisherPins::ty()),
+        clint: Output(ClintPins::ty()),
+    }
+}
+
 impl Generator for NzeaTile {
     const NAME: &'static str = "NzeaTile";
-    fn ports(&self) -> Vec<Port<'static>> {
+    type Io<'a> = NzeaTileIo<'a>;
+
+    fn parameters(&self) {}
+
+    fn validate_parameters(&self) {
         assert_eq!(self.core.xlen, Xlen::Rv32, "the hardware UART uses RV32");
-        let mut ports = vec![
-            Port::Input("clock", Clock),
-            Port::Input("reset", Bool),
-            Port::Input("timeReset", Bool),
-            Port::Output("uart16550", UartPins::ty()),
-            Port::Output("finisher", FinisherPins::ty()),
-            Port::Output("clint", ClintPins::ty()),
-        ];
-        ports.push(match self.memory {
+    }
+
+    fn extra_ports(&self) -> Vec<Port<'static>> {
+        vec![match self.memory {
             Memory::Local => Port::Input("ram", RamPins::ty()),
             Memory::External { .. } => Port::Output("ram", signals::dbus(self.core.width())),
-        });
-        ports
+        }]
     }
-    fn architecture(&self, c: &Circuit) {
-        let clock = c.signal("clock");
-        let reset_n = !c.signal("reset");
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
+        let clock = io.clock;
+        let reset_n = !io.reset;
         let w = self.core.width();
         let TileFabric { map, core, xbar } = assemble_fabric(
             c,
@@ -177,41 +181,54 @@ impl Generator for NzeaTile {
         for port in &map.slaves {
             let name = port.name.as_str();
             let bus = xbar.output(&map, name);
-            let def = match name {
+            let attach = |clk: Value<'a>, rst_n: Value<'a>, slave: Value<'a>| {
+                clk.connect(clock);
+                rst_n.connect(reset_n);
+                connect_master_to_slave(bus, slave, true);
+            };
+            match name {
                 "ram" if matches!(self.memory, Memory::External { .. }) => {
                     connect_master_to_slave(bus, c.signal("ram"), true);
-                    continue;
                 }
-                "ram" => RamFabricSlave::new(w, port.range.size() as u32, user, id).define(c),
-                "itcm" | "dtcm" => LocalRam::new(w, user, id, port.range.size() as u32).define(c),
-                "uart16550" => Uart::new(w, user, id, self.clock_hz, LINE_HZ).define(c),
+                "ram" => {
+                    let ram = RamFabricSlave::new(w, port.range.size() as u32, user, id)
+                        .instantiate(c, name);
+                    attach(ram.clock, ram.reset_n, ram.bus);
+                    ram.boundary
+                        .field("clock")
+                        .connect(c.signal("ram").field("clock"));
+                }
+                "itcm" | "dtcm" => {
+                    let ram =
+                        LocalRam::new(w, user, id, port.range.size() as u32).instantiate(c, name);
+                    attach(ram.clock, ram.reset_n, ram.bus);
+                }
+                "uart16550" => {
+                    let uart = Uart::new(w, user, id, self.clock_hz, LINE_HZ).instantiate(c, name);
+                    attach(uart.clock, uart.reset_n, uart.bus);
+                    io.uart16550.connect(uart.boundary);
+                }
                 "clint" => {
-                    Clint::new(w, user, id, port.range.base(), self.clock_hz, TIME_HZ).define(c)
+                    let clint = Clint::new(w, user, id, port.range.base(), self.clock_hz, TIME_HZ)
+                        .instantiate(c, name);
+                    attach(clint.clock, clint.reset_n, clint.bus);
+                    clint.time_reset_n.connect(!io.time_reset);
+                    let interrupt = clint.boundary.field("timer_interrupt");
+                    core.irq
+                        .connect(interrupt.mux(c.uint(1 << 7, 32), c.uint(0, 32)));
+                    io.clint.connect(clint.boundary);
                 }
                 "bench_timer" => {
-                    BenchTimer::new(w, user, id, port.range.base(), port.range.size()).define(c)
+                    let timer = BenchTimer::new(w, user, id, port.range.base(), port.range.size())
+                        .instantiate(c, name);
+                    attach(timer.clock, timer.reset_n, timer.bus);
                 }
-                "finisher" => SifiveTestFinisher::new(w, user, id).define(c),
+                "finisher" => {
+                    let finisher = SifiveTestFinisher::new(w, user, id).instantiate(c, name);
+                    attach(finisher.clock, finisher.reset_n, finisher.bus);
+                    io.finisher.connect(finisher.boundary);
+                }
                 _ => unreachable!(),
-            };
-            let device = c.instance(name, &def);
-            device.signal("clock").connect(clock);
-            device.signal("resetN").connect(reset_n);
-            connect_master_to_slave(bus, device.signal("bus"), true);
-            if name == "ram" {
-                device
-                    .signal("boundary")
-                    .field("clock")
-                    .connect(c.signal("ram").field("clock"));
-            }
-            if name == "clint" {
-                device.signal("timeResetN").connect(!c.signal("timeReset"));
-                let interrupt = device.signal("boundary").field("timer_interrupt");
-                core.irq
-                    .connect(interrupt.mux(c.uint(1 << 7, 32), c.uint(0, 32)));
-            }
-            if matches!(name, "uart16550" | "clint" | "finisher") {
-                c.signal(name).connect(device.signal("boundary"));
             }
         }
     }

@@ -3,7 +3,7 @@ module queue_order #(
     parameter integer LB = -1, LBU = -1, LH = -1, LHU = -1
 );
     localparam integer TAGS = 1 << (DU - 1);
-    reg clock = 0, resetN = 0, flush = 0;
+    reg clock = 0, reset_n = 0, flush = 0;
     always #5 clock = ~clock;
     reg issue = 0, pop = 0, reply = 0;
     reg [DU-1:0] response_tag;
@@ -20,7 +20,7 @@ module queue_order #(
     integer i;
 
     Back dut (
-        .clock(clock), .resetN(resetN), .flush_valid(flush), .flush_next_pc(XLEN'(0)),
+        .clock(clock), .reset_n(reset_n), .flush_valid(flush), .flush_next_pc(XLEN'(0)),
         .moved_ready(ready), .moved_valid(issue), .moved_bits_rd_index(rd),
         .moved_bits_backend(MEM[0]), .moved_bits_op(op),
         .moved_bits_src_0(base), .moved_bits_src_1(offset), .moved_bits_next_pc(XLEN'(4)),
@@ -97,7 +97,7 @@ module queue_order #(
     initial begin
         if (LOAD < 0 || MEM < 0 || LB < 0 || LBU < 0 || LH < 0 || LHU < 0) $fatal(1, "missing memory encoding");
         repeat (3) @(negedge clock);
-        resetN = 1;
+        reset_n = 1;
         load(5);
         tick(0);
         if (dut.forward_arf_offers_1_valid !== 1 || dut.forward_arf_offers_1_index !== 5)

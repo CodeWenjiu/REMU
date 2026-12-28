@@ -1,7 +1,7 @@
 use nzea::{
-    Circuit, Generator, Port,
+    Circuit, Generator,
     Type::{Bool, Clock, UInt},
-    interface, mux_tree,
+    interface, mux_tree, when,
 };
 
 interface! {
@@ -39,13 +39,13 @@ impl RegFileGen {
 
 impl Generator for RegFileGen {
     const NAME: &'static str = "reg_file";
+    type Io<'a> = RegFileIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        RegFileIo::ports(self.data_width, self.addr_width)
+    fn parameters(&self) -> (u32, u32) {
+        (self.data_width, self.addr_width)
     }
 
-    fn architecture(&self, c: &Circuit) {
-        let io = RegFileIo::bind(c);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.data_width;
         let addr_width = self.addr_width;
         let depth = 1u32 << addr_width;
@@ -56,10 +56,10 @@ impl Generator for RegFileGen {
         let mut read_values = Vec::with_capacity(depth as usize);
         read_values.push(c.uint(0, width));
         read_values.extend(registers.iter().copied());
-        c.when(io.wen & io.waddr.neq(c.uint(0, addr_width)), || {
+        when(io.wen & io.waddr.neq_uint(0), || {
             for (index, register) in registers.iter().enumerate() {
                 let target = c.uint(u64::from(index as u32 + 1), addr_width);
-                c.when(io.waddr.eq(target), || (*register).connect(io.wdata));
+                when(io.waddr.eq(target), || (*register).connect(io.wdata));
             }
         });
         io.rdata1.connect(mux_tree(io.raddr1, &read_values));

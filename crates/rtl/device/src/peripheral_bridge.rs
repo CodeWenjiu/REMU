@@ -1,6 +1,6 @@
-use super::{PeripheralBus, PeripheralBusIo, PeripheralBusParameter};
+use super::{PeripheralBus, PeripheralBusParameter};
 use nzea::{
-    Circuit, Decoupled, Generator, Port,
+    Circuit, Decoupled, Generator,
     Type::{Bool, Clock},
     interface,
 };
@@ -71,7 +71,7 @@ impl PeripheralBridgeParameter {
 interface! {
     pub struct PeripheralBridgeIo(p: PeripheralBridgeParameter) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         bus: Input(rtl_common::signals::lite_bus(p.width, p.user_width, p.id_width, true)),
     }
 }
@@ -100,18 +100,18 @@ impl PeripheralBridge {
 
 impl Generator for PeripheralBridge {
     const NAME: &'static str = "PeripheralBridge";
+    type Io<'a> = PeripheralBridgeIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        self.0.validate();
-        PeripheralBridgeIo::ports(self.0)
+    fn parameters(&self) -> PeripheralBridgeParameter {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn validate_parameters(&self) {
         self.0.validate();
-        let io = PeripheralBridgeIo::bind(c);
-        let bus = PeripheralBusIo::instance(
-            &c.instance("bus", &PeripheralBus(self.0.bus_parameter()).define(c)),
-        );
+    }
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
+        let bus = PeripheralBus(self.0.bus_parameter()).instantiate(c, "bus");
         bus.clock.connect(io.clock);
         bus.reset_n.connect(io.reset_n);
 

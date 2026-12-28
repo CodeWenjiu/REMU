@@ -1,12 +1,9 @@
-use super::{
-    predict::{Bpu, BpuIo},
-    reset_pc,
-};
+use super::{predict::Bpu, reset_pc};
 use crate::{CoreConfig, signals};
 use nzea::{
-    Circuit, Decoupled, Generator, Port,
+    Circuit, Decoupled, Domain, Generator,
     Type::{Bool, Clock, UInt},
-    Value, bundle, decoupled, interface,
+    Value, bundle, interface, when,
 };
 
 bundle! {
@@ -22,14 +19,14 @@ bundle! {
 interface! {
     pub(super) struct FetchIo(cfg: CoreConfig) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         ibus: Output(rtl_common::signals::ibus(cfg.width())),
         redirect: Input(signals::flush(cfg.width())),
         bp_update: Input(signals::bp_update(cfg)),
         issued: Input(Bool),
-        resolution: Input(nzea::valid(Bool)),
+        resolution: Input(Valid(Bool)),
         ras_clear: Input(Bool),
-        out: Output(decoupled(Fetched::ty(cfg.width()))),
+        out: Output(Decoupled(Fetched(cfg.width()))),
     }
 }
 
@@ -37,22 +34,22 @@ pub(super) struct Fetch(pub(super) CoreConfig);
 
 impl Generator for Fetch {
     const NAME: &'static str = "Ifu";
+    type Io<'a> = FetchIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        FetchIo::ports(self.0)
+    fn parameters(&self) -> CoreConfig {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         if let Some(geometry) = self.0.policy.bpu {
             geometry.validate();
         }
         let w = self.0.width();
-        let io = FetchIo::bind(c);
         let domain = c.domain(io.clock, !io.reset_n);
         let req = Decoupled::bind(io.ibus.field("req"));
         let resp = Decoupled::bind(io.ibus.field("resp"));
-        let out = Decoupled::bind(io.out);
-        let fetched = Fetched::bind(out.bits);
+        let out = io.out;
+        let fetched = out.bits;
         let redirect = io.redirect.field("valid");
         let pc = domain.reg_init("pc", reset_pc(c, self.0));
         let epoch = domain.reg_init("epoch", c.uint(0, 4));
@@ -116,7 +113,7 @@ impl Generator for Fetch {
         let available = resp.valid & current & !redirect;
         let pop = resp.fire() & current & !restart;
         let predicted = if self.0.has_c {
-            self.halfwords(c, io, resp_pc, inst, pop);
+            self.halfwords(domain, io, resp_pc, inst, pop);
             let aligned = pc.bits(w - 1, 2).cat(c.uint(0, 2));
             (aligned + c.uint(4, w)).bits(w - 1, 0)
         } else {
@@ -137,7 +134,7 @@ impl Generator for Fetch {
                     let saved = meta_next_pc.at(head);
                     fetched.pht_count.connect(meta_pht.at(head));
 
-                    let bpu = BpuIo::instance(&c.instance("bpu", &Bpu(self.0, geometry).define(c)));
+                    let bpu = Bpu(self.0, geometry).instantiate(c, "bpu");
                     bpu.clock.connect(io.clock);
                     bpu.reset_n.connect(io.reset_n);
                     bpu.lookup_pc.connect(next_pc);
@@ -171,9 +168,7 @@ impl Generator for Fetch {
                             if geometry.staged {
                                 (
                                     jump | response.change,
-                                    inst.bits(6, 0)
-                                        .eq(c.uint(0x63, 7))
-                                        .mux(response.target, dest),
+                                    inst.bits(6, 0).eq_uint(0x63).mux(response.target, dest),
                                 )
                             } else {
                                 (jump, dest)
@@ -190,7 +185,7 @@ impl Generator for Fetch {
                         saved
                     };
                     fetched.next_pc.connect(corrected);
-                    c.when(advance, || {
+                    when(advance, || {
                         meta_next_pc.at(tail).connect(bpu.pred_next_pc);
                         meta_pht.at(tail).connect(bpu.pred_count);
                     });
@@ -212,14 +207,14 @@ impl Generator for Fetch {
 
         let one = c.uint(1, 1);
         let next_tail = (tail + one).bits(1, 0);
-        c.when(advance, || {
+        when(advance, || {
             meta_pc.at(tail).connect(pc);
             tail.connect(next_tail);
         });
-        c.when(pop, || head.connect((head + one).bits(1, 0)));
-        c.when(restart | pop, || full.connect(c.uint(0, 1)))
+        when(pop, || head.connect((head + one).bits(1, 0)));
+        when(restart | pop, || full.connect(c.uint(0, 1)))
             .elsewhen(advance, || full.connect(next_tail.eq(head)));
-        c.when(restart, || {
+        when(restart, || {
             epoch.connect((epoch + one).bits(3, 0));
             head.connect(c.uint(0, 2));
             tail.connect(c.uint(0, 2));
@@ -230,16 +225,16 @@ impl Generator for Fetch {
 impl Fetch {
     fn halfwords<'a>(
         &self,
-        c: &'a Circuit,
+        domain: Domain<'a>,
         io: FetchIo<'a>,
         resp_pc: Value<'a>,
         word: Value<'a>,
         push: Value<'a>,
     ) {
         let w = self.0.width();
-        let domain = c.domain(io.clock, !io.reset_n);
-        let out = Decoupled::bind(io.out);
-        let fetched = Fetched::bind(out.bits);
+        let c = domain.circuit();
+        let out = io.out;
+        let fetched = out.bits;
         let redirect = io.redirect.field("valid");
         let pc = domain.reg_init("decodePc", reset_pc(c, self.0));
         let data = domain.reg("hwData", UInt(16).vector(8));
@@ -248,16 +243,16 @@ impl Fetch {
         let count = domain.reg_init("hwCount", c.uint(0, 4));
         let low = data.at(head);
         let high = data.at((head + c.uint(1, 1)).bits(2, 0));
-        let compressed = low.bits(1, 0).neq(c.uint(3, 2));
+        let compressed = low.bits(1, 0).neq_uint(3);
         let step = compressed.mux(c.uint(2, w), c.uint(4, w));
         let fall = (pc + step).bits(w - 1, 0);
         let need = compressed.mux(c.uint(1, 4), c.uint(2, 4));
-        let available = count.geq(c.uint(2, 4)) | (count.or_reduce() & compressed);
+        let available = count.geq_uint(2) | (count.or_reduce() & compressed);
         out.valid.connect(available & !redirect);
         fetched.pc.connect(pc);
         fetched
             .inst
-            .connect(compressed.mux(crate::rvc::expand(c, low, self.0), high.cat(low)));
+            .connect(compressed.mux(crate::rvc::expand(low, self.0), high.cat(low)));
         fetched.is_rvc.connect(compressed);
         fetched.next_pc.connect(fall);
         fetched.pht_count.connect(c.uint(0, 2));
@@ -268,10 +263,10 @@ impl Fetch {
         let removed = out.fire().mux(need, c.uint(0, 4));
         Decoupled::bind(io.ibus.field("resp"))
             .ready
-            .connect(count.leq(c.uint(6, 4)) | redirect);
-        c.when(push, || {
+            .connect(count.leq_uint(6) | redirect);
+        when(push, || {
             data.at(tail).connect(skip.mux(upper, word.bits(15, 0)));
-            c.when(!skip, || {
+            when(!skip, || {
                 data.at((tail + c.uint(1, 1)).bits(2, 0)).connect(upper)
             });
         });

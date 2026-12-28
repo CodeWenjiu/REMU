@@ -1,7 +1,7 @@
 mod controller;
 
 use nzea::{
-    Circuit, Generator, Port,
+    Circuit, Generator,
     Type::{Bool, Clock, UInt},
     interface,
 };
@@ -19,6 +19,7 @@ pub(crate) const DQS_WORD_WIDTH: u32 = BEATS * DQS_WIDTH;
 pub(crate) const DM_WORD_WIDTH: u32 = BEATS * DM_WIDTH;
 pub(crate) const TAP_WIDTH: u32 = 5;
 pub(crate) const TAP_LANES: u32 = 2;
+pub(crate) const TAP_BITS: u32 = TAP_WIDTH * TAP_LANES;
 pub(crate) const BUS_DATA_WIDTH: u32 = 128;
 pub(crate) const BUS_USER_WIDTH: u32 = 1;
 pub(crate) const BUS_ID_WIDTH: u32 = 1;
@@ -26,7 +27,7 @@ pub(crate) const BUS_ID_WIDTH: u32 = 1;
 interface! {
     pub struct Ddr3Io() {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         dq_out as "DDR3_DQ_OUT": Output(UInt(DQ_WORD_WIDTH)),
         dq_oe as "DDR3_DQ_OE": Output(Bool),
         dqs_out as "DDR3_DQS_OUT": Output(UInt(DQS_WORD_WIDTH)),
@@ -41,7 +42,7 @@ interface! {
         odt as "DDR3_ODT": Output(Bool),
         device_reset_n as "DDR3_RESET_N": Output(Bool),
         dq_in as "DDR3_DQ_IN": Input(UInt(DQ_WORD_WIDTH)),
-        delay_tap as "DDR3_DELAY_TAP": Output(UInt(TAP_WIDTH * TAP_LANES)),
+        delay_tap: Output(UInt(TAP_BITS)),
         bus: Input(rtl_common::signals::lite_bus_with_data(32, 128, 1, 1, true)),
         calibrated: Output(Bool),
     }
@@ -51,12 +52,11 @@ pub struct Ddr3;
 
 impl Generator for Ddr3 {
     const NAME: &'static str = "Ddr3";
+    type Io<'a> = Ddr3Io<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        Ddr3Io::ports()
-    }
+    fn parameters(&self) {}
 
-    fn architecture(&self, c: &Circuit) {
-        build(c);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
+        build(c, io);
     }
 }

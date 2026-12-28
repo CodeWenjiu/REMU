@@ -2,7 +2,7 @@ module long_result #(
     parameter integer XLEN = 32, OP_WIDTH = 1, MUL_OP = -1, MULH_OP = -1, DIV_OP = -1
 );
     localparam [XLEN-1:0] MIN_INT = {1'b1, {(XLEN-1){1'b0}}};
-    reg clock = 0, resetN = 0;
+    reg clock = 0, reset_n = 0;
     always #5 clock = ~clock;
     integer cycle = 0;
     reg valid = 0, ready = 1, kill = 0;
@@ -14,7 +14,7 @@ module long_result #(
     wire [XLEN-1:0] result_data;
 
     IntPath dut (
-        .clock(clock), .resetN(resetN), .memDrained(1'b1),
+        .clock(clock), .reset_n(reset_n), .mem_drained(1'b1),
         .path_issue_valid(valid), .path_issue_first(valid),
         .path_issue_bits_pc(XLEN'(0)), .path_issue_bits_next_pc(XLEN'(0)),
         .path_issue_bits_pht_count(2'b0),
@@ -66,7 +66,7 @@ module long_result #(
     initial begin
         if (MUL_OP < 0 || MULH_OP < 0 || DIV_OP < 0) $fatal(1, "missing packed IntPath ops");
         repeat (4) @(negedge clock);
-        resetN = 1;
+        reset_n = 1;
 
         issue(MUL_OP, 0, 6, 7);
         issue(MULH_OP, 1, 5, MIN_INT);

@@ -13,7 +13,7 @@
 | `crates/rtl/common/src/` | LiteBus, fabric, CDC, buffers, FIFO, arithmetic, shared signals and statistics |
 | `crates/rtl/platform/src/` | Peripheral map, MMIO ranges and timing constants, without device implementations |
 | `crates/rtl/device/src/` | UART, CLINT, timers, finisher, local RAM and peripheral bridges |
-| `crates/rtl/cache/src/` | Cache 实现（I-Cache、D-Cache：`config`/`bank`/`lookup`/`replace`/`path`） |
+| `crates/rtl/cache/src/` | Cache 实现（I-Cache、D-Cache：`config`/`backend`/`lookup`/`replace`/`path`） |
 | `crates/rtl/core/src/` | CPU pipeline (`front/`, `middle/`, `back/`), `CoreConfig`, `CorePolicy`, `Core` and `NzeaCore` |
 | `crates/rtl/tile/src/` | `NzeaTile`, address map and shared fabric assembly |
 | `crates/rtl/sim/` | `SimCore`, `SimTile`, subject boundary and `dpi/` sources |
@@ -59,6 +59,8 @@ Arrows show the main dependency paths, from provider to consumer. Keep the core 
    3. **工具链/生成物的用法**：不照某个顺序调用就会失败、生成物名字与实例名的绑定关系之类。
 
    其余一律不写：不复述代码，不留注释掉的代码，不写分节横幅（`---- 状态机 ----` 之类），不写逐行旁白，不在源码里记“我改了什么”（那是提交信息的事）。写下的每一条都要能说出它属于上面哪一类；说不出就删掉。
+
+8. Follow [RTL configuration validation](crates/rtl/README.md). Keep hardware constraints with their configuration, reuse the validator in the CLI and generators, and keep CLI resource limits at the entry point.
 
 ## 工作基线
 Run `nix develop` before builds or verification. The shell provides Rust nightly, CIRCT/MLIR, Yosys, iEDA and `nu`, and exports `PDK_PATH` and `SRAM_PATH`.
@@ -119,14 +121,6 @@ Use descriptive test names in the owning package under `tests/`. For synthesis o
 **Git 写操作需先经用户确认，确认之后可以执行。** 适用于 `commit`、`stash`、`reset`、`checkout`、`cherry-pick`、`revert`、`branch`、`merge`、`rebase`、`push`、`pull` 等。确认必须针对本次具体操作（如“这轮可以提交了”授权当次提交），不得推断为对后续同类操作的长期授权。
 
 读取操作（`log`、`status`、`diff`、`show`、`blame`）属于信息收集，可直接执行，但须始终附加 `--no-pager` 避免阻塞。
-
-### Agent 使用规范
-- 重复性高、耗时且容易核验的工作，可以优先委派给 OpenCode Go 的 DeepSeek V4.1 Flash，以降低成本。主 Agent 负责明确范围、复核结果，委派不改变上述授权边界。
-- 调用 `just`/`yosys`/`nextpnr-*`/`nu` 等依赖 Nix 的命令时，必须通过 `nix develop --command bash -c '...'` 启动。用户在自己终端不受此限制。
-- 修改 Rust/CIRCT 代码后，必须运行 `nix develop --command bash -c 'just dump --target core --isa riscv32i --flow yosys'` 验证编译和生成通过。
-- 大输出命令（如 `just dump`）设置 `timeout_ms`（推荐 300000 ms）。
-- 构建验证一次通过即足够，不要重复运行"确认"。
-- 向现有系统添加参数时，只需在调用链中追加参数；超过 3 处编辑说明方向错了。不要修改无关代码或重写运行器。
 
 ### 调试宪法（FPGA/硬件调试规则）
 1. **硬件迭代上限**：同一问题硬件测试失败 ≥ 3 次后，**禁止继续硬件迭代**，必须切换到仿真定位。

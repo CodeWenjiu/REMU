@@ -31,6 +31,10 @@ impl<'a> Domain<'a> {
         self.circuit
     }
 
+    pub fn reset(self) -> Value<'a> {
+        self.reset
+    }
+
     #[track_caller]
     pub fn reg(self, name: &str, ty: Type) -> Value<'a> {
         self.circuit.reg(name, ty, self.clock)

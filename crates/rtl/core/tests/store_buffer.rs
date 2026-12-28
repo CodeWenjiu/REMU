@@ -76,7 +76,7 @@ fn carry_mmio_matches_wrapping_sum_at_window_edges() {
     ];
     let mut cfg = store_buffer_config();
     cfg.policy.alu = AluStyle::Carry;
-    let mut body = String::from("    queue_canAccept = 0;\n");
+    let mut body = String::from("    queue_can_accept = 0;\n");
     for range in ranges {
         for edge in [range.base() as u32, range.end_exclusive() as u32] {
             for addr in [edge.wrapping_sub(1), edge, edge.wrapping_add(1)] {
@@ -134,24 +134,24 @@ const COMMIT_DRAIN_BODY: &str = r#"
     dbus_req_ready = 1;
     issue(OP_SW, 32'h8000_0000, 32'd0, 32'h1122_3344, 1'b1);
     #1;
-    check(queue_storePush === 1'b1, "push storePush");
+    check(queue_store_push === 1'b1, "push store_push");
     check(path_done === 1'b1, "push done");
-    check(path_slotRelease === 1'b1, "push slotRelease");
+    check(path_slot_release === 1'b1, "push slot_release");
     check(dbus_req_valid === 1'b0, "push no bus request");
     check(path_result_is_mmio === 1'b0, "push not mmio");
-    check6(queue_reqTag, 6'h20, "push reqTag store tag");
+    check6(queue_req_tag, 6'h20, "push req_tag store tag");
     tick();
 
     idle_issue();
-    queue_commitStore = 1'b1;
+    queue_commit_store = 1'b1;
     dbus_req_ready = 1;
     #1;
     check(dbus_req_valid === 1'b0, "uncommitted store holds bus");
-    check(queue_storePush === 1'b0, "no push on commit");
+    check(queue_store_push === 1'b0, "no push on commit");
     tick();
 
     idle_issue();
-    queue_commitStore = 1'b0;
+    queue_commit_store = 1'b0;
     dbus_req_ready = 1'b1;
     #1;
     check(dbus_req_valid === 1'b1, "committed store requests drain");
@@ -161,7 +161,7 @@ const COMMIT_DRAIN_BODY: &str = r#"
     check4(dbus_req_bits_wstrb, 4'hf, "drain wstrb");
     check6(dbus_req_bits_user, 6'h20, "drain user store tag");
     check(path_done === 1'b0, "drain no path done");
-    check(path_slotRelease === 1'b0, "drain no slotRelease");
+    check(path_slot_release === 1'b0, "drain no slot_release");
     check(drained === 1'b0, "drain not drained before");
     tick();
 
@@ -199,33 +199,33 @@ const FLUSH_BODY: &str = r#"
     dbus_req_ready = 0;
     issue(OP_SW, 32'h8000_0010, 32'd0, 32'hAAAA_0001, 1'b1);
     #1;
-    check(queue_storePush === 1'b1, "push A");
+    check(queue_store_push === 1'b1, "push A");
     check(path_done === 1'b1, "done A");
     tick();
 
     idle_issue();
-    queue_commitStore = 1'b1;
+    queue_commit_store = 1'b1;
     #1;
     check(dbus_req_valid === 1'b0, "commit not visible before edge");
     tick();
 
-    queue_commitStore = 1'b0;
+    queue_commit_store = 1'b0;
     issue(OP_SW, 32'h8000_0014, 32'd0, 32'hBBBB_0002, 1'b1);
     #1;
-    check(queue_storePush === 1'b1, "push B");
+    check(queue_store_push === 1'b1, "push B");
     check(path_done === 1'b1, "done B");
     check(dbus_req_valid === 1'b1, "A drain backpressured valid");
     check(dbus_req_bits_wen === 1'b1, "A drain write");
     check32(dbus_req_bits_addr, 32'h8000_0010, "A drain addr held");
     check6(dbus_req_bits_user, 6'h20, "A drain user held");
-    check(path_slotRelease === 1'b1, "B push slotRelease");
+    check(path_slot_release === 1'b1, "B push slot_release");
     tick();
 
     idle_issue();
     queue_flush = 1'b1;
     dbus_req_ready = 0;
     #1;
-    check(queue_storePush === 1'b0, "flush no push");
+    check(queue_store_push === 1'b0, "flush no push");
     check(dbus_req_valid === 1'b1, "committed A still requests during flush");
     check32(dbus_req_bits_addr, 32'h8000_0010, "A addr during flush");
     check(drained === 1'b0, "not drained during flush");
@@ -242,7 +242,7 @@ const FLUSH_BODY: &str = r#"
     check4(dbus_req_bits_wstrb, 4'hf, "A drain strb");
     check6(dbus_req_bits_user, 6'h20, "A drain user");
     check(path_done === 1'b0, "drain no done");
-    check(path_slotRelease === 1'b0, "drain no release");
+    check(path_slot_release === 1'b0, "drain no release");
     tick();
 
     idle_issue();
@@ -273,13 +273,13 @@ const FORWARD_YOUNGEST_BODY: &str = r#"
     dbus_req_ready = 0;
     issue(OP_SW, 32'h8000_0020, 32'd0, 32'h1111_1111, 1'b1);
     #1;
-    check(queue_storePush === 1'b1, "push older");
+    check(queue_store_push === 1'b1, "push older");
     tick();
 
     idle_issue();
     issue(OP_SW, 32'h8000_0020, 32'd0, 32'h2222_2222, 1'b1);
     #1;
-    check(queue_storePush === 1'b1, "push younger");
+    check(queue_store_push === 1'b1, "push younger");
     check(path_done === 1'b1, "younger done");
     tick();
 
@@ -288,11 +288,11 @@ const FORWARD_YOUNGEST_BODY: &str = r#"
     #1;
     check(path_result_is_mmio === 1'b0, "load not mmio");
     check(dbus_req_valid === 1'b0, "forward avoids bus");
-    check(queue_storePush === 1'b0, "load no store push");
+    check(queue_store_push === 1'b0, "load no store push");
     check(path_done === 1'b0, "forwarded load no done");
-    check(path_slotRelease === 1'b1, "forward slotRelease");
+    check(path_slot_release === 1'b1, "forward slot_release");
     check(queue_resp_valid === 1'b0, "no response yet before reg");
-    check6(queue_reqTag, 6'h00, "forward reqTag load tag 0");
+    check6(queue_req_tag, 6'h00, "forward req_tag load tag 0");
     tick();
 
     idle_issue();
@@ -317,13 +317,13 @@ const PARTIAL_OVERLAP_BODY: &str = r#"
     dbus_req_ready = 0;
     issue(OP_SW, 32'h8000_0030, 32'd0, 32'hAAAA_5555, 1'b1);
     #1;
-    check(queue_storePush === 1'b1, "push full store");
+    check(queue_store_push === 1'b1, "push full store");
     tick();
 
     idle_issue();
     issue(OP_SH, 32'h8000_0030, 32'd0, 32'h0000_1234, 1'b1);
     #1;
-    check(queue_storePush === 1'b1, "push partial store");
+    check(queue_store_push === 1'b1, "push partial store");
     check(path_done === 1'b1, "partial done");
     tick();
 
@@ -332,9 +332,9 @@ const PARTIAL_OVERLAP_BODY: &str = r#"
     dbus_req_ready = 1;
     #1;
     check(dbus_req_valid === 1'b0, "partial overlap blocks bus load");
-    check(queue_storePush === 1'b0, "partial overlap no push");
+    check(queue_store_push === 1'b0, "partial overlap no push");
     check(path_done === 1'b0, "partial overlap no done");
-    check(path_slotRelease === 1'b0, "partial overlap holds slot");
+    check(path_slot_release === 1'b0, "partial overlap holds slot");
     check(queue_resp_valid === 1'b0, "partial overlap no response");
     check(drained === 1'b0, "sb holds entries");
     tick();
@@ -345,7 +345,7 @@ const PARTIAL_OVERLAP_BODY: &str = r#"
     dbus_req_ready = 1;
     #1;
     check(dbus_req_valid === 1'b0, "flush still blocks before edge");
-    check(path_slotRelease === 1'b0, "flush holds slot before edge");
+    check(path_slot_release === 1'b0, "flush holds slot before edge");
     check(drained === 1'b0, "flush not yet applied");
     tick();
 
@@ -356,7 +356,7 @@ const PARTIAL_OVERLAP_BODY: &str = r#"
     check(dbus_req_bits_wen === 1'b0, "load is read");
     check32(dbus_req_bits_addr, 32'h8000_0030, "load word addr");
     check6(dbus_req_bits_user, 6'h00, "load tag 0");
-    check(path_slotRelease === 1'b1, "load slotRelease");
+    check(path_slot_release === 1'b1, "load slot_release");
     check(path_done === 1'b0, "load no done");
     check(drained === 1'b1, "flushed stores gone before load acceptance");
     tick();
@@ -388,19 +388,19 @@ const PARTIAL_OVERLAP_BODY: &str = r#"
 "#;
 
 const MMIO_BODY: &str = r#"
-    queue_canAccept = 0;
+    queue_can_accept = 0;
     queue_irrevocable = 1;
     issue(OP_SW, 32'h1000_0000, 32'd0, 32'h55AA_1234, 1'b1);
     #1;
     check(path_result_is_mmio === 1'b1, "mmio decoded");
-    check(dbus_req_valid === 1'b0, "queue canAccept blocks mmio store");
+    check(dbus_req_valid === 1'b0, "queue can_accept blocks mmio store");
     check(path_done === 1'b0, "blocked no done");
-    check(path_slotRelease === 1'b0, "blocked no release");
-    check(queue_storePush === 1'b0, "mmio never pushes store buffer");
+    check(path_slot_release === 1'b0, "blocked no release");
+    check(queue_store_push === 1'b0, "mmio never pushes store buffer");
     tick();
 
     issue(OP_SW, 32'h1000_0000, 32'd0, 32'h55AA_1234, 1'b0);
-    queue_canAccept = 1;
+    queue_can_accept = 1;
     dbus_req_ready = 0;
     #1;
     check(path_result_is_mmio === 1'b1, "mmio still decoded");
@@ -411,8 +411,8 @@ const MMIO_BODY: &str = r#"
     check4(dbus_req_bits_wstrb, 4'hf, "mmio store strb");
     check6(dbus_req_bits_user, 6'h20, "mmio store tag");
     check(path_done === 1'b0, "backpressured no done");
-    check(path_slotRelease === 1'b0, "backpressured no release");
-    check(queue_storePush === 1'b0, "mmio store no push");
+    check(path_slot_release === 1'b0, "backpressured no release");
+    check(queue_store_push === 1'b0, "mmio store no push");
     tick();
 
     issue(OP_SW, 32'h1000_0000, 32'd0, 32'h55AA_1234, 1'b0);
@@ -420,9 +420,9 @@ const MMIO_BODY: &str = r#"
     #1;
     check(dbus_req_valid === 1'b1, "mmio store fires");
     check(path_done === 1'b1, "mmio store done");
-    check(path_slotRelease === 1'b1, "mmio store release");
-    check6(queue_reqTag, 6'h20, "mmio store reqTag");
-    check(queue_storePush === 1'b0, "mmio store still no push");
+    check(path_slot_release === 1'b1, "mmio store release");
+    check6(queue_req_tag, 6'h20, "mmio store req_tag");
+    check(queue_store_push === 1'b0, "mmio store still no push");
     tick();
 
     idle_issue();
@@ -455,7 +455,7 @@ const MMIO_BODY: &str = r#"
     #1;
     check(path_result_is_mmio === 1'b1, "mmio load decoded");
     check(dbus_req_valid === 1'b0, "irrevocable gates mmio load");
-    check(path_slotRelease === 1'b0, "no release while gated");
+    check(path_slot_release === 1'b0, "no release while gated");
     check(path_done === 1'b0, "no done while gated");
     tick();
 
@@ -467,7 +467,7 @@ const MMIO_BODY: &str = r#"
     check(dbus_req_bits_wen === 1'b0, "mmio load read");
     check32(dbus_req_bits_addr, 32'h1000_0000, "mmio load addr");
     check6(dbus_req_bits_user, 6'h00, "mmio load tag");
-    check(path_slotRelease === 1'b1, "mmio load release");
+    check(path_slot_release === 1'b1, "mmio load release");
     check(path_done === 1'b0, "mmio load no done");
     tick();
 
@@ -503,16 +503,16 @@ const FORWARD_BUS_INTERACTION_BODY: &str = r#"
     check(dbus_req_bits_wen === 1'b0, "direct load read");
     check32(dbus_req_bits_addr, 32'h8000_0040, "direct load addr");
     check6(dbus_req_bits_user, 6'h00, "direct load tag 0");
-    check(path_slotRelease === 1'b1, "direct load release");
+    check(path_slot_release === 1'b1, "direct load release");
     check(path_done === 1'b0, "direct load no done");
     tick();
 
     issue(OP_SW, 32'h8000_0044, 32'd0, 32'h5566_7788, 1'b1);
     dbus_req_ready = 0;
     #1;
-    check(queue_storePush === 1'b1, "store push during pending load");
+    check(queue_store_push === 1'b1, "store push during pending load");
     check(path_done === 1'b1, "store push done");
-    check(path_slotRelease === 1'b1, "store push release");
+    check(path_slot_release === 1'b1, "store push release");
     check(dbus_req_valid === 1'b0, "store push no bus");
     check(drained === 1'b0, "pending load or sb blocks drained");
     tick();
@@ -521,10 +521,10 @@ const FORWARD_BUS_INTERACTION_BODY: &str = r#"
     dbus_req_ready = 1;
     #1;
     check(dbus_req_valid === 1'b0, "forward avoids bus");
-    check(queue_storePush === 1'b0, "forward no push");
+    check(queue_store_push === 1'b0, "forward no push");
     check(path_done === 1'b0, "forward no done");
-    check(path_slotRelease === 1'b1, "forward release");
-    check6(queue_reqTag, 6'h01, "forward reqTag tag 1");
+    check(path_slot_release === 1'b1, "forward release");
+    check6(queue_req_tag, 6'h01, "forward req_tag tag 1");
     check(queue_resp_valid === 1'b0, "forward response not yet");
     tick();
 
@@ -579,7 +579,7 @@ module tb;
   localparam [11:0] OP_SW = 12'h080;
 
   reg clock;
-  reg resetN;
+  reg reset_n;
   reg path_issue_valid;
   reg path_issue_first;
   reg [31:0] path_issue_bits_pc;
@@ -601,17 +601,17 @@ module tb;
   wire [31:0] path_result_csr_data;
   wire path_result_is_mmio;
   wire path_result_is_mret;
-  wire path_slotRelease;
+  wire path_slot_release;
 
-  wire [5:0] queue_reqTag;
+  wire [5:0] queue_req_tag;
   wire queue_resp_valid;
   wire [5:0] queue_resp_bits_tag;
   wire [31:0] queue_resp_bits_data;
-  wire queue_storePush;
-  reg queue_canAccept;
-  reg queue_flushRisk;
+  wire queue_store_push;
+  reg queue_can_accept;
+  reg queue_flush_risk;
   reg queue_irrevocable;
-  reg queue_commitStore;
+  reg queue_commit_store;
   reg queue_flush;
 
   wire dbus_req_valid;
@@ -641,7 +641,7 @@ module tb;
   reg [5:0] cap_user;
 
   always @(posedge clock) begin
-    if (!resetN) begin
+    if (!reset_n) begin
       bus_req_count <= 0;
       cap_addr <= 0;
       cap_wdata <= 0;
@@ -726,7 +726,7 @@ module tb;
 
   initial begin
     clock = 0;
-    resetN = 0;
+    reset_n = 0;
     path_issue_valid = 0;
     path_issue_first = 0;
     path_issue_bits_pc = 0;
@@ -740,10 +740,10 @@ module tb;
     path_issue_bits_src_0 = 0;
     path_issue_bits_src_1 = 0;
     path_issue_bits_src_2 = 0;
-    queue_canAccept = 1;
-    queue_flushRisk = 0;
+    queue_can_accept = 1;
+    queue_flush_risk = 0;
     queue_irrevocable = 1;
-    queue_commitStore = 0;
+    queue_commit_store = 0;
     queue_flush = 0;
     dbus_req_ready = 0;
     dbus_resp_valid = 0;
@@ -757,7 +757,7 @@ module tb;
     cap_wstrb = 0;
     cap_user = 0;
     tick();
-    resetN = 1;
+    reset_n = 1;
     idle_issue();
     #1;
 @BODY@

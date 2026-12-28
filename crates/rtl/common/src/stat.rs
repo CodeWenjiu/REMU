@@ -6,7 +6,7 @@ use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 
-use nzea::{Circuit, Port, Type, Value};
+use nzea::{Circuit, Type, Value};
 
 pub const SCHEMA_VERSION: i32 = 2;
 pub const COUNTER_PREFIX: &str = "stat_";
@@ -233,7 +233,7 @@ impl StatBox {
 
     pub fn verilog(module_name: &str, counter: &StatCounter) -> String {
         format!(
-            "module {module_name}(\n  input clock,\n  input resetN,\n  input en,\n  input [{}:0] data,\n  output [{}:0] value\n);\n  reg [{}:0] {} /*verilator public_flat_rd*/;\n  assign value = {};\n  always @(posedge clock) begin\n    if (!resetN) {} <= '0;\n    else if (en) {} <= data;\n  end\nendmodule\n",
+            "module {module_name}(\n  input clock,\n  input reset_n,\n  input en,\n  input [{}:0] data,\n  output [{}:0] value\n);\n  reg [{}:0] {} /*verilator public_flat_rd*/;\n  assign value = {};\n  always @(posedge clock) begin\n    if (!reset_n) {} <= '0;\n    else if (en) {} <= data;\n  end\nendmodule\n",
             Self::WIDTH - 1,
             Self::WIDTH - 1,
             counter.width - 1,
@@ -301,25 +301,15 @@ impl StatScope {
             doc: doc.to_owned(),
         };
         declare_counter(counter.clone());
-        let ports = [
-            Port::Input("clock", Type::Clock),
-            Port::Input("resetN", Type::Bool),
-            Port::Input("en", Type::Bool),
-            Port::Input("data", Type::UInt(StatBox::WIDTH)),
-            Port::Output("value", Type::UInt(StatBox::WIDTH)),
-        ];
-        let definition = c.ext_module(&name, &name, &ports, &[]);
-        let instance = c.instance(&name, &definition);
-        let clock_port = instance.signal("clock");
-        let reset_port = instance.signal("resetN");
-        clock_port.connect(clock);
-        reset_port.connect(reset_n);
+        let definition = c.ext_module(&name, &name, &StatCounterIo::ports(), &[]);
+        let instance = StatCounterIo::instance(&c.instance(&name, &definition));
+        instance.clock.connect(clock);
+        instance.reset_n.connect(reset_n);
         StatHandle {
             counter,
-            circuit: c,
-            en: instance.signal("en"),
-            data: instance.signal("data"),
-            value: instance.signal("value"),
+            en: instance.en,
+            data: instance.data,
+            value: instance.value,
         }
     }
 
@@ -349,9 +339,18 @@ impl StatScope {
     }
 }
 
+nzea::interface! {
+    struct StatCounterIo() {
+        clock: Input(Type::Clock),
+        reset_n: Input(Type::Bool),
+        en: Input(Type::Bool),
+        data: Input(Type::UInt(StatBox::WIDTH)),
+        value: Output(Type::UInt(StatBox::WIDTH)),
+    }
+}
+
 pub struct StatHandle<'a> {
     pub counter: StatCounter,
-    circuit: &'a Circuit,
     en: Value<'a>,
     data: Value<'a>,
     value: Value<'a>,
@@ -383,7 +382,7 @@ impl<'a> StatHandle<'a> {
     }
 
     pub fn inc(&self, cond: Value<'a>) {
-        let one = self.circuit.uint(1, StatBox::WIDTH);
+        let one = self.value.one();
         let next = (self.value + one).bits(StatBox::WIDTH - 1, 0);
         self.set(cond, next);
     }

@@ -4,7 +4,7 @@
 -- held behind. The port events read the same names in both caches; the store events exist only in the data cache
 -- (the instruction path has no write channel), and `refill_wait` only makes sense in the instruction cache — the
 -- data cache's unanswered stage may be a store, so it reads `load_wait` there. The memory side's beats read the same
--- names in both caches. The bank's own signals (the miss slot, the refill state, the fill) are inlined away by the
+-- names in both caches. The backend's own signals (the miss slot, the refill state, the fill) are inlined away by the
 -- simulator's flattening, so every event here is one the cache shows at its own boundary.
 --
 -- Bind them with --event, e.g. what the fetch is held behind, and what the data cache's port is held behind:

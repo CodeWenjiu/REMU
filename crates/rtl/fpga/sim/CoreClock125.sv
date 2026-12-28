@@ -8,10 +8,10 @@ module CoreClock125 #(parameter integer MHz = 125, parameter bit Shared = 0);
 
   Top dut (.CLK_50M(clk50), .RESET(resetN), .UART_RX(1'b1));
 
-  wire core_clock = dut.boardLogic.clkCore;
-  wire time_sync_n = dut.boardLogic.timeSync.syncN;
-  wire time_raw_n = dut.boardLogic.timeSync.rawN;
-  wire ddr3_sync_n = dut.boardLogic.ddr3Sync.syncN;
+  wire core_clock = dut.boardLogic.clk_core;
+  wire time_sync_n = dut.boardLogic.timeSync.sync_n;
+  wire time_raw_n = dut.boardLogic.timeSync.raw_n;
+  wire ddr3_sync_n = dut.boardLogic.ddr3Sync.sync_n;
   wire clint_time_reset_n = dut.boardLogic.tile.clint.timeResetN;
   wire [63:0] clint_mtime = dut.boardLogic.tile.clint.mtime;
   wire clk200_0 = dut.dqsPads.clk200;

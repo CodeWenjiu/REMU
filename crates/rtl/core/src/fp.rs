@@ -1,6 +1,5 @@
-use crate::signals;
 use nzea::{
-    Circuit, Definition, Port,
+    Circuit, Definition,
     Type::{Bool, Clock, UInt},
     Value, interface,
 };
@@ -76,14 +75,5 @@ impl<'a> FpTrace<'a> {
             fcsr: bits.field("fcsr"),
             dirty: bits.field("dirty"),
         }
-    }
-}
-
-pub fn ports(ports: &mut Vec<Port<'static>>, cfg: crate::CoreConfig) {
-    if cfg.has_f {
-        ports.push(Port::Output(
-            "fp_trace",
-            nzea::valid(signals::fp_trace(cfg)),
-        ));
     }
 }

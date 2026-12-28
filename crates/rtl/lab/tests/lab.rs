@@ -165,11 +165,13 @@ fn rejects_invalid_arguments_and_parameter_values() {
         &["gen", "alu", "--out", "out", "--dataWidth", "1"],
         "error: dataWidth must be >= 2, got 1",
     );
-    fail(
-        &tmp,
-        &["gen", "shifter", "--out", "out", "--dataWidth", "6"],
-        "error: dataWidth must be a power of two >= 2, got 6",
-    );
+    for width in ["-2147483648", "-2", "0", "1", "6"] {
+        fail(
+            &tmp,
+            &["gen", "shifter", "--out", "out", "--dataWidth", width],
+            &format!("error: dataWidth must be a power of two >= 2, got {width}"),
+        );
+    }
     fail(
         &tmp,
         &["gen", "simple_cpu", "--out", "out", "--dataWidth", "64"],

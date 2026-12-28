@@ -1,8 +1,8 @@
 use super::{gcd_u32, pad_uint};
 use nzea::{
-    Circuit, Decoupled, Generator, Port,
+    Circuit, Decoupled, Generator,
     Type::{Bool, Clock},
-    bundle, interface, mux_lookup,
+    bundle, interface, mux_lookup, when,
 };
 use rtl_common::arith::{add_wrap, ceil_log2, const_uint, sub_wrap};
 
@@ -92,16 +92,18 @@ impl Clint {
 
 impl Generator for Clint {
     const NAME: &'static str = "Clint";
+    type Io<'a> = ClintIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        self.0.validate();
-        ClintIo::ports(self.0)
+    fn parameters(&self) -> ClintParameter {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn validate_parameters(&self) {
+        self.0.validate();
+    }
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        p.validate();
-        let io = ClintIo::bind(c);
         let width = p.width;
         let unit_hz = gcd_u32(p.clock_hz, p.time_hz);
         let divisor = p.clock_hz / unit_hz;
@@ -133,7 +135,7 @@ impl Generator for Clint {
                 const_uint(c, u64::from(step), phase_width),
                 phase_width,
             );
-            c.when(advance, || {
+            when(advance, || {
                 phase.connect(phase_advance);
             })
             .otherwise(|| {
@@ -150,7 +152,7 @@ impl Generator for Clint {
                 tick
             } else {
                 let ones = (1u64 << low) - 1;
-                tick & next_time.bits(low - 1, 0).eq(c.uint(ones, low))
+                tick & next_time.bits(low - 1, 0).eq_uint(ones)
             };
             let incremented = add_wrap(word, c.uint(1, 16), 16);
             words.push(advance.mux(incremented, word));
@@ -216,15 +218,15 @@ impl Generator for Clint {
             ],
         );
 
-        c.when(req_fire, || {
+        when(req_fire, || {
             resp_user.connect(req.bits.field("user"));
             resp_id.connect(req.bits.field("id"));
             busy.connect(c.uint(1, 1));
-            c.when(!req.bits.field("wen"), || {
+            when(!req.bits.field("wen"), || {
                 resp_data.connect(read_data);
             });
         });
-        c.when(busy & resp.ready, || {
+        when(busy & resp.ready, || {
             busy.connect(c.uint(0, 1));
         });
 

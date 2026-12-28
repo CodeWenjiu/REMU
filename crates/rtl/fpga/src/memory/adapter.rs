@@ -1,8 +1,8 @@
 use super::{DDR_ADDR_WIDTH, DDR_DATA_WIDTH, DDR_ID_WIDTH, DDR_USER_WIDTH};
 use nzea::{
-    Circuit, Generator, Port,
+    Circuit, Generator,
     Type::{Bool, Clock},
-    interface,
+    interface, when,
 };
 use rtl_common::fabric::LiteBus;
 
@@ -52,7 +52,7 @@ impl Ddr3BusAdapterParameter {
 interface! {
     pub(super) struct Ddr3BusAdapterIo(p: Ddr3BusAdapterParameter) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         narrow: Input(rtl_common::signals::lite_bus_with_data(
             p.addr_width,
             p.data_width,
@@ -74,16 +74,18 @@ pub(super) struct Ddr3BusAdapter(pub Ddr3BusAdapterParameter);
 
 impl Generator for Ddr3BusAdapter {
     const NAME: &'static str = "Ddr3BusAdapter";
+    type Io<'a> = Ddr3BusAdapterIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        self.0.validate();
-        Ddr3BusAdapterIo::ports(self.0)
+    fn parameters(&self) -> Ddr3BusAdapterParameter {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn validate_parameters(&self) {
+        self.0.validate();
+    }
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        p.validate();
-        let io = Ddr3BusAdapterIo::bind(c);
         let domain = c.domain(io.clock, (!io.reset_n).as_async_reset());
         let narrow = LiteBus::bind(io.narrow);
         let ddr = LiteBus::bind(io.ddr);
@@ -105,7 +107,7 @@ impl Generator for Ddr3BusAdapter {
 
         narrow.req.ready.connect(state.eq(idle));
         let narrow_req_fire = narrow.req.valid & narrow.req.ready;
-        c.when(narrow_req_fire, || {
+        when(narrow_req_fire, || {
             held.connect(narrow.req.bits);
             state.connect(req);
         });
@@ -131,11 +133,11 @@ impl Generator for Ddr3BusAdapter {
         ddr.resp.ready.connect(one);
 
         let ddr_req_fire = ddr.req.valid & ddr.req.ready;
-        c.when(ddr_req_fire, || state.connect(resp));
+        when(ddr_req_fire, || state.connect(resp));
 
         let ddr_resp_fire = state.eq(resp) & ddr.resp.valid;
         let resp_data = ddr.resp.bits.field("data");
-        c.when(ddr_resp_fire, || {
+        when(ddr_resp_fire, || {
             read_word.connect((resp_data >> bit_offset).bits(p.data_width - 1, 0));
             state.connect(hold);
         });
@@ -145,6 +147,6 @@ impl Generator for Ddr3BusAdapter {
         narrow.resp.bits.field("user").connect(held.field("user"));
         narrow.resp.bits.field("id").connect(held.field("id"));
         let narrow_resp_fire = narrow.resp.valid & narrow.resp.ready;
-        c.when(narrow_resp_fire, || state.connect(idle));
+        when(narrow_resp_fire, || state.connect(idle));
     }
 }

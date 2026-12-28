@@ -1,6 +1,6 @@
 module ras_order #(parameter XLEN = 32, DEPTH = 8);
     localparam [2:0] PUSH = 3'b001, POP = 3'b010, CLEAR = 3'b100;
-    reg clock = 0, resetN = 0, clear, push, pop;
+    reg clock = 0, reset_n = 0, clear, push, pop;
     reg [XLEN-1:0] link = 0;
     wire valid;
     wire [XLEN-1:0] target;
@@ -16,7 +16,7 @@ module ras_order #(parameter XLEN = 32, DEPTH = 8);
             {clear, pop, push} = op;
             link = link + 64'h9e37_79b9_7f4a_7c14;
             @(posedge clock);
-            if (!resetN || clear) count = 0;
+            if (!reset_n || clear) count = 0;
             else begin
                 if (pop && count > 0) count = count - 1;
                 if (push) begin
@@ -38,7 +38,7 @@ module ras_order #(parameter XLEN = 32, DEPTH = 8);
 
     initial begin
         tick(0);
-        resetN = 1;
+        reset_n = 1;
         tick(POP);
         tick(POP | PUSH);
         tick(0);
@@ -58,9 +58,9 @@ module ras_order #(parameter XLEN = 32, DEPTH = 8);
         tick(PUSH);
         tick(CLEAR | PUSH);
         tick(PUSH);
-        resetN = 0;
+        reset_n = 0;
         tick(PUSH);
-        resetN = 1;
+        reset_n = 1;
         tick(0);
         tick(PUSH);
         tick(POP);

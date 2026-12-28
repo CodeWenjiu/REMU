@@ -3,7 +3,7 @@ use crate::fp::{self, FpIssueIo};
 use nzea::{
     Domain,
     Type::{Bool, UInt},
-    Value, mux_1h, mux_tree,
+    Value, mux_1h, mux_tree, when,
 };
 
 struct Gpr<'a> {
@@ -46,7 +46,7 @@ fn registers<'a>(
             return c.uint(0, 1);
         }
         let bit = domain.reg(&format!("written{i}"), Bool);
-        bit.connect((io.reset_n & bit) | (write & rd.eq(c.uint(i as u64, 5))));
+        bit.connect((io.reset_n & bit) | (write & rd.eq_uint(i as u64)));
         bit
     });
 
@@ -61,7 +61,7 @@ fn registers<'a>(
         let ram = domain.mem(&format!("{field}Ram"), 32, UInt(data.width()));
         ram.writer.write(rd, data, write);
         let stored = ram.reader.read(index, c.uint(1, 1));
-        let file = present.mux(stored, c.uint(0, data.width()));
+        let file = present.mux(stored, data.zero());
 
         let hit = |offer: Value<'a>| offer.field("valid") & offer.field("index").eq(index);
         let slot_hit = hit(slot);
@@ -84,7 +84,7 @@ fn registers<'a>(
             slot_hit,
             slot_data: slot.field("data"),
             queued_hit: select.or_reduce(),
-            queued_data: mux_1h(c, select, &values).dont_touch(&format!("{field}Queued")),
+            queued_data: mux_1h(select, &values).dont_touch(&format!("{field}Queued")),
         }
     })
 }
@@ -109,7 +109,7 @@ pub(super) fn assemble<'a>(
         moved.field(field).connect(idis.field(field));
     }
     let base = idis.field("rs1_index");
-    let link = base.eq(c.uint(1, 5)) | base.eq(c.uint(5, 5));
+    let link = base.eq_uint(1) | base.eq_uint(5);
     moved
         .field("jalr_pop")
         .connect(link & base.neq(idis.field("rd_index")));
@@ -121,7 +121,7 @@ pub(super) fn assemble<'a>(
     let rs1_a = rr | ri | rs2_c | rs1_csr;
     let csr_b = rs1_csr | imm_csr;
     let imm = idis.field("imm");
-    let zero = c.uint(0, imm.width());
+    let zero = imm.zero();
     let a = rs1_a.mux(rs1.data, zero)
         | (imm_zero | imm_csr).mux(imm, zero)
         | pc_imm.mux(idis.field("pc"), zero);
@@ -189,7 +189,7 @@ pub(super) fn assemble<'a>(
         let ready = moved_ready & operands_ready & fp_inst.ready;
         let issued = valid & ready;
         fp_inst.issue.connect(issued);
-        c.when(csr.flush_valid, || outstanding.connect(zero5))
+        when(csr.flush_valid, || outstanding.connect(zero5))
             .elsewhen(issued & !commit, || {
                 outstanding.connect((outstanding + one5).bits(4, 0))
             })

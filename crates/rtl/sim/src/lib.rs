@@ -1,11 +1,11 @@
 use nzea::{
-    Circuit, Definition, Generator, Port,
+    Circuit, Definition, Generator,
     Type::{Bool, Clock, UInt},
-    Value, interface, mux_case, valid,
+    Value, interface, mux_case, valid, when,
 };
 use rtl_common::fabric::{self, LiteBus};
 use rtl_core::{Core, CoreConfig, CoreIo, signals};
-use rtl_device::{BenchTimer, BenchTimerIo, Clint, ClintIo};
+use rtl_device::{BenchTimer, Clint};
 
 mod subject;
 mod tile;
@@ -30,90 +30,73 @@ impl SimCore {
 }
 
 interface! {
-    pub struct SimCoreIo() {
+    pub struct SimCoreIo(cfg: CoreConfig) {
         clock: Input(Clock),
         reset: Input(Bool),
+        #[when(cfg.has_f)]
+        fp_trace: Output(valid(signals::fp_trace(cfg))),
     }
 }
 
 impl Generator for SimCore {
     const NAME: &'static str = "NzeaCore";
+    type Io<'a> = SimCoreIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        let mut ports = SimCoreIo::ports();
-        rtl_core::fp::ports(&mut ports, self.core);
-        ports
+    fn parameters(&self) -> CoreConfig {
+        self.core
     }
 
-    fn architecture(&self, c: &Circuit) {
-        let io = SimCoreIo::bind(c);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.core.width();
         let reset_n = !io.reset;
 
-        let core = CoreIo::instance_with_config(
-            &c.instance(
-                "core",
-                &Core(self.core).define_with_mmio(c, &rtl_platform::mmio_ranges(true)),
-            ),
-            self.core,
-        );
-        if let Some(trace) = core.fp_trace {
-            c.signal("fp_trace").connect(trace);
+        let core = CoreIo::instance(&c.instance(
+            "core",
+            &Core(self.core).define_with_mmio(c, &rtl_platform::mmio_ranges(true)),
+        ));
+        match (io.fp_trace, core.fp_trace) {
+            (Some(output), Some(trace)) => output.connect(trace),
+            (None, None) => {}
+            _ => unreachable!(),
         }
         core.clock.connect(io.clock);
         core.reset_n.connect(reset_n);
 
-        let ibus = IbusDpiDeviceIo::instance(&c.instance(
-            "ibus",
-            &IbusDpiDevice::new(width, IBUS_USER, BUS_ID).define(c),
-        ));
+        let ibus = IbusDpiDevice::new(width, IBUS_USER, BUS_ID).instantiate(c, "ibus");
         ibus.clock.connect(io.clock);
         ibus.reset_n.connect(reset_n);
         fabric::connect_master_to_slave(core.ibus, ibus.bus, false);
 
-        let dbus_dev = BusDpiDeviceIo::instance(&c.instance(
-            "dbus",
-            &BusDpiDevice::new(width, DBUS_USER, BUS_ID).define(c),
-        ));
+        let dbus_dev = BusDpiDevice::new(width, DBUS_USER, BUS_ID).instantiate(c, "dbus");
         dbus_dev.clock.connect(io.clock);
         dbus_dev.reset_n.connect(reset_n);
 
-        let debugger = DebuggerIo::instance(&c.instance("debugger", &Debugger(width).define(c)));
+        let debugger = Debugger(width).instantiate(c, "debugger");
         debugger.clock.connect(io.clock);
         debugger.reset_n.connect(reset_n);
         debugger.trace.connect(core.commit_msg);
         debugger.trap.connect(core.trap_report);
 
-        let timer = BenchTimerIo::instance(
-            &c.instance(
-                "timer",
-                &BenchTimer::new(
-                    width,
-                    DBUS_USER,
-                    BUS_ID,
-                    rtl_platform::BENCH_TIMER_BASE,
-                    rtl_platform::BENCH_TIMER_SIZE,
-                )
-                .define(c),
-            ),
-        );
+        let timer = BenchTimer::new(
+            width,
+            DBUS_USER,
+            BUS_ID,
+            rtl_platform::BENCH_TIMER_BASE,
+            rtl_platform::BENCH_TIMER_SIZE,
+        )
+        .instantiate(c, "timer");
         timer.clock.connect(io.clock);
         timer.reset_n.connect(reset_n);
 
-        let clint = ClintIo::instance(
-            &c.instance(
-                "clint",
-                &Clint::new(
-                    width,
-                    DBUS_USER,
-                    BUS_ID,
-                    rtl_platform::CLINT_BASE,
-                    self.clock_hz,
-                    rtl_platform::TIME_HZ,
-                )
-                .define(c),
-            ),
-        );
+        let clint = Clint::new(
+            width,
+            DBUS_USER,
+            BUS_ID,
+            rtl_platform::CLINT_BASE,
+            self.clock_hz,
+            rtl_platform::TIME_HZ,
+        )
+        .instantiate(c, "clint");
         clint.clock.connect(io.clock);
         clint.reset_n.connect(reset_n);
         clint.time_reset_n.connect(c.uint(1, 1));
@@ -132,9 +115,9 @@ impl Generator for SimCore {
 
         let addr = core_bus.addr();
         let timer_local = (addr - c.uint(rtl_platform::BENCH_TIMER_BASE, width)).bits(width - 1, 0);
-        let timer_select = timer_local.lt(c.uint(rtl_platform::BENCH_TIMER_SIZE, width));
+        let timer_select = timer_local.lt_uint(rtl_platform::BENCH_TIMER_SIZE);
         let clint_local = (addr - c.uint(rtl_platform::CLINT_BASE, width)).bits(width - 1, 0);
-        let clint_select = clint_local.lt(c.uint(rtl_platform::CLINT_SIZE, width));
+        let clint_select = clint_local.lt_uint(rtl_platform::CLINT_SIZE);
 
         let domain = c.domain(io.clock, io.reset);
         let pending = domain.reg_init("pending", c.uint(0, 2));
@@ -169,8 +152,8 @@ impl Generator for SimCore {
         clint_bus.resp.ready.connect(core_bus.resp.ready);
         dev_bus.resp.ready.connect(core_bus.resp.ready);
 
-        let pending_timer = pending.eq(c.uint(1, 2));
-        let pending_clint = pending.eq(c.uint(2, 2));
+        let pending_timer = pending.eq_uint(1);
+        let pending_clint = pending.eq_uint(2);
         let resp_valid = mux_case(
             dev_bus.resp.valid,
             &[
@@ -190,10 +173,10 @@ impl Generator for SimCore {
             core_bus.resp.bits.field(field).connect(value);
         }
 
-        c.when(resp_valid & core_bus.resp.ready, || {
+        when(resp_valid & core_bus.resp.ready, || {
             pending.connect(c.uint(0, 2));
         });
-        c.when(req_fire, || {
+        when(req_fire, || {
             pending.connect(mux_case(
                 c.uint(0, 2),
                 &[(timer_select, c.uint(1, 2)), (clint_select, c.uint(2, 2))],
@@ -229,13 +212,13 @@ interface! {
 
 impl Generator for IbusDpiDevice {
     const NAME: &'static str = "IbusDpiDevice";
+    type Io<'a> = IbusDpiDeviceIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        IbusDpiDeviceIo::ports(self.width, self.user_width, self.id_width)
+    fn parameters(&self) -> (u32, u32, u32) {
+        (self.width, self.user_width, self.id_width)
     }
 
-    fn architecture(&self, c: &Circuit) {
-        let io = IbusDpiDeviceIo::bind(c);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.width;
         let domain = c.domain(io.clock, !io.reset_n);
         let resp_valid = domain.reg_init("respValid", c.uint(0, 1));
@@ -248,14 +231,14 @@ impl Generator for IbusDpiDevice {
         bus.req.ready.connect(ready);
         let fire = bus.req.valid & ready;
         let rdata = dpi_read(c, "NzeaDpiIbusRead", width, fire, bus.addr());
-        c.when(fire, || {
+        when(fire, || {
             resp_valid.connect(c.uint(1, 1));
             resp_data.connect(rdata);
             resp_user.connect(bus.req_user());
             resp_id.connect(bus.req_id());
         })
         .otherwise(|| {
-            c.when(resp_valid & advance, || {
+            when(resp_valid & advance, || {
                 resp_valid.connect(c.uint(0, 1));
             });
         });
@@ -293,13 +276,13 @@ interface! {
 
 impl Generator for BusDpiDevice {
     const NAME: &'static str = "BusDpiDevice";
+    type Io<'a> = BusDpiDeviceIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        BusDpiDeviceIo::ports(self.width, self.user_width, self.id_width)
+    fn parameters(&self) -> (u32, u32, u32) {
+        (self.width, self.user_width, self.id_width)
     }
 
-    fn architecture(&self, c: &Circuit) {
-        let io = BusDpiDeviceIo::bind(c);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.width;
         let domain = c.domain(io.clock, !io.reset_n);
         let resp_valid = domain.reg_init("respValid", c.uint(0, 1));
@@ -322,14 +305,14 @@ impl Generator for BusDpiDevice {
             bus.wdata(),
             bus.wstrb().pad(32),
         );
-        c.when(fire, || {
+        when(fire, || {
             resp_valid.connect(c.uint(1, 1));
             resp_data.connect(is_read.mux(rdata, c.uint(0, width)));
             resp_user.connect(bus.req_user());
             resp_id.connect(bus.req_id());
         })
         .otherwise(|| {
-            c.when(resp_valid & advance, || {
+            when(resp_valid & advance, || {
                 resp_valid.connect(c.uint(0, 1));
             });
         });
@@ -346,7 +329,7 @@ struct Debugger(u32);
 interface! {
     struct DebuggerIo(w: u32) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         trace: Input(valid(signals::commit(w))),
         irq: Input(UInt(32)),
         trap: Input(valid(signals::trap(w))),
@@ -355,18 +338,18 @@ interface! {
 
 impl Generator for Debugger {
     const NAME: &'static str = "Debugger";
+    type Io<'a> = DebuggerIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        DebuggerIo::ports(self.0)
+    fn parameters(&self) -> u32 {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
-        let io = DebuggerIo::bind(c);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.0;
         let domain = c.domain(io.clock, !io.reset_n);
         let last_irq = domain.reg_init("lastIrq", c.uint(0, 32));
         let irq_changed = io.irq.neq(last_irq);
-        c.when(irq_changed, || {
+        when(irq_changed, || {
             last_irq.connect(io.irq);
         });
 
@@ -376,12 +359,16 @@ impl Generator for Debugger {
     }
 }
 
+interface! {
+    struct DpiReadIo(width: u32) {
+        enable: Input(Bool),
+        addr: Input(UInt(width)),
+        rdata: Output(UInt(width)),
+    }
+}
+
 fn dpi_read_definition<'a>(c: &'a Circuit, module: &str, width: u32) -> Definition<'a> {
-    let ports = [
-        Port::Input("enable", Bool),
-        Port::Input("addr", UInt(width)),
-        Port::Output("rdata", UInt(width)),
-    ];
+    let ports = DpiReadIo::ports(width);
     c.ext_module(module, module, &ports, &[])
 }
 
@@ -391,10 +378,10 @@ fn dpi_read_instance<'a>(
     enable: Value<'a>,
     addr: Value<'a>,
 ) -> Value<'a> {
-    let instance = c.instance("dpiRead", definition);
-    instance.signal("enable").connect(enable);
-    instance.signal("addr").connect(addr);
-    instance.signal("rdata")
+    let instance = DpiReadIo::instance(&c.instance("dpiRead", definition));
+    instance.enable.connect(enable);
+    instance.addr.connect(addr);
+    instance.rdata
 }
 
 fn dpi_read<'a>(
@@ -408,14 +395,18 @@ fn dpi_read<'a>(
     dpi_read_instance(c, &definition, enable, addr)
 }
 
+interface! {
+    struct DpiWriteIo(width: u32) {
+        clock: Input(Clock),
+        enable: Input(Bool),
+        addr: Input(UInt(width)),
+        wdata: Input(UInt(width)),
+        wstrb: Input(UInt(32)),
+    }
+}
+
 fn dpi_write_definition<'a>(c: &'a Circuit, width: u32) -> Definition<'a> {
-    let ports = [
-        Port::Input("clock", Clock),
-        Port::Input("enable", Bool),
-        Port::Input("addr", UInt(width)),
-        Port::Input("wdata", UInt(width)),
-        Port::Input("wstrb", UInt(32)),
-    ];
+    let ports = DpiWriteIo::ports(width);
     c.ext_module("NzeaDpiBusWrite", "NzeaDpiBusWrite", &ports, &[])
 }
 
@@ -428,12 +419,12 @@ fn dpi_write_instance<'a>(
     wdata: Value<'a>,
     wstrb: Value<'a>,
 ) {
-    let instance = c.instance("dpiWrite", definition);
-    instance.signal("clock").connect(clock);
-    instance.signal("enable").connect(enable);
-    instance.signal("addr").connect(addr);
-    instance.signal("wdata").connect(wdata);
-    instance.signal("wstrb").connect(wstrb);
+    let instance = DpiWriteIo::instance(&c.instance("dpiWrite", definition));
+    instance.clock.connect(clock);
+    instance.enable.connect(enable);
+    instance.addr.connect(addr);
+    instance.wdata.connect(wdata);
+    instance.wstrb.connect(wstrb);
 }
 
 fn dpi_write<'a>(
@@ -449,66 +440,75 @@ fn dpi_write<'a>(
     dpi_write_instance(c, &definition, clock, enable, addr, wdata, wstrb);
 }
 
+interface! {
+    struct DpiCommitTraceIo(width: u32) {
+        clock: Input(Clock),
+        enable: Input(Bool),
+        next_pc: Input(UInt(width)),
+        csr_valid: Input(Bool),
+        csr_addr: Input(UInt(32)),
+        csr_data: Input(UInt(width)),
+        gpr_addr: Input(UInt(32)),
+        gpr_data: Input(UInt(width)),
+        is_mmio: Input(Bool),
+    }
+}
+
 fn dpi_commit_trace<'a>(c: &'a Circuit, width: u32, clock: Value<'a>, trace: Value<'a>) {
     let bits = trace.field("bits");
-    let ports = [
-        Port::Input("clock", Clock),
-        Port::Input("enable", Bool),
-        Port::Input("next_pc", UInt(width)),
-        Port::Input("csr_valid", Bool),
-        Port::Input("csr_addr", UInt(32)),
-        Port::Input("csr_data", UInt(width)),
-        Port::Input("gpr_addr", UInt(32)),
-        Port::Input("gpr_data", UInt(width)),
-        Port::Input("is_mmio", Bool),
-    ];
+    let ports = DpiCommitTraceIo::ports(width);
     let definition = c.ext_module("NzeaDpiCommitTrace", "NzeaDpiCommitTrace", &ports, &[]);
-    let instance = c.instance("dpiCommitTrace", &definition);
-    instance.signal("clock").connect(clock);
-    instance.signal("enable").connect(trace.field("valid"));
-    for field in ["next_pc", "csr_valid", "csr_data", "is_mmio"] {
-        instance.signal(field).connect(bits.field(field));
+    let instance = DpiCommitTraceIo::instance(&c.instance("dpiCommitTrace", &definition));
+    instance.clock.connect(clock);
+    instance.enable.connect(trace.field("valid"));
+    instance.next_pc.connect(bits.field("next_pc"));
+    instance.csr_valid.connect(bits.field("csr_valid"));
+    instance.csr_data.connect(bits.field("csr_data"));
+    instance.is_mmio.connect(bits.field("is_mmio"));
+    instance.csr_addr.connect(bits.field("csr_addr").pad(32));
+    instance.gpr_addr.connect(bits.field("rd_index").pad(32));
+    instance.gpr_data.connect(bits.field("rd_value"));
+}
+
+interface! {
+    struct DpiIrqLinesIo() {
+        clock: Input(Clock),
+        enable: Input(Bool),
+        bits: Input(UInt(32)),
     }
-    instance
-        .signal("csr_addr")
-        .connect(bits.field("csr_addr").pad(32));
-    instance
-        .signal("gpr_addr")
-        .connect(bits.field("rd_index").pad(32));
-    instance.signal("gpr_data").connect(bits.field("rd_value"));
 }
 
 fn dpi_irq_lines<'a>(c: &'a Circuit, clock: Value<'a>, enable: Value<'a>, bits: Value<'a>) {
-    let ports = [
-        Port::Input("clock", Clock),
-        Port::Input("enable", Bool),
-        Port::Input("bits", UInt(32)),
-    ];
+    let ports = DpiIrqLinesIo::ports();
     let definition = c.ext_module("NzeaDpiIrqLines", "NzeaDpiIrqLines", &ports, &[]);
-    let instance = c.instance("dpiIrqLines", &definition);
-    instance.signal("clock").connect(clock);
-    instance.signal("enable").connect(enable);
-    instance.signal("bits").connect(bits);
+    let instance = DpiIrqLinesIo::instance(&c.instance("dpiIrqLines", &definition));
+    instance.clock.connect(clock);
+    instance.enable.connect(enable);
+    instance.bits.connect(bits);
+}
+
+interface! {
+    struct DpiTrapStateIo(width: u32) {
+        clock: Input(Clock),
+        enable: Input(Bool),
+        mepc: Input(UInt(width)),
+        mcause: Input(UInt(width)),
+        mstatus: Input(UInt(width)),
+        is_mret: Input(Bool),
+    }
 }
 
 fn dpi_trap_state<'a>(c: &'a Circuit, width: u32, clock: Value<'a>, trap: Value<'a>) {
-    let ports = [
-        Port::Input("clock", Clock),
-        Port::Input("enable", Bool),
-        Port::Input("mepc", UInt(width)),
-        Port::Input("mcause", UInt(width)),
-        Port::Input("mstatus", UInt(width)),
-        Port::Input("is_mret", Bool),
-    ];
+    let ports = DpiTrapStateIo::ports(width);
     let definition = c.ext_module("NzeaDpiTrapState", "NzeaDpiTrapState", &ports, &[]);
-    let instance = c.instance("dpiTrapState", &definition);
-    instance.signal("clock").connect(clock);
-    instance.signal("enable").connect(trap.field("valid"));
-    for field in ["mepc", "mcause", "mstatus", "is_mret"] {
-        instance
-            .signal(field)
-            .connect(trap.field("bits").field(field));
-    }
+    let instance = DpiTrapStateIo::instance(&c.instance("dpiTrapState", &definition));
+    instance.clock.connect(clock);
+    instance.enable.connect(trap.field("valid"));
+    let bits = trap.field("bits");
+    instance.mepc.connect(bits.field("mepc"));
+    instance.mcause.connect(bits.field("mcause"));
+    instance.mstatus.connect(bits.field("mstatus"));
+    instance.is_mret.connect(bits.field("is_mret"));
 }
 
 /// `(filename, source)` pairs for the external DPI wrappers that [`SimCore`] references.

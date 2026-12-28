@@ -1,7 +1,7 @@
 use nzea::{
-    Circuit, Generator, Port,
+    Circuit, Generator,
     Type::{Bool, Clock, UInt},
-    Value, interface, mux_case,
+    Value, interface, mux_case, when,
 };
 
 use super::alu::{AluGen, AluIo};
@@ -46,14 +46,14 @@ fn sign_extend<'a>(bits: Value<'a>, width: u32) -> Value<'a> {
 
 impl Generator for SimpleCpuGen {
     const NAME: &'static str = "simple_cpu";
+    type Io<'a> = SimpleCpuIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        SimpleCpuIo::ports(self.width)
+    fn parameters(&self) -> u32 {
+        self.width
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.width;
-        let io = SimpleCpuIo::bind(c);
         let inst = io.instruction;
         let opcode = inst.bits(6, 0);
         let rd = inst.bits(11, 7);
@@ -85,48 +85,45 @@ impl Generator for SimpleCpuGen {
             width,
         );
 
-        let is_r = opcode.eq(c.uint(0x33, 7));
-        let is_i = opcode.eq(c.uint(0x13, 7));
-        let is_load = opcode.eq(c.uint(0x03, 7));
-        let is_store = opcode.eq(c.uint(0x23, 7));
-        let is_branch = opcode.eq(c.uint(0x63, 7));
-        let is_jal = opcode.eq(c.uint(0x6f, 7));
-        let is_jalr = opcode.eq(c.uint(0x67, 7));
-        let is_lui = opcode.eq(c.uint(0x37, 7));
-        let is_auipc = opcode.eq(c.uint(0x17, 7));
+        let is_r = opcode.eq_uint(0x33);
+        let is_i = opcode.eq_uint(0x13);
+        let is_load = opcode.eq_uint(0x03);
+        let is_store = opcode.eq_uint(0x23);
+        let is_branch = opcode.eq_uint(0x63);
+        let is_jal = opcode.eq_uint(0x6f);
+        let is_jalr = opcode.eq_uint(0x67);
+        let is_lui = opcode.eq_uint(0x37);
+        let is_auipc = opcode.eq_uint(0x17);
 
         let r_alu_op = mux_case(
             c.uint(0, 3),
             &[
-                (
-                    funct3.eq(c.uint(0, 3)) & funct7.eq(c.uint(0x20, 7)),
-                    c.uint(6, 3),
-                ),
-                (funct3.eq(c.uint(0, 3)), c.uint(2, 3)),
-                (funct3.eq(c.uint(7, 3)), c.uint(0, 3)),
-                (funct3.eq(c.uint(6, 3)), c.uint(1, 3)),
-                (funct3.eq(c.uint(4, 3)), c.uint(4, 3)),
-                (funct3.eq(c.uint(2, 3)), c.uint(7, 3)),
-                (funct3.eq(c.uint(3, 3)), c.uint(3, 3)),
+                (funct3.eq_uint(0) & funct7.eq_uint(0x20), c.uint(6, 3)),
+                (funct3.eq_uint(0), c.uint(2, 3)),
+                (funct3.eq_uint(7), c.uint(0, 3)),
+                (funct3.eq_uint(6), c.uint(1, 3)),
+                (funct3.eq_uint(4), c.uint(4, 3)),
+                (funct3.eq_uint(2), c.uint(7, 3)),
+                (funct3.eq_uint(3), c.uint(3, 3)),
             ],
         );
         let i_alu_op = mux_case(
             c.uint(2, 3),
             &[
-                (funct3.eq(c.uint(7, 3)), c.uint(0, 3)),
-                (funct3.eq(c.uint(6, 3)), c.uint(1, 3)),
-                (funct3.eq(c.uint(4, 3)), c.uint(4, 3)),
-                (funct3.eq(c.uint(2, 3)), c.uint(7, 3)),
-                (funct3.eq(c.uint(3, 3)), c.uint(3, 3)),
+                (funct3.eq_uint(7), c.uint(0, 3)),
+                (funct3.eq_uint(6), c.uint(1, 3)),
+                (funct3.eq_uint(4), c.uint(4, 3)),
+                (funct3.eq_uint(2), c.uint(7, 3)),
+                (funct3.eq_uint(3), c.uint(3, 3)),
             ],
         );
         let branch_alu_op = mux_case(
             c.uint(6, 3),
             &[
-                (funct3.eq(c.uint(4, 3)), c.uint(7, 3)),
-                (funct3.eq(c.uint(5, 3)), c.uint(7, 3)),
-                (funct3.eq(c.uint(6, 3)), c.uint(3, 3)),
-                (funct3.eq(c.uint(7, 3)), c.uint(3, 3)),
+                (funct3.eq_uint(4), c.uint(7, 3)),
+                (funct3.eq_uint(5), c.uint(7, 3)),
+                (funct3.eq_uint(6), c.uint(3, 3)),
+                (funct3.eq_uint(7), c.uint(3, 3)),
             ],
         );
         let alu_op = mux_case(
@@ -153,15 +150,15 @@ impl Generator for SimpleCpuGen {
                 (is_lui, c.uint(3, 2)),
             ],
         );
-        let shift_sel = (is_r | is_i) & (funct3.eq(c.uint(1, 3)) | funct3.eq(c.uint(5, 3)));
+        let shift_sel = (is_r | is_i) & (funct3.eq_uint(1) | funct3.eq_uint(5));
         let shift_op = mux_case(
             c.uint(0, 2),
             &[
                 (
-                    (is_r | is_i) & funct3.eq(c.uint(5, 3)) & funct7.eq(c.uint(0x20, 7)),
+                    (is_r | is_i) & funct3.eq_uint(5) & funct7.eq_uint(0x20),
                     c.uint(3, 2),
                 ),
-                ((is_r | is_i) & funct3.eq(c.uint(5, 3)), c.uint(2, 2)),
+                ((is_r | is_i) & funct3.eq_uint(5), c.uint(2, 2)),
             ],
         );
         let imm_for_alu = mux_case(
@@ -223,12 +220,12 @@ impl Generator for SimpleCpuGen {
         let branch_cond = mux_case(
             c.uint(0, 1),
             &[
-                (is_branch & funct3.eq(c.uint(0, 3)), alu_zero),
-                (is_branch & funct3.eq(c.uint(1, 3)), !alu_zero),
-                (is_branch & funct3.eq(c.uint(4, 3)), alu_less),
-                (is_branch & funct3.eq(c.uint(5, 3)), !alu_less),
-                (is_branch & funct3.eq(c.uint(6, 3)), alu_less),
-                (is_branch & funct3.eq(c.uint(7, 3)), !alu_less),
+                (is_branch & funct3.eq_uint(0), alu_zero),
+                (is_branch & funct3.eq_uint(1), !alu_zero),
+                (is_branch & funct3.eq_uint(4), alu_less),
+                (is_branch & funct3.eq_uint(5), !alu_less),
+                (is_branch & funct3.eq_uint(6), alu_less),
+                (is_branch & funct3.eq_uint(7), !alu_less),
             ],
         );
         let next_pc = mux_case(
@@ -248,10 +245,10 @@ impl Generator for SimpleCpuGen {
         let load_value = mux_case(
             shifted,
             &[
-                (funct3.eq(c.uint(0, 3)), load_byte),
-                (funct3.eq(c.uint(1, 3)), load_half),
-                (funct3.eq(c.uint(4, 3)), load_byte_u),
-                (funct3.eq(c.uint(5, 3)), load_half_u),
+                (funct3.eq_uint(0), load_byte),
+                (funct3.eq_uint(1), load_half),
+                (funct3.eq_uint(4), load_byte_u),
+                (funct3.eq_uint(5), load_half_u),
             ],
         );
 
@@ -259,15 +256,15 @@ impl Generator for SimpleCpuGen {
         let write_data = mux_case(
             rf.rdata2,
             &[
-                (funct3.eq(c.uint(0, 3)), store_shifted),
-                (funct3.eq(c.uint(1, 3)), store_shifted),
+                (funct3.eq_uint(0), store_shifted),
+                (funct3.eq_uint(1), store_shifted),
             ],
         );
         let strb_base = mux_case(
             c.uint(15, 4),
             &[
-                (funct3.eq(c.uint(0, 3)), c.uint(1, 4)),
-                (funct3.eq(c.uint(1, 3)), c.uint(3, 4)),
+                (funct3.eq_uint(0), c.uint(1, 4)),
+                (funct3.eq_uint(1), c.uint(3, 4)),
             ],
         );
         let write_strb = (strb_base << byte_offset).bits(3, 0);
@@ -275,9 +272,9 @@ impl Generator for SimpleCpuGen {
         let wb_from_mux = mux_case(
             alu_result,
             &[
-                (wb_sel.eq(c.uint(1, 2)), load_value),
-                (wb_sel.eq(c.uint(2, 2)), pc_plus4),
-                (wb_sel.eq(c.uint(3, 2)), imm_u),
+                (wb_sel.eq_uint(1), load_value),
+                (wb_sel.eq_uint(2), pc_plus4),
+                (wb_sel.eq_uint(3), imm_u),
             ],
         );
         let wb_value = shift_sel.mux(shift_result, wb_from_mux);
@@ -292,8 +289,7 @@ impl Generator for SimpleCpuGen {
         rf.waddr.connect(rf_waddr);
         rf.wdata.connect(rf_wdata);
 
-        c.when(io.rst, || pc.connect(c.uint(0, width)))
-            .otherwise(|| pc.connect(next_pc));
+        when(io.rst, || pc.connect(c.uint(0, width))).otherwise(|| pc.connect(next_pc));
 
         io.pc.connect(pc);
         io.address.connect(alu_result);

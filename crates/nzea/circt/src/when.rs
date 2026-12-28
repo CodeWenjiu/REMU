@@ -10,6 +10,11 @@ pub struct When<'a> {
     otherwise: Block,
 }
 
+#[track_caller]
+pub fn when(condition: Value<'_>, body: impl FnOnce()) -> When<'_> {
+    condition.circuit.when(condition, body)
+}
+
 impl Circuit {
     fn in_block<T>(&self, block: Block, body: impl FnOnce() -> T) -> T {
         struct Restore<'a>(&'a Circuit);

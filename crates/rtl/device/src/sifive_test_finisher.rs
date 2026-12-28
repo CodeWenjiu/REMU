@@ -1,7 +1,7 @@
 use nzea::{
-    Circuit, Decoupled, Generator, Port,
+    Circuit, Decoupled, Generator,
     Type::{Bool, Clock},
-    bundle, interface,
+    bundle, interface, when,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +39,7 @@ bundle! {
 interface! {
     pub struct SifiveTestFinisherIo(p: SifiveTestFinisherParameter) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         bus: Input(rtl_common::signals::lite_bus(p.width, p.user_width, p.id_width, true)),
         boundary: Output(FinisherPins::ty()),
     }
@@ -57,16 +57,18 @@ impl SifiveTestFinisher {
 
 impl Generator for SifiveTestFinisher {
     const NAME: &'static str = "SifiveTestFinisher";
+    type Io<'a> = SifiveTestFinisherIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        self.0.validate();
-        SifiveTestFinisherIo::ports(self.0)
+    fn parameters(&self) -> SifiveTestFinisherParameter {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn validate_parameters(&self) {
+        self.0.validate();
+    }
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        p.validate();
-        let io = SifiveTestFinisherIo::bind(c);
         let domain = c.domain(io.clock, !io.reset_n);
         let finished = domain.reg_init("finished", c.uint(0, 1));
         let busy = domain.reg_init("busy", c.uint(0, 1));
@@ -84,15 +86,15 @@ impl Generator for SifiveTestFinisher {
         io.boundary.field("finished").connect(finished);
 
         let req_fire = req.valid & ready;
-        c.when(req_fire, || {
+        when(req_fire, || {
             resp_user.connect(req.bits.field("user"));
             resp_id.connect(req.bits.field("id"));
             busy.connect(c.uint(1, 1));
-            c.when(req.bits.field("wen"), || {
+            when(req.bits.field("wen"), || {
                 finished.connect(c.uint(1, 1));
             });
         });
-        c.when(busy & resp.ready, || {
+        when(busy & resp.ready, || {
             busy.connect(c.uint(0, 1));
         });
     }

@@ -1,18 +1,18 @@
 use crate::CoreConfig;
-use nzea::{Circuit, Value, mux_tree};
+use nzea::{Value, mux_tree};
 
 fn fill<'a>(bit: Value<'a>, count: u32) -> Value<'a> {
     bit.as_sint().pad(count).as_uint()
 }
 
 fn i_type<'a>(
-    c: &'a Circuit,
     imm12: Value<'a>,
     rs1: Value<'a>,
     funct3: u32,
     dest: Value<'a>,
     opcode: u32,
 ) -> Value<'a> {
+    let c = imm12.circuit();
     imm12
         .cat(rs1)
         .cat(c.uint(u64::from(funct3), 3))
@@ -21,13 +21,13 @@ fn i_type<'a>(
 }
 
 fn s_type<'a>(
-    c: &'a Circuit,
     imm12: Value<'a>,
     src2: Value<'a>,
     src1: Value<'a>,
     funct3: u32,
     opcode: u32,
 ) -> Value<'a> {
+    let c = imm12.circuit();
     imm12
         .bits(11, 5)
         .cat(src2)
@@ -38,7 +38,6 @@ fn s_type<'a>(
 }
 
 fn r_type<'a>(
-    c: &'a Circuit,
     funct7: u32,
     src2: Value<'a>,
     src1: Value<'a>,
@@ -46,6 +45,7 @@ fn r_type<'a>(
     dest: Value<'a>,
     opcode: u32,
 ) -> Value<'a> {
+    let c = src2.circuit();
     c.uint(u64::from(funct7), 7)
         .cat(src2)
         .cat(src1)
@@ -54,13 +54,8 @@ fn r_type<'a>(
         .cat(c.uint(u64::from(opcode), 7))
 }
 
-fn b_type<'a>(
-    c: &'a Circuit,
-    imm13: Value<'a>,
-    src2: Value<'a>,
-    src1: Value<'a>,
-    funct3: u32,
-) -> Value<'a> {
+fn b_type<'a>(imm13: Value<'a>, src2: Value<'a>, src1: Value<'a>, funct3: u32) -> Value<'a> {
+    let c = imm13.circuit();
     imm13
         .bit(12)
         .cat(imm13.bits(10, 5))
@@ -72,7 +67,8 @@ fn b_type<'a>(
         .cat(c.uint(0x63, 7))
 }
 
-fn j_type<'a>(c: &'a Circuit, imm21: Value<'a>, dest: Value<'a>) -> Value<'a> {
+fn j_type<'a>(imm21: Value<'a>, dest: Value<'a>) -> Value<'a> {
+    let c = imm21.circuit();
     imm21
         .bit(20)
         .cat(imm21.bits(10, 1))
@@ -82,7 +78,8 @@ fn j_type<'a>(c: &'a Circuit, imm21: Value<'a>, dest: Value<'a>) -> Value<'a> {
         .cat(c.uint(0x6f, 7))
 }
 
-pub(crate) fn expand<'a>(c: &'a Circuit, inst: Value<'a>, cfg: CoreConfig) -> Value<'a> {
+pub(crate) fn expand<'a>(inst: Value<'a>, cfg: CoreConfig) -> Value<'a> {
+    let c = inst.circuit();
     let hw = inst.bits(15, 0);
     let is64 = cfg.width() == 64;
     let has_f = cfg.has_f;
@@ -107,8 +104,8 @@ pub(crate) fn expand<'a>(c: &'a Circuit, inst: Value<'a>, cfg: CoreConfig) -> Va
         .cat(hw.bit(6))
         .cat(c.uint(0, 2));
     let c_addi4spn = addi4spn_imm
-        .eq(c.uint(0, 12))
-        .mux(illegal, i_type(c, addi4spn_imm, x2, 0, rdp, 0x13));
+        .eq_uint(0)
+        .mux(illegal, i_type(addi4spn_imm, x2, 0, rdp, 0x13));
     let lw_imm = c
         .uint(0, 5)
         .cat(hw.bit(5))
@@ -120,19 +117,19 @@ pub(crate) fn expand<'a>(c: &'a Circuit, inst: Value<'a>, cfg: CoreConfig) -> Va
         .cat(hw.bits(6, 5))
         .cat(hw.bits(12, 10))
         .cat(c.uint(0, 3));
-    let c_lw = i_type(c, lw_imm, rs1p, 2, rdp, 0x03);
+    let c_lw = i_type(lw_imm, rs1p, 2, rdp, 0x03);
     let c_flw_or_ld = if is64 {
-        i_type(c, ld_imm, rs1p, 3, rdp, 0x03)
+        i_type(ld_imm, rs1p, 3, rdp, 0x03)
     } else if has_f {
-        i_type(c, lw_imm, rs1p, 2, rdp, 0x07)
+        i_type(lw_imm, rs1p, 2, rdp, 0x07)
     } else {
         illegal
     };
-    let c_sw = s_type(c, lw_imm, rdp, rs1p, 2, 0x23);
+    let c_sw = s_type(lw_imm, rdp, rs1p, 2, 0x23);
     let c_fsw_or_sd = if is64 {
-        s_type(c, ld_imm, rdp, rs1p, 3, 0x23)
+        s_type(ld_imm, rdp, rs1p, 3, 0x23)
     } else if has_f {
-        s_type(c, lw_imm, rdp, rs1p, 2, 0x27)
+        s_type(lw_imm, rdp, rs1p, 2, 0x27)
     } else {
         illegal
     };
@@ -151,7 +148,7 @@ pub(crate) fn expand<'a>(c: &'a Circuit, inst: Value<'a>, cfg: CoreConfig) -> Va
     );
 
     let ci_imm = fill(hw.bit(12), 7).cat(hw.bits(6, 2));
-    let c_addi = i_type(c, ci_imm, rd, 0, rd, 0x13);
+    let c_addi = i_type(ci_imm, rd, 0, rd, 0x13);
     let j_off = fill(hw.bit(12), 10)
         .cat(hw.bit(8))
         .cat(hw.bits(10, 9))
@@ -162,45 +159,45 @@ pub(crate) fn expand<'a>(c: &'a Circuit, inst: Value<'a>, cfg: CoreConfig) -> Va
         .cat(hw.bits(5, 3))
         .cat(c.uint(0, 1));
     let c_jal_or_addiw = if is64 {
-        i_type(c, ci_imm, rd, 0, rd, 0x1b)
+        i_type(ci_imm, rd, 0, rd, 0x1b)
     } else {
-        j_type(c, j_off, x1)
+        j_type(j_off, x1)
     };
-    let c_li = i_type(c, ci_imm, x0, 0, rd, 0x13);
+    let c_li = i_type(ci_imm, x0, 0, rd, 0x13);
     let addi16sp_imm = fill(hw.bit(12), 3)
         .cat(hw.bits(4, 3))
         .cat(hw.bit(5))
         .cat(hw.bit(2))
         .cat(hw.bit(6))
         .cat(c.uint(0, 4));
-    let c_addi16sp = i_type(c, addi16sp_imm, x2, 0, x2, 0x13);
+    let c_addi16sp = i_type(addi16sp_imm, x2, 0, x2, 0x13);
     let c_lui = fill(hw.bit(12), 15)
         .cat(hw.bits(6, 2))
         .cat(rd)
         .cat(c.uint(0x37, 7));
-    let c_addi16sp_or_lui = rd.eq(c.uint(2, 5)).mux(c_addi16sp, c_lui);
+    let c_addi16sp_or_lui = rd.eq_uint(2).mux(c_addi16sp, c_lui);
 
     let shamt_bit = if is64 { hw.bit(12) } else { c.uint(0, 1) };
     let shamt = shamt_bit.cat(hw.bits(6, 2));
-    let c_srli = i_type(c, c.uint(0, 6).cat(shamt), rs1p, 5, rs1p, 0x13);
-    let c_srai = i_type(c, c.uint(0x10, 6).cat(shamt), rs1p, 5, rs1p, 0x13);
-    let c_andi = i_type(c, ci_imm, rs1p, 7, rs1p, 0x13);
+    let c_srli = i_type(c.uint(0, 6).cat(shamt), rs1p, 5, rs1p, 0x13);
+    let c_srai = i_type(c.uint(0x10, 6).cat(shamt), rs1p, 5, rs1p, 0x13);
+    let c_andi = i_type(ci_imm, rs1p, 7, rs1p, 0x13);
     let alu_sub_op = hw.bits(6, 5);
     let alu0 = mux_tree(
         alu_sub_op,
         &[
-            r_type(c, 0x20, rdp, rs1p, 0, rs1p, 0x33),
-            r_type(c, 0x00, rdp, rs1p, 4, rs1p, 0x33),
-            r_type(c, 0x00, rdp, rs1p, 6, rs1p, 0x33),
-            r_type(c, 0x00, rdp, rs1p, 7, rs1p, 0x33),
+            r_type(0x20, rdp, rs1p, 0, rs1p, 0x33),
+            r_type(0x00, rdp, rs1p, 4, rs1p, 0x33),
+            r_type(0x00, rdp, rs1p, 6, rs1p, 0x33),
+            r_type(0x00, rdp, rs1p, 7, rs1p, 0x33),
         ],
     );
     let alu1 = if is64 {
         mux_tree(
             alu_sub_op,
             &[
-                r_type(c, 0x20, rdp, rs1p, 0, rs1p, 0x3b),
-                r_type(c, 0x00, rdp, rs1p, 0, rs1p, 0x3b),
+                r_type(0x20, rdp, rs1p, 0, rs1p, 0x3b),
+                r_type(0x00, rdp, rs1p, 0, rs1p, 0x3b),
                 illegal,
                 illegal,
             ],
@@ -211,15 +208,15 @@ pub(crate) fn expand<'a>(c: &'a Circuit, inst: Value<'a>, cfg: CoreConfig) -> Va
     let c_alu_reg = hw.bit(12).mux(alu1, alu0);
     let c_misc_alu = mux_tree(hw.bits(11, 10), &[c_srli, c_srai, c_andi, c_alu_reg]);
 
-    let c_j = j_type(c, j_off, x0);
+    let c_j = j_type(j_off, x0);
     let b_off = fill(hw.bit(12), 5)
         .cat(hw.bits(6, 5))
         .cat(hw.bit(2))
         .cat(hw.bits(11, 10))
         .cat(hw.bits(4, 3))
         .cat(c.uint(0, 1));
-    let c_beqz = b_type(c, b_off, x0, rs1p, 0);
-    let c_bnez = b_type(c, b_off, x0, rs1p, 1);
+    let c_beqz = b_type(b_off, x0, rs1p, 0);
+    let c_bnez = b_type(b_off, x0, rs1p, 1);
 
     let q1 = mux_tree(
         f3,
@@ -235,7 +232,7 @@ pub(crate) fn expand<'a>(c: &'a Circuit, inst: Value<'a>, cfg: CoreConfig) -> Va
         ],
     );
 
-    let c_slli = i_type(c, c.uint(0, 6).cat(shamt), rd, 1, rd, 0x13);
+    let c_slli = i_type(c.uint(0, 6).cat(shamt), rd, 1, rd, 0x13);
     let lwsp_imm = c
         .uint(0, 4)
         .cat(hw.bits(3, 2))
@@ -248,22 +245,22 @@ pub(crate) fn expand<'a>(c: &'a Circuit, inst: Value<'a>, cfg: CoreConfig) -> Va
         .cat(hw.bit(12))
         .cat(hw.bits(6, 5))
         .cat(c.uint(0, 3));
-    let c_lwsp = i_type(c, lwsp_imm, x2, 2, rd, 0x03);
+    let c_lwsp = i_type(lwsp_imm, x2, 2, rd, 0x03);
     let c_flwsp_or_ldsp = if is64 {
-        i_type(c, ldsp_imm, x2, 3, rd, 0x03)
+        i_type(ldsp_imm, x2, 3, rd, 0x03)
     } else if has_f {
-        i_type(c, lwsp_imm, x2, 2, rd, 0x07)
+        i_type(lwsp_imm, x2, 2, rd, 0x07)
     } else {
         illegal
     };
 
-    let rs2_zero = rs2.eq(c.uint(0, 5));
-    let rd_zero = rd.eq(c.uint(0, 5));
-    let c_jr = i_type(c, c.uint(0, 12), rd, 0, x0, 0x67);
-    let c_mv = r_type(c, 0x00, rs2, x0, 0, rd, 0x33);
+    let rs2_zero = rs2.eq_uint(0);
+    let rd_zero = rd.eq_uint(0);
+    let c_jr = i_type(c.uint(0, 12), rd, 0, x0, 0x67);
+    let c_mv = r_type(0x00, rs2, x0, 0, rd, 0x33);
     let c_ebreak = c.uint(0x0010_0073, 32);
-    let c_jalr = i_type(c, c.uint(0, 12), rd, 0, x1, 0x67);
-    let c_add = r_type(c, 0x00, rs2, rd, 0, rd, 0x33);
+    let c_jalr = i_type(c.uint(0, 12), rd, 0, x1, 0x67);
+    let c_add = r_type(0x00, rs2, rd, 0, rd, 0x33);
     let c_cr_zero = rd_zero.mux(c_ebreak, c_jalr);
     let c_cr_high = rs2_zero.mux(c_cr_zero, c_add);
     let c_cr_low = rs2_zero.mux(c_jr, c_mv);
@@ -279,11 +276,11 @@ pub(crate) fn expand<'a>(c: &'a Circuit, inst: Value<'a>, cfg: CoreConfig) -> Va
         .cat(hw.bits(9, 7))
         .cat(hw.bits(12, 10))
         .cat(c.uint(0, 3));
-    let c_swsp = s_type(c, swsp_imm, rs2, x2, 2, 0x23);
+    let c_swsp = s_type(swsp_imm, rs2, x2, 2, 0x23);
     let c_fswsp_or_sdsp = if is64 {
-        s_type(c, sdsp_imm, rs2, x2, 3, 0x23)
+        s_type(sdsp_imm, rs2, x2, 3, 0x23)
     } else if has_f {
-        s_type(c, swsp_imm, rs2, x2, 2, 0x27)
+        s_type(swsp_imm, rs2, x2, 2, 0x27)
     } else {
         illegal
     };
@@ -308,7 +305,7 @@ pub(crate) fn expand<'a>(c: &'a Circuit, inst: Value<'a>, cfg: CoreConfig) -> Va
 mod tests {
     use super::expand;
     use crate::{CoreConfig, Xlen};
-    use nzea::{Circuit, Port, Type::UInt};
+    use nzea::{Circuit, Type::UInt};
     use std::fmt::Write as _;
 
     fn concat(parts: &[(u32, u32)]) -> u32 {
@@ -571,13 +568,17 @@ mod tests {
         [q0, q1, q2, illegal][op as usize]
     }
 
+    nzea::interface! {
+        struct RvcExpandIo() {
+            inst: Input(UInt(16)),
+            out: Output(UInt(32)),
+        }
+    }
+
     fn design(cfg: CoreConfig) -> Circuit {
-        let c = Circuit::with_ports(
-            "RvcExpand",
-            &[Port::Input("inst", UInt(16)), Port::Output("out", UInt(32))],
-        );
-        let out = expand(&c, c.signal("inst"), cfg);
-        c.signal("out").connect(out);
+        let c = Circuit::with_ports("RvcExpand", &RvcExpandIo::ports());
+        let io = RvcExpandIo::bind(&c);
+        io.out.connect(expand(io.inst, cfg));
         c
     }
 

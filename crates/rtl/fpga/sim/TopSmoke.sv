@@ -51,7 +51,7 @@ module TopSmoke;
 
   wire [25:0] count50 = dut.boardLogic.blinkers.led50Count;
   wire [25:0] count100 = dut.boardLogic.blinkers.led100Count;
-  wire released100 = dut.boardLogic.board100Sync.syncN;
+  wire released100 = dut.boardLogic.board100Sync.sync_n;
 
   int          cycles;
   logic [25:0] c50_0, c50_1, c100_0, c100_1;

@@ -1,0 +1,69 @@
+# RTL design guidelines
+
+## Interfaces and bundles
+
+Use [`interface!`](../nzea/dsl/README.md#reusable-modules) for module ports. Declare each port's direction and type once. The macro implements `Interface` and generates `ports`, `bind` and `instance`. Set `Generator::Io<'a>` to the generated type, return its arguments from `parameters` and use the bound IO passed to `architecture`. Call existing validators in `validate_parameters` before computing the port types.
+
+Parameterize the declaration when widths, vector lengths or payload types vary. [`CacheIo`](cache/src/lib.rs) takes a borrowed parameter and serves both caches. Its upstream LiteBus includes write fields only for a writable cache.
+
+Use `#[when(cfg.has_f)]` for a port that exists only in some configurations, as in [`CoreIo`](core/src/core.rs). Handle the resulting `Option` in the module and its parent. Use `generator.instantiate(c, name)` for a single child. For repeated instances, define the module once and bind each instance with `Io::instance`.
+
+Reserve `extra_ports` and name-based connections for layouts the declaration cannot express. [`NzeaTile`](tile/src/lib.rs) changes the direction and type of `ram` with the memory choice. [`BoardLogic`](fpga/src/board.rs) forwards pins selected from the DDR interface.
+
+Use [`bundle!`](../nzea/dsl/README.md#nested-bundles-and-handshakes) for a hardware aggregate that travels as one value. Use an ordinary Rust struct to group existing signals or state inside a generator.
+
+### Port and field names
+
+Use the Rust member name as the RTL name. Write internal ports and bundle fields in `snake_case`, including dynamically constructed fields. For example, [`LiteBusCdcIo`](common/src/fabric/cdc.rs) declares `near_clock: Input(Clock)`. The module, its parent and the generated RTL all use `near_clock`. Lowering joins nested names with underscores, so the ALU's `input.a` becomes `input_a`.
+
+Reserve `as "…"` for names required by an external interface. Current examples include the [SystemVerilog FPU](core/src/fp/FpIssue.sv), [subject shims](../../subjects/README.md), [DDR pins](fpga/src/ddr3.rs) and [course modules](lab/src/generators). When changing internal names, update their testbenches, constraints and current Pulse expressions together. Keep scripts for historical traces tied to the names in those traces.
+
+## Configuration validation
+
+Define each constraint once, next to the configuration or interface that needs it. Every entry point that accepts a configuration should call the same validator. A CLI check alone leaves Rust callers unprotected.
+
+### Choosing the owner
+
+| What the rule depends on | Where to check it | Cache example |
+|---|---|---|
+| Configuration fields and their operating context | The configuration's `validate` method, with any required context passed explicitly | `CacheConfig::validate(width)` checks sets, ways, line size, replacement limits, bus word size and tag space |
+| The assembled interface | The parameter type that connects the modules | `CacheParameter::validate()` checks LiteBus widths, outstanding requests and cacheable windows |
+| A specific generator's interface | The generator's `validate()` method | `ICache` requires read-only access and `DCache` requires read-write access |
+| Command syntax, target selection or resource budget | The CLI | Flag aliases, target-specific options and the 1 MiB cache generation limit |
+
+Use one public validator when all consumers can supply the required context. Expose a separate partial check only when a caller needs its result independently. Check inputs before computing derived values such as logarithms, divisions or bit slices.
+
+The CLI parses cache options first. Once the core width is known, `Cache::resolve` calls `CacheConfig::validate(width)` before applying CLI resource limits. Report errors with the corresponding `--icache` or `--dcache` flag. Rust generators reach the same validator through `CacheParameter::validate()`.
+
+Model dependent options together when the type can rule out invalid combinations. `CacheConfig::access` describes the requests a cache accepts on its upstream port. Only `CacheAccess::ReadWrite(WritePolicy)` carries a write policy. A `ReadOnly` cache can still refill its lines. The names `ICache` and `DCache` describe the modules attached to the instruction and data buses in the tile.
+
+### Reporting failures
+
+Use `nzea_macro::require!` for a precondition in a function returning `Result`. State the condition that must hold. The macro evaluates it once and returns the first error. It constructs the error only on failure.
+
+Put reusable checks in [`nzea_macro/src/require.rs`](../nzea_macro/src/require.rs) when multiple modules share the same rule and diagnostic. Keep field names, limits and combinations of checks with the owning module. For example, `require_power_of_two!` accepts a positive power of two at or above the supplied minimum. The cache and the lab shifter select their own minima.
+
+```rust
+use nzea_macro::{require, require_power_of_two};
+
+fn validate_line(line_bytes: u32) -> Result<(), String> {
+    require_power_of_two!("lineBytes", line_bytes, 4);
+    require!(
+        line_bytes.checked_mul(8).is_some(),
+        "lineBytes {line_bytes} overflows the line bit width"
+    );
+    Ok(())
+}
+```
+
+The format string form of `require!` produces a `String`. For another error type pass an expression, for example `require!(has_alu, invalid("--alu requires a target containing an ALU"))` in the CLI. Keep parsing branches and I/O error propagation in ordinary Rust.
+
+Propagate validation errors with `?` at fallible entry points. Convert errors to the caller's error type at the boundary. In an infallible generator, call the same validator with a descriptive `expect` before building ports or deriving widths. Reserve `assert!` for internal invariants such as matching vector lengths. These checks run in Rust during elaboration and produce no hardware.
+
+Test legal boundaries and invalid inputs in the owning crate. In the CLI, test diagnostics and CLI-only limits. A configuration can be legal for the hardware and still exceed the CLI's resource budget.
+
+## Stateful logic
+
+Keep each register with the logic that updates it. Use Rust helpers to group related state, and let the parent connect the helpers and arbitrate shared resources. This keeps the generated module hierarchy intact. When several conditions write the same register, keep the connections together in priority order. The last active connection wins.
+
+For example, [the cache backend](cache/src/backend.rs) separates the refill engine from the miss tracker. A cacheable refill can finish before the upstream consumer accepts the response. The engine can return to idle, but the tracker must keep the active miss until the consumer accepts the data. The [refill backpressure test](cache/tests/cache.rs) queues a second read of the same line to check both the held response and the number of downstream reads.

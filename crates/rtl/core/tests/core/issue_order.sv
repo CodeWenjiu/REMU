@@ -1,7 +1,7 @@
 module tb #(
     parameter XLEN = 32, IU = 1, DU = 1, HAS_M = 0, WORDS = 1, QUEUED = 0, RAS_DEPTH = 0, EXECUTE = 0, EARLY_JAL = 0
 );
-    reg clock = 0, resetN = 0;
+    reg clock = 0, reset_n = 0;
     always #5 clock = ~clock;
     integer cycle = 0;
     integer stalls = 0;
@@ -46,7 +46,7 @@ module tb #(
     integer mul_cycle = -1, div_cycle = -1;
     reg add_overlap = 0, div_overlap = 0;
     generate if (HAS_M && QUEUED) begin
-        always @(posedge clock) if (resetN && !memory_test) begin
+        always @(posedge clock) if (reset_n && !memory_test) begin
             if (dut.back.int_0.long_accepted && dut.back.int_0.path_issue_bits_rd_index == 7)
                 mul_cycle <= cycle;
             if (dut.back.int_0.path_done && dut.back.int_0.path_issue_bits_rd_index == 8)
@@ -58,16 +58,16 @@ module tb #(
         end
         initial if ($test$plusargs("reset")) begin
             do @(negedge clock); while (dut.back.int_0.long_accepted !== 1);
-            resetN = 0;
+            reset_n = 0;
             @(negedge clock);
             if (dut.back.completion.view_entries_0_valid !== 0 || dut.back.completion.view_entries_1_valid !== 0 ||
                 dut.back.completion.view_entries_2_valid !== 0 || dut.back.completion.view_entries_3_valid !== 0)
                 $fatal(1, "live queue entry after single-cycle reset");
-            resetN = 1;
+            reset_n = 1;
         end
     end endgenerate
     Core dut (
-        .clock(clock), .resetN(resetN), .irq(irq),
+        .clock(clock), .reset_n(reset_n), .irq(irq),
         .trap_report_bits_is_mret(returning), .trap_report_bits_mepc(epc),
         .ibus_req_valid(i_valid), .ibus_req_ready(i_ready),
         .ibus_req_bits_addr(i_addr), .ibus_req_bits_user(i_user),
@@ -87,7 +87,7 @@ module tb #(
     generate if (RAS_DEPTH > 0) begin
         wire stack_valid = dut.front.ifu.bpu.ras.valid;
         reg check_clear = 0;
-        always @(posedge clock) if (resetN) begin
+        always @(posedge clock) if (reset_n) begin
             if (irq_test && trap && !returning && stack_valid !== 1) $fatal(1, "IRQ did not interrupt a live stack");
             if (check_clear && stack_valid !== 0) $fatal(1, "stack survived a retirement redirect");
             check_clear <= trap;
@@ -110,7 +110,7 @@ module tb #(
     assign i_ready = (!i_reply || i_take) && (irq_test || calls_test || cycle % 7 != 3);
     assign d_ready = memory_test || fence_test || (stalls == 3 && delay == 0);
     localparam [XLEN-1:0] RESULT = HAS_M ? 64 : 33;
-    always @(posedge clock) if (resetN) begin
+    always @(posedge clock) if (reset_n) begin
         cycle <= cycle + 1;
         if (cycle > 512) $fatal(1, "timeout: %0d data requests", transactions);
         if (memory_test && !late_ack && delay == 6) irq <= 128;
@@ -251,7 +251,7 @@ module tb #(
         else if (fence_test) $readmemh("fence.hex", code, 0, 37);
         else $readmemh("code.hex", code, 0, WORDS-1);
         repeat (4) @(negedge clock);
-        resetN = 1;
+        reset_n = 1;
         if (irq_test) begin
             do @(negedge clock); while (!(dut.back.int_0.path_issue_valid && dut.back.int_0.path_issue_bits_pc == 32'h80000024));
             irq = 128;
@@ -334,8 +334,8 @@ module tb #(
             $finish;
         end
         if ($test$plusargs("reset")) begin
-            @(negedge resetN);
-            @(posedge resetN);
+            @(negedge reset_n);
+            @(posedge reset_n);
             transactions = 0;
             x5_issues = 0;
             load_retired = 0;

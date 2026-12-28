@@ -1,5 +1,5 @@
 use super::{CsrRead, FpContext, MiddleIo, Writeback};
-use nzea::{Decoupled, Domain, Type::Bool, Value, mux_tree};
+use nzea::{Decoupled, Domain, Type::Bool, Value, mux_tree, when};
 
 pub(super) fn writeback<'a>(
     domain: Domain<'a>,
@@ -68,7 +68,7 @@ pub(super) fn writeback<'a>(
     let timer = incoming_code
         .eq(mie_code)
         .mux(incoming_data.bit(7), next_mie.bit(7));
-    c.when(retire.valid, || enabled.connect(global & timer));
+    when(retire.valid, || enabled.connect(global & timer));
 
     let next_pc = bits.field("next_pc");
     let epc_mask = !c.uint(if has_c { 1 } else { 3 }, w);
@@ -80,7 +80,7 @@ pub(super) fn writeback<'a>(
     let target = |value: Value<'a>| {
         let base = value & !c.uint(3, w);
         let vector = (base + c.uint(4 * 7, w)).bits(w - 1, 0);
-        (value.bits(1, 0).eq(c.uint(1, 2)) & !fault).mux(vector, base)
+        (value.bits(1, 0).eq_uint(1) & !fault).mux(vector, base)
     };
     let trap_target = writing_mtvec.mux(target(data), target(mtvec));
     let restart = take_irq.mux(trap_target, mepc);

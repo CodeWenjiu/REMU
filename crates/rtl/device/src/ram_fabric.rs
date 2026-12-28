@@ -1,9 +1,9 @@
 use nzea::{
-    Circuit, Definition, Generator, Port,
+    Circuit, Generator,
     Type::{Bool, Clock, UInt},
-    bundle, interface,
+    bundle, interface, when,
 };
-use rtl_common::fabric::cdc::{LiteBusCdc, LiteBusCdcIo, LiteBusCdcParameter};
+use rtl_common::fabric::cdc::{LiteBusCdc, LiteBusCdcParameter};
 use rtl_common::fabric::{LiteBus, connect_decoupled};
 
 const SYNC_STAGES: u32 = 2;
@@ -84,7 +84,7 @@ bundle! {
 interface! {
     pub struct RamFabricSlaveIo(p: RamFabricSlave) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         bus: Input(rtl_common::signals::lite_bus(p.width, p.user_width, p.id_width, true)),
         boundary: Input(RamPins::ty()),
     }
@@ -120,16 +120,19 @@ impl SyncRamStorage {
 
 impl Generator for SyncRamStorage {
     const NAME: &'static str = "SyncRamStorage";
+    type Io<'a> = SyncRamStorageIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        assert!(self.width >= 8 && self.width.is_multiple_of(8));
-        assert!(self.depth >= 2 && self.depth.is_power_of_two());
-        SyncRamStorageIo::ports(*self)
+    fn parameters(&self) -> SyncRamStorage {
+        *self
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn validate_parameters(&self) {
+        assert!(self.width >= 8 && self.width.is_multiple_of(8));
+        assert!(self.depth >= 2 && self.depth.is_power_of_two());
+    }
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = *self;
-        let io = SyncRamStorageIo::bind(c);
         let domain = c.domain(io.clock, c.uint(0, 1));
         let word_bytes = p.width / 8;
 
@@ -152,45 +155,35 @@ impl Generator for SyncRamStorage {
         io.r_data.connect(read_word);
     }
 
-    fn elaborate(&self) -> Circuit {
-        let name = self.module_name();
-        let circuit = Circuit::with_ports(&name, &self.ports());
-        self.architecture(&circuit);
-        circuit
-    }
-
-    fn define<'a>(&self, parent: &'a Circuit) -> Definition<'a> {
-        let name = self.module_name();
-        parent.define(&name, &self.ports(), |c| self.architecture(c))
+    fn definition_name(&self) -> std::borrow::Cow<'static, str> {
+        self.module_name().into()
     }
 }
 
 impl Generator for RamFabricSlave {
     const NAME: &'static str = "RamFabricSlave";
+    type Io<'a> = RamFabricSlaveIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        self.validate();
-        RamFabricSlaveIo::ports(*self)
+    fn parameters(&self) -> RamFabricSlave {
+        *self
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn validate_parameters(&self) {
+        self.validate();
+    }
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = *self;
-        p.validate();
-        let io = RamFabricSlaveIo::bind(c);
         let boundary = io.boundary.field("clock");
 
-        let cdc = c.instance(
-            "cdc",
-            &LiteBusCdc(LiteBusCdcParameter::new(
-                p.width,
-                p.width,
-                p.user_width,
-                p.id_width,
-                SYNC_STAGES,
-            ))
-            .define(c),
-        );
-        let cdc_io = LiteBusCdcIo::instance(&cdc);
+        let cdc_io = LiteBusCdc(LiteBusCdcParameter::new(
+            p.width,
+            p.width,
+            p.user_width,
+            p.id_width,
+            SYNC_STAGES,
+        ))
+        .instantiate(c, "cdc");
         cdc_io.near_clock.connect(io.clock);
         cdc_io.near_reset_n.connect(io.reset_n);
         cdc_io.far_clock.connect(boundary);
@@ -229,17 +222,13 @@ impl Generator for RamFabricSlave {
         let fire = req.valid & ready;
         let ram_addr = fire.mux(address, held_address);
 
-        let memory = c.instance(
-            "mem",
-            &SyncRamStorage {
-                width,
-                depth,
-                addr_width: word_addr_bits,
-                mask_width: word_bytes,
-            }
-            .define(c),
-        );
-        let memory_io = SyncRamStorageIo::instance(&memory);
+        let memory_io = SyncRamStorage {
+            width,
+            depth,
+            addr_width: word_addr_bits,
+            mask_width: word_bytes,
+        }
+        .instantiate(c, "mem");
         memory_io.clock.connect(boundary);
         memory_io.addr.connect(ram_addr);
         memory_io.w_en.connect(fire & req.bits.field("wen"));
@@ -247,8 +236,8 @@ impl Generator for RamFabricSlave {
         memory_io.w_mask.connect(req.bits.field("wstrb"));
 
         req.ready.connect(ready);
-        c.when(ready, || valid.connect(req.valid));
-        c.when(fire, || {
+        when(ready, || valid.connect(req.valid));
+        when(fire, || {
             held_address.connect(address);
             write.connect(req.bits.field("wen"));
             user.connect(req.bits.field("user"));

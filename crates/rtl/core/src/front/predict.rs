@@ -1,19 +1,19 @@
 use super::{
     BpuConfig, Direction, TargetPolicy,
-    btb::{Btb, BtbIo, index_of},
+    btb::{Btb, index_of},
     reg_next, reg_next_init, reset_pc, tage,
 };
 use crate::{CoreConfig, signals};
 use nzea::{
-    Circuit, Generator, Port,
+    Circuit, Generator,
     Type::{Bool, Clock, UInt},
-    interface, mux_1h,
+    interface, mux_1h, when,
 };
 
 interface! {
     pub(super) struct BpuIo(cfg: CoreConfig, geometry: BpuConfig) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         lookup_pc: Input(UInt(cfg.width())),
         advance: Input(Bool),
         fall_through: Input(UInt(cfg.width())),
@@ -32,13 +32,13 @@ pub(super) struct Bpu(pub(super) CoreConfig, pub(super) BpuConfig);
 
 impl Generator for Bpu {
     const NAME: &'static str = "Bpu";
+    type Io<'a> = BpuIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        BpuIo::ports(self.0, self.1)
+    fn parameters(&self) -> (CoreConfig, BpuConfig) {
+        (self.0, self.1)
     }
 
-    fn architecture(&self, c: &Circuit) {
-        let io = BpuIo::bind(c);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let cfg = self.1;
         let domain = c.domain(io.clock, !io.reset_n);
         let zero = c.uint(0, 1);
@@ -58,7 +58,7 @@ impl Generator for Bpu {
             io.speculative_history
         } else if h > 0 {
             let resolved = domain.reg_init("resolved", c.uint(0, h));
-            c.when(train, || {
+            when(train, || {
                 resolved.connect(resolved.cat(taken).bits(h - 1, 0))
             });
             resolved
@@ -74,7 +74,7 @@ impl Generator for Bpu {
                 pc
             }
         };
-        let pht = PhtIo::instance(&c.instance("pht", &Pht(self.0.width(), cfg).define(c)));
+        let pht = Pht(self.0.width(), cfg).instantiate(c, "pht");
         pht.clock.connect(io.clock);
         pht.reset_n.connect(io.reset_n);
         pht.lookup_pc.connect(address(io.lookup_pc, history));
@@ -127,7 +127,7 @@ impl Generator for Bpu {
         } else {
             direction
         };
-        let btb = BtbIo::instance(&c.instance("btb", &Btb(self.0, cfg).define(c)));
+        let btb = Btb(self.0, cfg).instantiate(c, "btb");
         btb.clock.connect(io.clock);
         btb.reset_n.connect(io.reset_n);
         btb.lookup_pc.connect(io.lookup_pc);
@@ -170,7 +170,7 @@ impl Generator for Bpu {
 interface! {
     struct PhtIo(w: u32) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         lookup_pc: Input(UInt(w)),
         pred_taken: Output(Bool),
         count: Output(UInt(2)),
@@ -185,13 +185,13 @@ struct Pht(u32, BpuConfig);
 
 impl Generator for Pht {
     const NAME: &'static str = "Pht";
+    type Io<'a> = PhtIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        PhtIo::ports(self.0)
+    fn parameters(&self) -> u32 {
+        self.0
     }
 
-    fn architecture(&self, c: &Circuit) {
-        let io = PhtIo::bind(c);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let entries = self.1.entries;
         let index_bits = entries.ilog2();
         let domain = c.domain(io.clock, !io.reset_n);
@@ -212,8 +212,8 @@ impl Generator for Pht {
             let address = reg_next(domain, "address", w_addr);
             let data = reg_next(domain, "data", w_data);
             let counters = domain.reg("counters", UInt(2).vector(entries));
-            c.when(pending, || counters.at(address).connect(data));
-            c.when(!io.reset_n, || {
+            when(pending, || counters.at(address).connect(data));
+            when(!io.reset_n, || {
                 for i in 0..entries {
                     counters.index(i).connect(zero);
                 }
@@ -221,15 +221,10 @@ impl Generator for Pht {
             if self.1.ahead {
                 let select = (0..entries)
                     .rev()
-                    .map(|i| {
-                        lookup
-                            .eq(c.uint(i.into(), index_bits))
-                            .dont_touch("phtSelect")
-                    })
+                    .map(|i| lookup.eq_uint(i.into()).dont_touch("phtSelect"))
                     .reduce(|hi, lo| hi.cat(lo))
                     .unwrap();
                 mux_1h(
-                    c,
                     select,
                     &(0..entries).map(|i| counters.index(i)).collect::<Vec<_>>(),
                 )
@@ -241,8 +236,8 @@ impl Generator for Pht {
             table.writer.write(w_addr, w_data, w_en);
             let row = reg_next(domain, "row", table.reader.read(read, c.uint(1, 1)));
             let written = domain.reg("written", Bool.vector(entries));
-            c.when(w_en, || written.at(w_addr).connect(c.uint(1, 1)));
-            c.when(!io.reset_n, || {
+            when(w_en, || written.at(w_addr).connect(c.uint(1, 1)));
+            when(!io.reset_n, || {
                 for i in 0..entries {
                     written.index(i).connect(c.uint(0, 1));
                 }

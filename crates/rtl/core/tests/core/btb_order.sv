@@ -1,5 +1,5 @@
 module btb_order #(parameter XLEN = 32);
-    reg clock = 0, resetN = 0, update_valid;
+    reg clock = 0, reset_n = 0, update_valid;
     reg [XLEN-1:0] lookup_pc, update_pc, update_target;
     wire pred_hit;
     wire [XLEN-1:0] pred_target;
@@ -23,7 +23,7 @@ module btb_order #(parameter XLEN = 32);
 
     initial begin
         tick(A, 0, 0, 0);
-        resetN = 1;
+        reset_n = 1;
         tick(C, C, 'h500, 0);
         tick(C, A, 'h200, 'h500);
         tick(A, B, 'h300, 'h200);
@@ -39,9 +39,9 @@ module btb_order #(parameter XLEN = 32);
         tick(B, C, 'h500, 'h308);
         tick(C, 0, 0, 'h500);
         tick(OTHER, 0, 0, 'h400);
-        resetN = 0;
+        reset_n = 0;
         tick(C, C, 'h600, 0);
-        resetN = 1;
+        reset_n = 1;
         tick(C, A, 'h200, 0);
         tick(A, A, 'h200, 'h200);
         tick(ALIAS, ALIAS, 'h700, 0);

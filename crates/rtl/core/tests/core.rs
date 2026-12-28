@@ -1441,7 +1441,6 @@ module tb;
 
   reg clock, reset;
   reg [31:0] irq;
-  wire resetN;
   wire reset_n;
   wire ibus_req_ready;
   wire ibus_req_valid;
@@ -1495,7 +1494,6 @@ module tb;
   always @(posedge clock) if (!reset && dut.core.front.ifu.out_valid === 1'bx)
     $fatal(1, "unknown fetch valid at cycle %0d", cycle_count);
 
-  assign resetN = !reset;
   assign reset_n = !reset;
   assign ibus_req_ready = !reset && !ibus_resp_valid;
   assign dbus_resp_valid = (q_count > 0) && (cycle_count >= q_due[q_head]);

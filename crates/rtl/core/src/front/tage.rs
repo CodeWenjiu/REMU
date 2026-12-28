@@ -3,7 +3,7 @@ use crate::{BpuConfig, Direction, TaggedTable};
 use nzea::{
     Domain,
     Type::{Bool, UInt},
-    Value, mux_case,
+    Value, mux_case, when,
 };
 
 pub(super) struct Inputs<'a> {
@@ -212,7 +212,7 @@ pub(super) fn predict<'a>(
         let longer = hits.iter().skip(i + 1).fold(zero, |acc, &hit| acc | hit);
         let provider = hits[i] & !longer;
         let eligible = !hits[i] & !longer & !same;
-        let free = !present | useful.eq(c.uint(0, useful_bits));
+        let free = !present | useful.eq_uint(0);
         let candidate = eligible & free;
         let allocate = c.wire(&format!("tageAllocate{i}"), Bool);
         let age = c.wire(&format!("tageAge{i}"), Bool);
@@ -231,11 +231,11 @@ pub(super) fn predict<'a>(
         let update = train & provider & same;
         pending.connect(allocate | update | (age & eligible & !free));
         payload.connect(mux_case(aged, &[(allocate, install), (update, updated)]));
-        c.when(commit, || {
+        when(commit, || {
             rows.at(destination).connect(data);
             valid.at(destination).connect(one);
         });
-        c.when(!io.reset_n, || {
+        when(!io.reset_n, || {
             for j in 0..bank.entries {
                 valid.index(j).connect(zero);
             }

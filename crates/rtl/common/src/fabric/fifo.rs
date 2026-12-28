@@ -1,9 +1,7 @@
-use nzea::{Circuit, Domain, Type::UInt, Value};
+use nzea::{Domain, Type::UInt, Value, when};
 
 pub(super) struct ShiftFifo<'a> {
-    c: &'a Circuit,
     depth: usize,
-    len_width: u32,
     entries: Vec<Vec<Value<'a>>>,
     valid: Vec<Value<'a>>,
     count: Value<'a>,
@@ -31,9 +29,7 @@ impl<'a> ShiftFifo<'a> {
             .collect();
         let count = domain.reg_init(&format!("{name}Count"), zero);
         Self {
-            c,
             depth,
-            len_width,
             entries,
             valid,
             count,
@@ -66,15 +62,14 @@ impl<'a> ShiftFifo<'a> {
                 "shift FIFO field width mismatch"
             );
         }
-        let c = self.c;
-        let zero_bit = c.uint(0, 1);
-        let one_bit = c.uint(1, 1);
-        let one = c.uint(1, self.len_width);
+        let zero_bit = push.zero();
+        let one_bit = push.one();
+        let one = self.count.one();
         let resize = push ^ pop;
-        let grown = (self.count + one).bits(self.len_width - 1, 0);
-        let shrunk = (self.count - one).bits(self.len_width - 1, 0);
+        let grown = (self.count + one).bits(self.count.width() - 1, 0);
+        let shrunk = (self.count - one).bits(self.count.width() - 1, 0);
         let next_count = push.mux(grown, shrunk);
-        c.when(resize, || self.count.connect(next_count));
+        when(resize, || self.count.connect(next_count));
         for entry in 0..self.depth {
             let prev = if entry == 0 {
                 one_bit
@@ -87,9 +82,9 @@ impl<'a> ShiftFifo<'a> {
                 self.valid[entry + 1]
             };
             let next_valid = push.mux(prev, next);
-            c.when(resize, || self.valid[entry].connect(next_valid));
+            when(resize, || self.valid[entry].connect(next_valid));
             let fill = prev & (!self.valid[entry] | pop);
-            c.when(fill, || {
+            when(fill, || {
                 for field in 0..self.entries.len() {
                     let value = if entry + 1 == self.depth {
                         values[field]

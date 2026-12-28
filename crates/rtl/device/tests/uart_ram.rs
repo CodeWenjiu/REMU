@@ -1,9 +1,10 @@
 use nzea::{
-    Circuit, Decoupled, Generator, Port,
+    Circuit, Decoupled, Generator,
     Type::{Bool, Clock, UInt},
+    interface,
 };
 use nzea_test::{lower, simulate};
-use rtl_device::{LocalRam, LocalRamIo, Uart, UartRx};
+use rtl_device::{LocalRam, Uart, UartRx};
 
 #[test]
 fn uart_register_file_and_transmit() {
@@ -13,7 +14,7 @@ fn uart_register_file_and_transmit() {
         &uart.module_name(),
         r#"
 module tb;
-  reg clock = 0, resetN = 0;
+  reg clock = 0, reset_n = 0;
   reg bus_req_valid = 0;
   wire bus_req_ready;
   reg [31:0] bus_req_bits_addr = 0;
@@ -79,7 +80,7 @@ module tb;
     repeat (2) tick();
     if (bus_resp_valid !== 1'b0 || boundary_txd !== 1'b1)
       $fatal(1, "reset state");
-    resetN = 1;
+    reset_n = 1;
     tick();
 
     bus_access(32'h0, 0, 0, 0, 4'h3, 1'b1, 32'h0300_0000, 1);
@@ -123,7 +124,7 @@ fn uart_rx_receives_bytes() {
         &rx.module_name(),
         r#"
 module tb;
-  reg clock = 0, resetN = 0, rxd = 1;
+  reg clock = 0, reset_n = 0, rxd = 1;
   wire [7:0] data;
   wire valid;
   integer got_count = 0;
@@ -159,7 +160,7 @@ module tb;
   initial begin
     repeat (2) tick();
     if (valid !== 1'b0 || got_count !== 0) $fatal(1, "reset state");
-    resetN = 1;
+    reset_n = 1;
     repeat (3) tick();
     send_byte(8'ha5);
     repeat (4) tick();
@@ -185,7 +186,7 @@ fn local_ram_reads_writes_and_masks_bytes() {
         &ram.module_name(),
         r#"
 module tb;
-  reg clock = 0, resetN = 0;
+  reg clock = 0, reset_n = 0;
   reg bus_req_valid = 0;
   wire bus_req_ready;
   reg [31:0] bus_req_bits_addr = 0;
@@ -273,7 +274,7 @@ module tb;
     repeat (2) tick();
     if (bus_req_ready !== 1'b0 || bus_resp_valid !== 1'b0)
       $fatal(1, "reset state");
-    resetN = 1;
+    reset_n = 1;
     #1;
     if (bus_req_ready !== 1'b1) $fatal(1, "idle ready");
 
@@ -304,12 +305,12 @@ module tb;
       check_response(32'h11bb_33dd, 4'h5, 1'b0);
     end
 
-    resetN = 0;
+    reset_n = 0;
     #1;
     if (bus_req_ready !== 1'b0) $fatal(1, "ready during reset");
     tick();
     if (bus_resp_valid !== 1'b0) $fatal(1, "reset retained a response");
-    resetN = 1;
+    reset_n = 1;
     read_word(32'h0000_0000, 4'h6, 1'b1, 32'h11bb_33dd);
 
     $display("BEHAVIOR_PASS local_ram");
@@ -320,6 +321,25 @@ endmodule
     );
 }
 
+interface! {
+    struct RamBankIo() {
+        clock: Input(Clock),
+        reset_n: Input(Bool),
+        req_valid: Input(Bool),
+        resp_ready: Input(Bool),
+        addr: Input(UInt(32)),
+        wdata: Input(UInt(32)),
+        wen: Input(Bool),
+        wstrb: Input(UInt(4)),
+        user: Input(UInt(4)),
+        id: Input(Bool),
+        small_valid: Output(Bool),
+        small_data: Output(UInt(32)),
+        large_valid: Output(Bool),
+        large_data: Output(UInt(32)),
+    }
+}
+
 #[test]
 fn local_ram_names_are_unique_across_capacities() {
     let small = LocalRam::new(32, 4, 1, 16);
@@ -327,44 +347,27 @@ fn local_ram_names_are_unique_across_capacities() {
     assert_eq!(small.module_name(), "LocalRam_32_16");
     assert_eq!(large.module_name(), "LocalRam_32_32");
 
-    let c = Circuit::with_ports(
-        "RamBank",
-        &[
-            Port::Input("clock", Clock),
-            Port::Input("resetN", Bool),
-            Port::Input("reqValid", Bool),
-            Port::Input("respReady", Bool),
-            Port::Input("addr", UInt(32)),
-            Port::Input("wdata", UInt(32)),
-            Port::Input("wen", Bool),
-            Port::Input("wstrb", UInt(4)),
-            Port::Input("user", UInt(4)),
-            Port::Input("id", Bool),
-            Port::Output("smallValid", Bool),
-            Port::Output("smallData", UInt(32)),
-            Port::Output("largeValid", Bool),
-            Port::Output("largeData", UInt(32)),
-        ],
-    );
+    let c = Circuit::with_ports("RamBank", &RamBankIo::ports());
+    let io = RamBankIo::bind(&c);
     for (name, ram, valid, data) in [
-        ("small", &small, "smallValid", "smallData"),
-        ("large", &large, "largeValid", "largeData"),
+        ("small", &small, io.small_valid, io.small_data),
+        ("large", &large, io.large_valid, io.large_data),
     ] {
-        let io = LocalRamIo::instance(&c.instance(name, &ram.define(&c)));
-        io.clock.connect(c.signal("clock"));
-        io.reset_n.connect(c.signal("resetN"));
-        let req = Decoupled::bind(io.bus.field("req"));
-        req.valid.connect(c.signal("reqValid"));
-        req.bits.field("addr").connect(c.signal("addr"));
-        req.bits.field("wdata").connect(c.signal("wdata"));
-        req.bits.field("wen").connect(c.signal("wen"));
-        req.bits.field("wstrb").connect(c.signal("wstrb"));
-        req.bits.field("user").connect(c.signal("user"));
-        req.bits.field("id").connect(c.signal("id"));
-        let resp = Decoupled::bind(io.bus.field("resp"));
-        resp.ready.connect(c.signal("respReady"));
-        c.signal(valid).connect(resp.valid);
-        c.signal(data).connect(resp.bits.field("data"));
+        let child = ram.instantiate(&c, name);
+        child.clock.connect(io.clock);
+        child.reset_n.connect(io.reset_n);
+        let req = Decoupled::bind(child.bus.field("req"));
+        req.valid.connect(io.req_valid);
+        req.bits.field("addr").connect(io.addr);
+        req.bits.field("wdata").connect(io.wdata);
+        req.bits.field("wen").connect(io.wen);
+        req.bits.field("wstrb").connect(io.wstrb);
+        req.bits.field("user").connect(io.user);
+        req.bits.field("id").connect(io.id);
+        let resp = Decoupled::bind(child.bus.field("resp"));
+        resp.ready.connect(io.resp_ready);
+        valid.connect(resp.valid);
+        data.connect(resp.bits.field("data"));
     }
     assert!(c.verify());
     let mlir = c.mlir();

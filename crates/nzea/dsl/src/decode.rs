@@ -1,4 +1,4 @@
-use crate::{Circuit, Type, Value};
+use crate::{Type, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BitPat {
@@ -39,20 +39,14 @@ impl BitPat {
     }
 
     #[track_caller]
-    pub fn matches<'a>(self, c: &'a Circuit, input: Value<'a>) -> Value<'a> {
+    pub fn matches(self, input: Value<'_>) -> Value<'_> {
         assert_eq!(input.ty(), Type::UInt(self.width), "pattern width mismatch");
-        (input & c.uint(self.mask, self.width)).eq(c.uint(self.value, self.width))
+        (input & input.uint_like(self.mask)).eq_uint(self.value)
     }
 }
 
 #[track_caller]
-pub fn decode<'a>(
-    c: &'a Circuit,
-    input: Value<'a>,
-    width: u32,
-    default: u64,
-    rows: &[(BitPat, u64)],
-) -> Value<'a> {
+pub fn decode<'a>(input: Value<'a>, width: u32, default: u64, rows: &[(BitPat, u64)]) -> Value<'a> {
     assert!((1..=64).contains(&width), "invalid decode output width");
     let fits = |value: u64| width == 64 || value < (1u64 << width);
     assert!(fits(default), "default does not fit decode width");
@@ -71,14 +65,14 @@ pub fn decode<'a>(
             );
         }
     }
-    let base = c.uint(default, width);
+    let base = input.circuit().uint(default, width);
     if rows.is_empty() {
         return base;
     }
-    let zero = c.uint(0, width);
+    let zero = base.zero();
     let terms = rows.iter().map(|&(pat, value)| {
-        pat.matches(c, input)
-            .mux(c.uint(value ^ default, width), zero)
+        pat.matches(input)
+            .mux(base.uint_like(value ^ default), zero)
     });
     base ^ terms.reduce(|a, b| a | b).unwrap()
 }

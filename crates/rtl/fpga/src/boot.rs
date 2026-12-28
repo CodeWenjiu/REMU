@@ -1,12 +1,12 @@
 use crate::ila;
 use nzea::{
-    Circuit, Decoupled, Domain, Generator, Port,
+    Circuit, Decoupled, Domain, Generator,
     Type::{Bool, Clock},
-    Value, interface,
+    Value, interface, when,
 };
 use rtl_common::arith::{add_wrap, sub_wrap};
 use rtl_common::signals::dbus;
-use rtl_device::{UartRx, UartRxIo};
+use rtl_device::UartRx;
 
 const STATE_BITS: u32 = 3;
 const S_IDLE: u64 = 0;
@@ -29,9 +29,9 @@ const PWM_ON_CYCLES: u64 = 25;
 interface! {
     pub struct BootDdrIo() {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         rxd: Input(Bool),
-        boot_hold_n as "bootHoldN": Output(Bool),
+        boot_hold_n: Output(Bool),
         load: Output(dbus(BUS_WIDTH)),
     }
 }
@@ -57,21 +57,18 @@ impl BootDdr {
 
 impl Generator for BootDdr {
     const NAME: &'static str = "BootDdr";
+    type Io<'a> = BootDdrIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
+    fn parameters(&self) {}
+
+    fn validate_parameters(&self) {
         self.validate();
-        BootDdrIo::ports()
     }
 
-    fn architecture(&self, c: &Circuit) {
-        self.validate();
-        let io = BootDdrIo::bind(c);
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let domain = c.domain(io.clock, (!io.reset_n).as_async_reset());
 
-        let rx = UartRx::new(self.clock_hz, self.line_hz);
-        let rx_def = rx.define(c);
-        let rx_instance = c.instance("rx", &rx_def);
-        let rx_io = UartRxIo::instance(&rx_instance);
+        let rx_io = UartRx::new(self.clock_hz, self.line_hz).instantiate(c, "rx");
         rx_io.clock.connect(io.clock);
         rx_io.reset_n.connect(io.reset_n);
         rx_io.rxd.connect(io.rxd);
@@ -90,43 +87,43 @@ impl Generator for BootDdr {
         let rx_valid = rx_io.valid;
         let word = rx_data.cat(shift.bits(31, 8));
         let magic_shift = rx_data.cat(magic_low.bits(31, 8));
-        let at_word = byte.eq(c.uint(3, 3));
+        let at_word = byte.eq_uint(3);
 
-        c.when(rx_valid, || {
+        when(rx_valid, || {
             shift.connect(word);
             byte.connect(add_wrap(byte, c.uint(1, 3), 3));
             magic_low.connect(magic_shift);
         });
 
-        c.when(state.eq(c.uint(S_IDLE, STATE_BITS)), || {
-            c.when(magic_low.eq(c.uint(MAGIC, 32)), || {
+        when(state.eq_uint(S_IDLE), || {
+            when(magic_low.eq_uint(MAGIC), || {
                 state.connect(c.uint(S_ADDR, STATE_BITS));
                 byte.connect(c.uint(0, 3));
             });
         });
 
-        c.when(state.eq(c.uint(S_ADDR, STATE_BITS)), || {
-            c.when(rx_valid & at_word, || {
+        when(state.eq_uint(S_ADDR), || {
+            when(rx_valid & at_word, || {
                 addr.connect(word);
                 byte.connect(c.uint(0, 3));
                 state.connect(c.uint(S_SIZE, STATE_BITS));
             });
         });
 
-        c.when(state.eq(c.uint(S_SIZE, STATE_BITS)), || {
-            c.when(rx_valid & at_word, || {
+        when(state.eq_uint(S_SIZE), || {
+            when(rx_valid & at_word, || {
                 words.connect(word);
                 words_left.connect(word);
                 byte.connect(c.uint(0, 3));
                 let next = word
-                    .eq(c.uint(0, 32))
+                    .eq_uint(0)
                     .mux(c.uint(S_DONE, STATE_BITS), c.uint(S_DATA, STATE_BITS));
                 state.connect(next);
             });
         });
 
-        c.when(state.eq(c.uint(S_DATA, STATE_BITS)), || {
-            c.when(rx_valid & at_word, || {
+        when(state.eq_uint(S_DATA), || {
+            when(rx_valid & at_word, || {
                 byte.connect(c.uint(0, 3));
                 state.connect(c.uint(S_WR_REQ, STATE_BITS));
             });
@@ -136,7 +133,7 @@ impl Generator for BootDdr {
         let req = Decoupled::bind(load.field("req"));
         let resp = Decoupled::bind(load.field("resp"));
         let word_bytes = BUS_WIDTH / 8;
-        req.valid.connect(state.eq(c.uint(S_WR_REQ, STATE_BITS)));
+        req.valid.connect(state.eq_uint(S_WR_REQ));
         req.bits.field("addr").connect(addr);
         req.bits.field("wdata").connect(shift);
         req.bits
@@ -147,32 +144,31 @@ impl Generator for BootDdr {
         req.bits.field("id").connect(c.uint(0, BUS_ID_WIDTH));
         resp.ready.connect(c.uint(1, 1));
 
-        c.when(state.eq(c.uint(S_WR_REQ, STATE_BITS)), || {
-            c.when(req.ready, || {
+        when(state.eq_uint(S_WR_REQ), || {
+            when(req.ready, || {
                 state.connect(c.uint(S_WR_RESP, STATE_BITS));
             });
         });
 
-        c.when(state.eq(c.uint(S_WR_RESP, STATE_BITS)), || {
-            c.when(resp.valid, || {
+        when(state.eq_uint(S_WR_RESP), || {
+            when(resp.valid, || {
                 written.connect(add_wrap(written, c.uint(1, 32), 32));
                 addr.connect(add_wrap(addr, c.uint(u64::from(word_bytes), 32), 32));
                 words_left.connect(sub_wrap(words_left, c.uint(1, 32), 32));
                 let next = words_left
-                    .eq(c.uint(1, 32))
+                    .eq_uint(1)
                     .mux(c.uint(S_DONE, STATE_BITS), c.uint(S_DATA, STATE_BITS));
                 state.connect(next);
             });
         });
 
-        c.when(state.eq(c.uint(S_DONE, STATE_BITS)), || {
+        when(state.eq_uint(S_DONE), || {
             magic_low.connect(c.uint(0, 32));
-            loaded.connect(loaded | words.neq(c.uint(0, 32)));
+            loaded.connect(loaded | words.neq_uint(0));
             state.connect(c.uint(S_IDLE, STATE_BITS));
         });
 
-        let idle_or_done =
-            state.eq(c.uint(S_IDLE, STATE_BITS)) | state.eq(c.uint(S_DONE, STATE_BITS));
+        let idle_or_done = state.eq_uint(S_IDLE) | state.eq_uint(S_DONE);
         io.boot_hold_n.connect(loaded & idle_or_done);
 
         ila::mark("bootState", state);
@@ -188,9 +184,9 @@ impl Generator for BootDdr {
 interface! {
     pub struct BlinkersIo() {
         clock50: Input(Clock),
-        reset_n50 as "resetN50": Input(Bool),
+        reset_n50: Input(Bool),
         clock100: Input(Clock),
-        reset_n100 as "resetN100": Input(Bool),
+        reset_n100: Input(Bool),
         finished: Input(Bool),
         led1: Output(Bool),
         led2: Output(Bool),
@@ -199,32 +195,30 @@ interface! {
 
 pub struct Blinkers;
 
-fn blink<'a>(c: &'a Circuit, domain: Domain<'a>, name: &str, steady: Value<'a>) -> Value<'a> {
+fn blink<'a>(domain: Domain<'a>, name: &str, steady: Value<'a>) -> Value<'a> {
+    let c = domain.circuit();
     let count = domain.reg_init(&format!("{name}Count"), c.uint(0, BLINK_WIDTH));
     count.connect(add_wrap(count, c.uint(1, BLINK_WIDTH), BLINK_WIDTH));
     let lit = count.bit(BLINK_WIDTH - 1) | steady;
     let window = domain.reg_init(&format!("{name}Window"), c.uint(0, PWM_BITS));
     window.connect(add_wrap(window, c.uint(1, PWM_BITS), PWM_BITS));
-    let on = window.lt(c.uint(PWM_ON_CYCLES, PWM_BITS));
+    let on = window.lt_uint(PWM_ON_CYCLES);
     !(lit & on)
 }
 
 impl Generator for Blinkers {
     const NAME: &'static str = "Blinkers";
+    type Io<'a> = BlinkersIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        BlinkersIo::ports()
-    }
+    fn parameters(&self) {}
 
-    fn architecture(&self, c: &Circuit) {
-        let io = BlinkersIo::bind(c);
-
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let domain50 = c.domain(io.clock50, (!io.reset_n50).as_async_reset());
-        let led1 = blink(c, domain50, "led50", c.uint(0, 1));
+        let led1 = blink(domain50, "led50", c.uint(0, 1));
         io.led1.connect(led1);
 
         let domain100 = c.domain(io.clock100, (!io.reset_n100).as_async_reset());
-        let led2 = blink(c, domain100, "led100", io.finished);
+        let led2 = blink(domain100, "led100", io.finished);
         io.led2.connect(led2);
     }
 }

@@ -1,4 +1,5 @@
-use nzea::{Circuit, Generator, Port, Type::UInt, interface, mux_tree};
+use nzea::{Circuit, Generator, Type::UInt, interface, mux_tree};
+use nzea_macro::require_power_of_two;
 
 interface! {
     pub(crate) struct ShifterIo(data_width: u32) {
@@ -15,11 +16,7 @@ pub(crate) struct ShifterGen {
 
 impl ShifterGen {
     pub(crate) fn new(data_width: i32) -> Result<Self, String> {
-        if data_width < 2 || (data_width & (data_width - 1)) != 0 {
-            return Err(format!(
-                "dataWidth must be a power of two >= 2, got {data_width}"
-            ));
-        }
+        require_power_of_two!("dataWidth", data_width, 2);
         Ok(Self {
             width: data_width as u32,
         })
@@ -28,14 +25,14 @@ impl ShifterGen {
 
 impl Generator for ShifterGen {
     const NAME: &'static str = "shifter";
+    type Io<'a> = ShifterIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        ShifterIo::ports(self.width)
+    fn parameters(&self) -> u32 {
+        self.width
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.width;
-        let io = ShifterIo::bind(c);
         let mut left_values = Vec::with_capacity(width as usize);
         let mut logical_values = Vec::with_capacity(width as usize);
         let mut arithmetic_values = Vec::with_capacity(width as usize);

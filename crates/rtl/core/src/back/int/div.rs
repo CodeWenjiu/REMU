@@ -1,8 +1,8 @@
 use crate::Xlen;
 use nzea::{
-    Circuit, Domain, Generator, Port,
+    Circuit, Domain, Generator,
     Type::{Bool, Clock, UInt},
-    Value, bundle, interface, mux_1h, mux_case, prefix_add, prefix_lt, prefix_sub,
+    Value, bundle, interface, mux_1h, mux_case, prefix_add, prefix_lt, prefix_sub, when,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,19 +14,19 @@ pub enum DivStyle {
 
 bundle! {
     pub(super) struct DivInput(width: u32, op_width: u32) {
-        a as "opA": UInt(width),
-        b as "opB": UInt(width),
+        a: UInt(width),
+        b: UInt(width),
         op: UInt(op_width),
     }
 }
 
 interface! {
-    pub(super) struct DivIo(width: u32, op_width: u32) {
+    pub struct DivIo(width: u32, op_width: u32) {
         clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
+        reset_n: Input(Bool),
         start: Input(Bool),
         kill: Input(Bool),
-        input as "in": Input(DivInput::ty(width, op_width)),
+        input: Input(DivInput::ty(width, op_width)),
         done: Output(Bool),
         data: Output(UInt(width)),
     }
@@ -47,7 +47,8 @@ fn negate(x: Value<'_>) -> Value<'_> {
     (-x).bits(x.width() - 1, 0)
 }
 
-fn leading_zeros<'a>(c: &'a Circuit, x: Value<'a>) -> Value<'a> {
+fn leading_zeros<'a>(x: Value<'a>) -> Value<'a> {
+    let c = x.circuit();
     let width = x.width();
     let bits = width.ilog2();
     let mut count = c.uint(u64::from(width - 1), bits);
@@ -57,10 +58,10 @@ fn leading_zeros<'a>(c: &'a Circuit, x: Value<'a>) -> Value<'a> {
     count
 }
 
-fn restoring_step<'a>(c: &'a Circuit, rq: Value<'a>, divisor: Value<'a>) -> Value<'a> {
+fn restoring_step<'a>(rq: Value<'a>, divisor: Value<'a>) -> Value<'a> {
     let width = divisor.width();
     let rem = rq.bits(2 * width - 2, width - 1);
-    let (diff, borrow) = prefix_sub(c, "trial", rem, divisor);
+    let (diff, borrow) = prefix_sub("trial", rem, divisor);
     let next = borrow.mux(rem, diff);
     next.cat(rq.bits(width - 2, 0)).cat(!borrow)
 }
@@ -75,11 +76,11 @@ fn radix4_step<'a>(
     let width = divisor.width();
     let one = divisor.pad(width + 2);
     let two = (divisor << 1).pad(width + 2);
-    let triple = prefix_add(c, "triple", one, two, c.uint(0, 1)).0;
+    let triple = prefix_add("triple", one, two, c.uint(0, 1)).0;
     let three = d.reg_enable("div3Reg", triple, prepare);
     let trial = rq.bits(2 * width - 1, width - 2);
     let subtract = |name, multiple| {
-        let (diff, borrow) = prefix_sub(c, name, trial, multiple);
+        let (diff, borrow) = prefix_sub(name, trial, multiple);
         (!borrow, diff.bits(width - 1, 0))
     };
     let (take1, r1) = subtract("trial1", one);
@@ -102,17 +103,17 @@ fn radix4_step<'a>(
 
 impl Generator for Div {
     const NAME: &'static str = "Div";
+    type Io<'a> = DivIo<'a>;
 
-    fn ports(&self) -> Vec<Port<'static>> {
-        DivIo::ports(self.0.width(), self.op_width())
+    fn parameters(&self) -> (u32, u32) {
+        (self.0.width(), self.op_width())
     }
 
-    fn architecture(&self, c: &Circuit) {
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.0.width();
-        let io = DivIo::bind(c);
         let d = c.domain(io.clock, !io.reset_n);
         let DivInput { a, b, op } = DivInput::bind(io.input);
-        let is = |bit: u32| op.eq(c.uint(1 << bit, self.op_width()));
+        let is = |bit: u32| op.eq_uint(1 << bit);
         let (word_signed, word) = if width == 64 {
             let signed = is(4) | is(6);
             (signed, signed | is(5) | is(7))
@@ -137,7 +138,7 @@ impl Generator for Div {
         let ones = !zero;
         let div_zero = b.eq(zero);
         // Scala tests XLEN overflow after extension; RV64 INT32_MIN / -1 uses the loop.
-        let overflow = signed & a.eq(c.uint(1 << (width - 1), width)) & b.eq(ones);
+        let overflow = signed & a.eq_uint(1 << (width - 1)) & b.eq(ones);
         let special = div_zero | overflow;
         let rem_op = if width == 64 {
             op.bits(7, 6).or_reduce() | op.bits(3, 2).or_reduce()
@@ -169,17 +170,17 @@ impl Generator for Div {
         } else {
             prep
         };
-        c.when(io.kill | valid, || state.connect(idle));
-        c.when(issue, || {
+        when(io.kill | valid, || state.connect(idle));
+        when(issue, || {
             rq.connect(zero.cat(dividend));
-            count.connect(c.uint(0, count_width));
+            count.connect(count.zero());
             state.connect(special.mux(done, first));
         });
         if self.1 != DivStyle::Restoring1b {
-            c.when(prepare, || {
+            when(prepare, || {
                 let current = rq.bits(width - 1, 0);
-                let trivial = prefix_lt(c, "trivial", current, div_reg);
-                let clz = leading_zeros(c, current);
+                let trivial = prefix_lt("trivial", current, div_reg);
+                let clz = leading_zeros(current);
                 let (skip, shift) = if self.1 == DivStyle::Radix4 {
                     let pairs = clz >> 1;
                     (pairs, pairs << 1)
@@ -193,13 +194,13 @@ impl Generator for Div {
             });
         }
         let (steps, next) = match self.1 {
-            DivStyle::Restoring1b | DivStyle::EarlyOut => (width, restoring_step(c, rq, div_reg)),
+            DivStyle::Restoring1b | DivStyle::EarlyOut => (width, restoring_step(rq, div_reg)),
             DivStyle::Radix4 => (width / 2, radix4_step(d, rq, div_reg, prepare)),
         };
-        c.when(running, || {
+        when(running, || {
             rq.connect(next);
             count.connect((count + c.uint(1, 1)).bits(count_width - 1, 0));
-            c.when(count.eq(c.uint(u64::from(steps - 1), count_width)), || {
+            when(count.eq_uint(u64::from(steps - 1)), || {
                 state.connect(done);
             });
         });
@@ -212,7 +213,7 @@ impl Generator for Div {
         } else {
             op_reg
         };
-        let result = special_reg.mux(special_data, mux_1h(c, select, &results));
+        let result = special_reg.mux(special_data, mux_1h(select, &results));
         let data = if width == 64 {
             let word_result = result.bits(31, 0).as_sint().pad(width).as_uint();
             op_reg.bits(7, 4).or_reduce().mux(word_result, result)

@@ -38,8 +38,8 @@ module tb;
   localparam integer COMPACT = COMPACT_VALUE;
   localparam integer OPW = (XLEN == 64) ? 15 : 10;
   localparam integer SHAMT = (XLEN == 64) ? 6 : 5;
-  reg [OPW-1:0] in_op;
-  reg [XLEN-1:0] in_opA, in_opB;
+  reg [OPW-1:0] input_op;
+  reg [XLEN-1:0] input_a, input_b;
   wire [XLEN-1:0] data, sum;
   reg [XLEN-1:0] a, b, exp, sum_exp;
   reg signed [XLEN-1:0] sa, sb;
@@ -56,17 +56,17 @@ module tb;
   task fail(input [8*32-1:0] label);
     begin
       $display("FAIL op=%b a=%h b=%h %0s data=%h exp=%h sum=%h exp_sum=%h",
-               in_op, in_opA, in_opB, label, data, exp, sum, sum_exp);
+               input_op, input_a, input_b, label, data, exp, sum, sum_exp);
       $fatal(1);
     end
   endtask
 
   task check_op(input integer opi, input [XLEN-1:0] av, input [XLEN-1:0] bv);
     begin
-      in_op = 0;
-      in_op[opi] = 1'b1;
-      in_opA = av;
-      in_opB = bv;
+      input_op = 0;
+      input_op[opi] = 1'b1;
+      input_a = av;
+      input_b = bv;
       sa = av;
       sb = bv;
       sum_exp = av + bv;
@@ -98,9 +98,9 @@ module tb;
 
   task check_zero(input [XLEN-1:0] av, input [XLEN-1:0] bv);
     begin
-      in_op = 0;
-      in_opA = av;
-      in_opB = bv;
+      input_op = 0;
+      input_a = av;
+      input_b = bv;
       sum_exp = av + bv;
       exp = 0;
       #1;
@@ -125,7 +125,7 @@ module tb;
   endtask
 
   initial begin
-    in_op = 0; in_opA = 0; in_opB = 0;
+    input_op = 0; input_a = 0; input_b = 0;
     rng = 64'h9e3779b97f4a7c15;
 
     check_zero(0, 0);
@@ -159,11 +159,11 @@ module tb;
     end
 
     if (XLEN == 64) begin
-      in_op = 15'h0410;
-      in_opA = 64'hffff_ffff_0000_0001;
-      in_opB = 0;
+      input_op = 15'h0410;
+      input_a = 64'hffff_ffff_0000_0001;
+      input_b = 0;
       #1;
-      if (data !== 1 || sum !== in_opA) $fatal(1, "word mode must also mask XOR input");
+      if (data !== 1 || sum !== input_a) $fatal(1, "word mode must also mask XOR input");
       for (sh = 0; sh < 32; sh = sh + 1) begin
         b = {XLEN{1'b1}};
         b[4:0] = sh;
