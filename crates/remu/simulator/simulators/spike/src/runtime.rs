@@ -54,7 +54,7 @@ fn hash_sources() -> String {
     for sub in ["riscv", "softfloat", "fesvr", "fdt", "disasm"] {
         let dir = spike_src.join(sub);
         if dir.is_dir() {
-            hash_dir(&mut hasher, &dir, &spike_src).ok();
+            hash_dir(&mut hasher, &dir).ok();
         }
     }
 
@@ -62,10 +62,8 @@ fn hash_sources() -> String {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for f in ["src/wrapper.cc", "src/difftest_abi.h", "build.rs"] {
         let p = manifest.join(f);
-        if p.is_file() {
-            if let Ok(data) = fs::read(&p) {
-                hasher.update(&data);
-            }
+        if let Ok(data) = fs::read(&p) {
+            hasher.update(data);
         }
     }
 
@@ -76,7 +74,7 @@ fn hash_sources() -> String {
         .collect::<String>()
 }
 
-fn hash_dir(hasher: &mut Sha256, dir: &Path, base: &Path) -> io::Result<()> {
+fn hash_dir(hasher: &mut Sha256, dir: &Path) -> io::Result<()> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .collect();
@@ -86,9 +84,9 @@ fn hash_dir(hasher: &mut Sha256, dir: &Path, base: &Path) -> io::Result<()> {
             continue;
         }
         if entry.is_dir() {
-            hash_dir(hasher, &entry, base)?;
+            hash_dir(hasher, &entry)?;
         } else if entry.is_file() {
-            hasher.update(&fs::read(&entry)?);
+            hasher.update(fs::read(&entry)?);
         }
     }
     Ok(())
@@ -262,9 +260,7 @@ pub(crate) fn ensure_spike_loaded() -> Result<&'static Container<SpikeApi>, Stri
             };
 
             if !fresh {
-                if let Err(_) = build_spike_so() {
-                    return Err("spike .so build failed".to_string());
-                }
+                build_spike_so()?;
             }
 
             // Load
@@ -293,7 +289,7 @@ struct StepSpinner {
 
 impl StepSpinner {
     fn new(total: u64, msg: impl Into<String>) -> Self {
-        let s = Spinner::new(&format!("[1/{total}] {}", msg.into()));
+        let s = Spinner::new(format!("[1/{total}] {}", msg.into()));
         Self {
             handle: s.start(),
             step: 1,
