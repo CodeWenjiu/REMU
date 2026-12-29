@@ -14,7 +14,7 @@ pub enum DebuggerError {
     #[error("{0}")]
     CommandParse(String),
 
-    #[error("Command execution error: {0}")]
+    #[error(transparent)]
     CommandExec(#[from] HarnessError),
 
     #[error("CPU is running; stop it first")]
