@@ -2,197 +2,154 @@
 
 [English](README.md) | **简体中文**
 
-**remu** 是一套用 **Rust** 编写的 **RISC-V** 执行与调试框架。它将交互式前端与可插拔的 CPU 模拟器结合，支持与参考模型 **差分测试（difftest）**，并提供 **周期精确的 RTL 协同仿真** 后端（cosim，基于 Verilator）。
+remu 把 RISC-V 模拟器、调试器、处理器设计和测试程序放在同一个 Rust 工作区里。你可以先用内置的 `remu` 指令集模拟器跑通程序，再切换到 `cosim`，用同一套调试命令检查 RTL 的执行结果。
 
-> **子模块说明：** 本仓库是更大项目 **[chip-dev](https://github.com/CodeWenjiu/chip-dev)** 中的 **git submodule**。受 **workspace / 路径依赖** 等限制，目前 **不能作为独立仓库完整跑通**。若要在本地 **构建与测试**，请 **整体拉取 [chip-dev](https://github.com/CodeWenjiu/chip-dev)（含 submodule）**，例如 `git clone --recursive https://github.com/CodeWenjiu/chip-dev.git`，并在该顶层工程下使用；**不要**只单独 clone `remu` 期望一键可用。
+处理器用 Rust 硬件描述语言 [nzea](crates/nzea/dsl/README.md) 编写。`cosim` 按需调用工作区里的 `rtl_cli`，通过 CIRCT 生成 SystemVerilog，再用 Verilator 编译并加载周期模型。
 
----
+## 快速开始
 
-## 致谢
+安装启用了 `nix-command` 和 `flakes` 的 [Nix](https://nixos.org/download.html)，然后直接克隆 remu，在仓库根目录进入开发环境。
 
-本项目在设计与思路上 **参考并受益于 [NEMU](https://github.com/NJU-ProjectN/nemu)**（南京大学教学用 ISA 模拟器）。单步执行、状态查看、上板与 bring-up 等与 NEMU 生态相近的流程，对 remu 的形态影响很大。**感谢 NEMU / Project-N 的作者与社区** 提供的优秀参考实现与文档。
-
----
-
-## 性能
-
-解释器核心针对 **稳态执行** 做了深度优化：译码分发是**单一扁平跳转表**；指令缓存让执行直接引用缓存行（省去栈物化）；PC 在批量运行中全程驻留寄存器；热路径访存走软件 TLB（addend 形式），命中路径不构造任何错误。
-
-内置基准是 **`crates/app/bins/microbench`**（移植自 [AM microbench](https://github.com/NJU-ProjectN/am-kernels) 套件），以参考 CPU 的分数为基准。在作者的笔记本（Core Ultra 5 125H）上：
-
-| 模拟器   | microbench `ref` 分数 | guest 墙钟 |
-|---------|----------------------:|-----------:|
-| **remu** | **约 3800**            | 约 4.5 s   |
-| Spike    | 约 3700（开启 `--real-time-clint`） | 约 7 s |
-
-> 两个模拟器的原始 host cycles 相差约 10%。旧版 README 曾报告 Spike 快 2-3 倍——那是 **Spike 默认 mtime 按指令数推进** 造成的假象（guest 报时比墙钟快约 3.5 倍）。`just run-app … --platform spike` 现在会传 `--real-time-clint`，使 guest 时间跨平台可比。
-
-分数会随 CPU 频率策略（注意 `scaling_governor`）、编译器与负载波动，仅作参考。若要做与频率无关的对比，请用 `perf stat -e cycles` 统计运行周期。
-
-**复现方式**（本仓库内）：
-
-```nu
-just run-app microbench target=riscv32im app-args=ref --batch
-just run-app microbench target=riscv32im app-args=ref --platform spike
+```text
+git clone --recurse-submodules https://github.com/CodeWenjiu/REMU.git remu
+cd remu
+nix develop
 ```
 
----
+只用软件模拟器或 Pulse 时，可以改用 `nix develop .#software`。生成 RTL、运行 cosim 或测试整个工作区时用默认的 `nix develop`。已配置 direnv 的用户也可以在根目录执行 `direnv allow`，由 [`.envrc`](.envrc) 加载默认环境。
 
-## 架构：前后端解耦与可插拔后端
-
-remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
-
-- **多种模拟器** 可作为后端接入：`remu`（内置 Rust ISA 模型）、`spike`（随仓库提供的 C++ 参考实现）、`cosim`（Verilator RTL 协同仿真）。
-- 内置 **差分测试（difftest）**：DUT 与 **参考模型** 同步推进，对比寄存器与内存状态，尽早发现语义偏差（每个 node 用 `difftest=remu` / `difftest=spike`）。
-- **硬件 / RTL** 通过 `cosim` 运行。Verilator 生成的周期模型经 DPI 与 remu 交换数据，复用同一套调试和差分测试流程。
-- `platform=none` 可在不带模拟器的情况下运行前端（例如仅调试命令）。
-
-这样在更换或组合 **快速功能级模型**、**周期精确 RTL** 与 **黄金参考模型** 时，交互与调试流程可以保持稳定。
-
----
-
-## 支持的 ISA
-
-仅 **RV32**（每个 node 默认 `isa=riscv32i`）：
-
-| `isa` 示例 | M | 向量（Zve32x，VLEN 128） |
-|-------------|---|-------------------------|
-| `riscv32i` / `rv32i` | | |
-| `riscv32im` / `rv32im` | ✓ | |
-| `rv32i_zve32x_zvl128b` | | ✓ |
-| `rv32im_zve32x_zvl128b` | ✓ | ✓ |
-
-完整矩阵与 target 字符串处理见 [`crates/app/hal/README-targets.md`](crates/app/hal/README-targets.md)。
-
----
-
-## 仓库结构概览
-
-| 目录 | 作用 |
-|------|------|
-| [`crates/nzea`](crates/nzea/dsl/README.md) | 硬件描述语言、CIRCT 绑定和波形元数据 |
-| [`crates/rtl`](crates/rtl/core/README.md) | Core、Tile、FPGA 设计与 `rtl_cli` 生成器 |
-| `crates/{bench,probe,pulse}` | 性能数据、板级调试和波形分析 |
-| `crates/remu/macro` | 软件与硬件共用的 `remu_macro` |
-| `crates/remu/tui` | 交互面板与批处理脚本，负责选择 CPU、协调 `continue all` 和 `stop`、接入共享设备 |
-| `crates/remu/debugger` | 每个 CPU 对应一个 `Debugger`，拥有独立的工作线程、调试命令和停止标志 |
-| `crates/remu/harness` | 每个调试器对应一个 `Harness`，在该线程中执行 DUT 和可选的 difftest 参考模型 |
-| `crates/remu/simulator` | 模拟器抽象与具体后端：`remu/`、`spike/`、`cosim/` |
-| `crates/remu/{state,types,isa}` | 体系结构状态、总线/设备、ISA 类型 |
-| `crates/app/{hal,libs,bins,rcore,xtask}` | 嵌入式 HAL（`riscv-rt`、`embedded-hal`、`embedded-io` 等）、rCore、`xtask` 与可运行的 `no_std` 应用：`hello_world`、`collection`、`display`/`shader`、`microbench`、`mnist`、`nes`、`slint` — [English](crates/app/hal/README.md) · **[crates/app/hal/README_zh.md](crates/app/hal/README_zh.md)** |
-
-`remu_state` 的总线模型包含内存区域与设备（UART 16550、SiFive test finisher、CLINT，基于 winit 窗口的交互式 `display` / `mouse` / `keyboard`，跨 node 的 `mailbox` FIFO（RX-ready 线为机器外部中断），以及带内置寄存器 target 的字节级 I2C 总线）。设备与内存配置可通过 `--dev-base` / `--mem-base` 从文件加载。
-
----
-
-## 环境与工作流（Nix、direnv、just）
-
-**推荐开发环境由 Nix 提供**（[`flake.nix`](flake.nix)）：**Rust nightly**（含 `rust-src`、`clippy`、`rust-analyzer`、`llvm-tools-preview`）、**RISC-V bare-metal 目标**（`riscv32i` / `im` / `imac-unknown-none-elf`）、**Verilator**、**clang/libclang**、**mold**、**qemu**、**Nushell**、**`just`** 等。
-
-从仓库根目录进入 `nix develop` 即可生成 RTL、运行 cosim 并执行完整测试。只使用软件模型或 Pulse 时可进入 `nix develop .#software`，无需安装 CIRCT。首次使用 Spike 前请执行 `git submodule update --init --recursive`。
+先用软件模型运行一个裸机程序。成功时会看到 `Hello World` 和 `Answer: 42`。
 
 ```nu
-just build
-just dump --target core --isa riscv32im --flow verilator
-just test
-just run-app microbench target=riscv32im backend=cosim difftest=remu app-args=test --batch
+just run-app hello_world target=riscv32im --batch
 ```
 
-### Nix + direnv
-
-1. 安装启用 **flakes** 的 [Nix](https://nixos.org/download.html)（在 `nix.conf` 中设置 `experimental-features = nix-command flakes`）。
-2. 安装 [direnv](https://direnv.net/)，并在 **shell 里完成 hook**（bash/zsh/fish 等）。
-3. 可选：[nix-direnv](https://github.com/nix-community/nix-direnv)，加快 dev shell 加载。
-4. 克隆仓库并 **`cd` 到根目录**，在提示时执行一次 **`direnv allow`**。根目录 **`.envrc`** 使用 **`use flake`**，进入目录时会自动载入 flake 开发环境。
-
-**不用 Nix 时：** 需自行准备兼容的 **Rust nightly**（本仓库 **Edition 2024**）、相同的 **RV32 bare-metal** 目标及主机工具；**以 flake 为准**。
-
-### just
-
-日常命令通过 **[just](https://github.com/casey/just)** 执行，配方写在根目录 [`justfile`](justfile)。配方和 `xtask print` 生成的程序均使用 Nix 提供的 Nushell（`nu --no-config-file`），你仍可在任意终端 shell 中调用 `just`。
-
-| 命令 | 作用 |
-|------|------|
-| `just` | 列出所有配方 |
-| `just build` | 调试构建：`cargo build -p remu_tui` |
-| `just run -- 参数…` | **release** 运行 `remu_tui`，带 `RUST_BACKTRACE=1` |
-| `just dev -- 参数…` | **debug** 运行 `remu_tui`，带 `RUST_BACKTRACE=1` |
-| `just build-app APP [TARGET]` | 通过 **xtask** 构建嵌入式包 `app_{APP}`（默认目标 `riscv32i`） |
-| `just run-app APP…` | 每个 CPU 构建一个应用并在 remu 下运行；per-CPU 键：`target`、`backend`、`difftest`、`sim-opt`（`TARGET` 见 [`crates/app/hal/README-targets.md`](crates/app/hal/README-targets.md)，如 `riscv32im_zve32x_zvl128b`） |
-| `just clean-app` | 删除 `target/app` 与 `target/app_zve32x` |
-| `just clean-all` | `cargo clean` |
-
-示例：
+再用 RTL 跑 [microbench](crates/app/bins/microbench)，用软件模型做差分测试，并保存运行报告。
 
 ```nu
-just run -- --help
-just run-app hello_world
-just run-app mnist target=riscv32im_zve32x_zvl128b
-just run-app hello_world timer --batch    # 两个 node，各一个 app
-just run-app comm_test app-args=mailbox:tx target=riscv32i comm_test app-args=mailbox:rx target=riscv32im --batch    # 每个 node 自己的 target
-just run-app microbench target=riscv32im backend=cosim difftest=remu app-args=test sim-opt=watchdog=3x5 --batch
-just run-app comm_test app-args=mailbox:tx comm_test app-args=mailbox:rx --batch    # 跨 node mailbox + RX 中断
-just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # 跨 node I2C
+just run-app microbench target=riscv32im backend=cosim difftest=remu app-args=test --batch -- --run-report target/microbench.json
 ```
 
-**`run-app` 平台选择：** `--platform` 配方参数会路由到不同的运行方式：
+首次运行会自动生成并编译模型，无需单独构建 nzea 或先执行 `just dump`。`app-args=test` 使用小规模输入，每项测试都应输出 `PASS`。要在软件模型上运行计分测试，用 `just run-app microbench target=riscv32im app-args=ref --batch`。
 
-| `--platform` | 行为 |
-|--------------|------|
-| `remu`（默认） | 在 `remu_tui` 下用内置模拟器运行 |
-| `spike` | 构建 Spike 适用的 ELF 并用原生 `spike` 二进制运行（带 `--real-time-clint`） |
-| `qemu` | 用 `qemu-system-riscv32` 运行 |
-| `host` | 在宿主机上原生运行应用（Rust `std`），不经过模拟器 |
+## 运行和调试应用
 
-**`run-app` 参数：** 配方使用显式选项；先写应用名，再跟选项。
+`just run-app` 从 [`crates/app/bins`](crates/app/bins) 选择应用。默认平台是 `--platform remu`，每个应用启动一个 CPU 节点。应用名后面的设置只属于这个节点，直到下一个应用名出现。
 
-| 参数 | 作用 |
-|------|------|
-| `--dev` | 宿主 `remu_tui` 用 **debug** 版；嵌入式 `app_*` 仍为 `--release` |
-| `--batch` | 非交互：加上 `--batch --startup continue all` |
-| `-- REMU_ARGS…` | 额外参数透传给 `remu_tui`（如 `--startup`、另一个 `--node`） |
+| 节点选项 | 用途 |
+| --- | --- |
+| `target=riscv32im` | 选择应用编译目标和节点 ISA，默认 `riscv32i` |
+| `backend=remu` / `backend=cosim` | 选择内置软件模型（默认）或 RTL 周期模型 |
+| `difftest=spike` / `difftest=remu` | 启用差分测试并指定参考模型，默认关闭 |
+| `app-args=test` | 传给应用的参数，裸机应用在构建时写入 |
+| `sim-opt=target=tile` | 向后端传一个选项，不同的键可以分多次指定 |
 
-每个 `APP` 就是一个自包含的 CPU；后面的 `KEY=VALUE` 参数都属于它：`target`、`backend`、`difftest`、`app-args`、`sim-opt`，没有共享的运行期默认值。
-
-在 `remu` 平台重复运行时，构建输入未变就自动复用宿主程序和各节点 ELF；产物缺失或输入变化时自动交给 Cargo 检查。只切换 `--batch`、`difftest` 或 `sim-opt` 不需要重新构建。
-
-使用 `just run-app` 时指定 `backend=cosim`，直接传入 `--node` 时指定 `platform=cosim`。默认运行 core，可用 `sim-opt=target=tile` 或 [外部核](subjects/README.md) 切换设计。cosim 按需调用本工作区的 `rtl_cli`，用 Verilator 构建动态库。
-
-cosim 在 `target/remu-so/cosim/<target>/<isa>/` 下分别校验生成的设计和 Verilator 动态库。日志中的 `generation=hit` 和 `cache=hit` 分别表示复用了生成结果和动态库。重新生成的 RTL 和元数据相同时，可以直接复用动态库。core 和 tile 从固件 ELF 的入口开始执行，未加载固件时使用节点的初始 PC。
-
-用 `just pulse --wave <文件> info` 查看波形信息。回放时若录制了波形，可用 `just pulse-run <运行目录> <指令退休序号>` 查看对应时钟上升沿前的信号值。运行目录里有信号元数据时会自动加载。
-
-示例：在 **remu** 上以 `ref` 规模非交互跑 **microbench**：
+例如，下面两个节点运行同一个程序，分别通过邮箱发送和接收数据。
 
 ```nu
-just run-app microbench target=riscv32im app-args=ref --batch
+just run-app comm_test app-args=mailbox:tx comm_test app-args=mailbox:rx --batch
 ```
 
-示例：以 **Spike** 为 difftest 参考跑 **mnist**：
+去掉 `--batch` 即可进入交互调试器。用 `step 5` 单步执行五条指令，`state reg pc read` 查看 PC，`continue` 继续执行。多节点时用 `select 1` 选中第二个节点，`continue all` 启动全部节点，`stop` 停止执行。输入 `help` 查看命令。
+
+`run-app` 的 `--batch` 会自动执行 `continue all`。要自己指定启动命令，把参数放在 `--` 后面。下面的命令执行五条指令，打印 PC 后退出。
 
 ```nu
-just run-app mnist target=riscv32im_zve32x_zvl128b difftest=spike
+just run-app hello_world -- --batch --startup step 5 and state reg pc read
 ```
 
-示例：两个 node，并打开 difftest：
+### 选择运行平台
+
+`--platform` 对整次调用生效。下面第一条命令在 remu 进程内用 Spike 做差分，第二条用独立的 `spike` 程序运行应用。
 
 ```nu
-just run-app hello_world target=riscv32im difftest=remu timer target=riscv32im difftest=remu --batch
+just run-app hello_world target=riscv32im difftest=spike --batch
+just run-app hello_world target=riscv32im --platform spike
 ```
 
-### 直接使用 Cargo（在已载入的环境中）
+进程内的 Spike 参考模型从 [Git 子模块](.gitmodules) 按需构建。已有仓库如果没拉取子模块，先执行 `git submodule update --init --recursive`。独立的 `spike` 由 Nix 环境提供。
+
+`--platform host` 在宿主机原生运行，`--platform qemu` 使用 `qemu-system-riscv32`，`--platform rcore` 在 RV64IM 固件和 [rCore 内核](crates/app/rcore/README.md) 上运行用户程序。这三个平台和独立 Spike 每次只运行一个应用。应用需要支持相应平台。
 
 ```nu
-cargo build --release -p remu_tui
-cargo run -p remu_tui --release -- …
+just run-app hello_world target=riscv64im --platform rcore --batch
 ```
 
----
+### 直接加载 ELF
 
-## 许可证
+`just build-app` 的第二个位置参数是编译目标。已有 ELF 时可以直接用 `just run` 启动 release 版调试器，或用 `just dev` 启动 debug 版。
 
-各组件许可证可能不同（例如随仓库提供的 Spike 自带 `LICENSE`）。请以各 crate 与第三方子树中的说明为准。
+```nu
+just build-app hello_world riscv32im
+just run --node 'elf=target/app/riscv32im-unknown-none-elf/release/app_hello_world,isa=riscv32im,platform=remu' --batch --startup continue all
+```
 
----
+直接调用调试器时，`--node` 内的 `platform=cosim` 对应 `run-app` 的 `backend=cosim`。`--batch` 只执行显式给出的 `--startup` 命令。用 `just run --help` 查看启动参数。
 
-*本文档在 AI 辅助下编写，可能存在错漏；重要信息请以源码与实际测试为准。*
+## ISA 与差分测试
+
+[调试器](crates/remu/debugger/src/boot.rs) 接受以下节点 ISA。`isa=` 使用完整的 `riscv` 前缀。[应用构建](crates/app/xtask/src/target.rs) 还受 Rust 编译目标和应用本身的限制，例如模拟器能加载 RV64I ELF，但当前工具链没有 `riscv64i-unknown-none-elf` 目标。
+
+| 节点 ISA | `remu` | `cosim` |
+| --- | :---: | :---: |
+| `riscv32i`、`riscv32im`、`riscv32imf` | ✓ | ✓ |
+| `riscv64i`、`riscv64im` | ✓ | ✓ |
+| `riscv32i_zve32x_zvl128b`、`riscv32im_zve32x_zvl128b` | ✓ | — |
+
+一个进程最多有一个 cosim 节点，可以搭配多个软件节点。cosim 和 RV32IMF 开启差分时都只能用 `difftest=remu`。
+
+[差分测试](crates/remu/harness/src/harness.rs)会比较寄存器状态，使用 RV32IMF 时还会核对指令退休记录。遇到内存映射 I/O（MMIO）访问时，参考模型直接从被测节点同步寄存器。因此，`compared_commits` 可能小于 `commits`。
+
+快速开始生成的 `target/microbench.json` 在 `nodes[0]` 下记录了以下指标。
+
+| 字段 | 含义 |
+| --- | --- |
+| `commits` | 节点已退休的指令数 |
+| `compared_commits` | 与参考模型实际比对的指令数 |
+| `mmio_syncs` | MMIO 访问触发的寄存器同步次数 |
+| `cycles` | RTL 模拟周期数 |
+| `simulation_ms` | 宿主机执行仿真所用的毫秒数 |
+
+## 查看 RTL 和波形
+
+cosim 默认运行 `core`。用 `sim-opt=target=tile` 切换到 Tile，或按[外部核接入说明](subjects/README.md) 准备其他设计。`sim-opt=watchdog=3x5` 表示连续三次检查都没有指令退休时停止仿真，每次检查间隔五秒。
+
+模型缓存在 `target/remu-so/cosim/<target>/<isa>/`。日志里的 `generation=hit` 表示复用了生成的设计，`cache=hit` 表示复用了 Verilator 动态库。要单独查看 SystemVerilog、`filelist.f` 和 `resolved-config.json`，可以导出到指定目录。
+
+```nu
+just dump --target core --isa riscv32im --flow verilator --out-dir build/inspect-core
+```
+
+下面的示例在开发环境中用 Nushell（`nu --no-config-file`）运行。先保存单节点运行记录，再从复位开始回放，只捕获第 1 到 100 个周期的波形。每次录制都需要新目录。
+
+```nu
+let run = $'target/hello-(random uuid)'
+let wave = $'($run)-wave'
+let args = [hello_world target=riscv32im backend=cosim difftest=remu --batch]
+
+just run-app ...$args -- --artifacts $run
+just run-app ...$args -- --replay ($run | path join manifest.json) --artifacts $wave --wave-window '1..100'
+just pulse-run $wave 1 --scope '*debugger' --signals trace.valid,trace.bits.rd_index,trace.bits.rd_value --json
+```
+
+`--wave-window` 按周期编号，`pulse-run` 的第二个参数按指令退休顺序编号，两者都从 1 开始。这里查询第一条指令退休时，时钟上升沿之前的写回信号。要查看已有波形的基本信息，可以运行 `just pulse --wave crates/pulse/cli/tests/reversed.vcd info`。
+
+## 代码与测试
+
+| 目录 | 内容 |
+| --- | --- |
+| [`crates/remu`](crates/remu) | 交互前端、调试器、差分测试、模拟器、ISA、状态和设备 |
+| [`crates/app`](crates/app) | 应用、HAL、共享库、rCore 和构建工具 `xtask` |
+| [`crates/nzea`](crates/nzea/dsl/README.md) | 硬件描述语言、CIRCT 绑定、测试和信号元数据 |
+| [`crates/rtl`](crates/rtl/README.md) | [处理器核](crates/rtl/core/README.md)、Tile、外设、FPGA 设计和 RTL 生成器 |
+| [`crates/pulse`](crates/pulse) · [`crates/bench`](crates/bench) · [`crates/probe`](crates/probe) | 波形分析、性能测量和板级调试 |
+
+模拟器和 RTL 共用[平台地址映射与时序常量](crates/remu/platform)、[统计数据格式](crates/remu/stat)和[设计配置](crates/rtl/config)。单独运行软件模型时，无需加载 CIRCT 或生成硬件。
+
+运行 `just` 查看[全部配方](justfile)。`just test` 测试 nzea、RTL 和相关共享包，`just test xtask` 只测指定的包。完整工作区测试用 `cargo test --workspace --locked`。如果 `build/fp32/` 下还没有 `HardFloat-1.zip`，[浮点测试](crates/rtl/core/src/fp/hardfloat.nu)会从 `www.jhauser.us` 下载它。
+
+## 致谢与许可
+
+remu 的单步调试和状态检查借鉴了 [NEMU](https://github.com/NJU-ProjectN/nemu)。microbench 移植自 [AM kernels](https://github.com/NJU-ProjectN/am-kernels)。各组件和第三方代码的许可请参阅相应目录中的声明。
+
+*本文档由 AI 辅助编写。*
