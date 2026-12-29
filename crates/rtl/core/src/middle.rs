@@ -3,34 +3,34 @@ mod retire;
 
 use crate::{CoreConfig, signals};
 use nzea::{
-    Circuit, Decoupled, Generator,
+    Circuit, Generator,
     Type::{Bool, Clock, UInt},
-    Value, decoupled, interface, valid,
+    Value, interface,
 };
+use rtl_common::stat::{rule, stats};
 
 interface! {
     pub struct MiddleIo(cfg: CoreConfig) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
-        decoded: Input(decoupled(signals::decoded(cfg))),
-        moved: Output(decoupled(signals::moved(cfg))),
-        mem_offset: Output(UInt(12)),
-        retire: Input(decoupled(signals::retire(cfg.width()))),
-        forward: Input(signals::forward(cfg)),
+        decoded: Input(Decoupled(signals::Decoded(cfg))),
+        #[flatten]
+        backend: Output(signals::BackendLink(cfg)),
         irq: Input(UInt(32)),
-        commit: Output(valid(signals::commit(cfg.width()))),
-        flush: Output(signals::flush(cfg.width())),
-        redirect: Input(signals::flush(cfg.width())),
-        trap_report: Output(valid(signals::trap(cfg.width()))),
+        commit: Output(Valid(signals::Commit(cfg.width()))),
+        redirect: Input(signals::Flush(cfg.width())),
+        trap_report: Output(Valid(signals::Trap(cfg.width()))),
         #[when(cfg.has_f)]
-        fp_trace: Output(valid(signals::fp_trace(cfg))),
+        fp_trace: Output(Valid(signals::FpTrace(cfg))),
     }
 }
 
 #[derive(Clone, Copy)]
 struct Writeback<'a> {
     valid: Value<'a>,
-    bits: Value<'a>,
+    bits: signals::Retire<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -59,45 +59,38 @@ impl Generator for Middle {
         self.0
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
-        let domain = c.domain(io.clock, !io.reset_n);
-        let decoded = Decoupled::bind(io.decoded);
-        let moved = Decoupled::bind(io.moved);
-        let retire = Decoupled::bind(io.retire);
-        let redirect = io.redirect.field("valid");
-        let advance = c.wire("advance", Bool);
-        let idis_valid = domain.reg_init("idisValid", c.uint(0, 1));
-        let idis = domain.reg_enable("idis", decoded.bits, advance);
-        io.mem_offset.connect(idis.field("imm").bits(11, 0));
+        let domain = c.current_domain();
+        let decoded = io.decoded;
+        let moved = io.backend.moved;
+        let retire = io.backend.retire;
+        let redirect = io.redirect.valid;
+        let advance = c.wire(Bool);
+        let idis_valid = domain.reg_init_named("idisValid", c.uint(0, 1));
+        let idis = signals::Decoded::bind(domain.reg_enable(decoded.bits.value(), advance));
+        io.backend.mem_offset.connect(idis.imm.bits(11, 0));
 
         // EX/WB must commit even on the cycle it raises a redirect.
         retire.ready.connect(c.uint(1, 1));
         let wb = Writeback {
-            valid: domain.reg_init("exwbValid", c.uint(0, 1)),
-            bits: domain.reg_enable("exwb", retire.bits, retire.valid),
+            valid: domain.reg_init(c.uint(0, 1)),
+            bits: signals::Retire::bind(domain.reg_enable(retire.bits.value(), retire.valid)),
         };
         wb.valid.connect(retire.valid);
         let fp_ctx = if self.0.has_f {
             Some(FpContext {
-                dirty: c.wire("fpDirty", Bool),
-                fault: domain.reg_init("fpFault", c.uint(0, 1)),
-                fault_epc: idis.field("pc"),
+                dirty: c.wire(Bool),
+                fault: domain.reg_init(c.uint(0, 1)),
+                fault_epc: idis.pc,
             })
         } else {
             None
         };
-        if self.0.has_c {
-            moved.bits.field("is_rvc").connect(idis.field("is_rvc"));
+        if let Some(is_rvc) = moved.bits.is_rvc {
+            is_rvc.connect(idis.is_rvc.expect("compressed instruction flag"));
         }
-        let csr = retire::writeback(
-            domain,
-            io,
-            retire,
-            wb,
-            idis.field("csr_code"),
-            fp_ctx,
-            self.0.has_c,
-        );
+        let csr = retire::writeback(domain, io, wb, idis.csr_code, fp_ctx, self.0.has_c);
         let ready = issue::assemble(
             domain,
             io,
@@ -113,36 +106,15 @@ impl Generator for Middle {
         decoded.ready.connect(advance);
         idis_valid.connect(!redirect & (decoded.valid | (idis_valid & !ready)));
         moved.valid.connect(idis_valid & !redirect & ready);
-        if rtl_common::stat::active() {
-            let stats = rtl_common::stat::StatScope::root()
-                .child("core")
-                .child("middle");
-            let region = rtl_common::stat::StatRegion::new("throughput", "Retire throughput");
-            for (name, event, doc) in [
-                ("cycle", c.uint(1, 1), "core clock cycles"),
-                (
-                    "inst_commit",
-                    io.commit.field("valid"),
-                    "retired instructions",
+        stats! {
+            core.middle.throughput("Retire throughput") {
+                cycle("core clock cycles") => c.uint(1, 1),
+                inst_commit("retired instructions") => io.commit.valid,
+                flush("cycles a redirect cancels younger instructions") => redirect,
+                ipc("instructions per cycle") => rule(
+                    "stat_core_middle_inst_commit / stat_core_middle_cycle", "", 4,
                 ),
-                (
-                    "flush",
-                    redirect,
-                    "cycles a redirect cancels younger instructions",
-                ),
-            ] {
-                stats
-                    .stat(c, io.clock, io.reset_n, name, &region, doc)
-                    .inc(event);
             }
-            stats.rule(
-                "ipc",
-                "stat_core_middle_inst_commit / stat_core_middle_cycle",
-                &region,
-                "",
-                4,
-                "instructions per cycle",
-            );
         }
     }
 }

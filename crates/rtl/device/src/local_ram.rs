@@ -1,9 +1,10 @@
 use nzea::{
-    Circuit, Decoupled, Generator,
+    Circuit, Generator,
     Type::{Bool, Clock, UInt},
     interface, when,
 };
 use rtl_common::arith::ceil_log2;
+use rtl_common::fabric::{LiteBus, LiteBusShape};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalRamParameter {
@@ -45,9 +46,11 @@ impl LocalRamParameter {
 
 interface! {
     pub struct LocalRamIo(p: LocalRamParameter) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
-        bus: Input(rtl_common::signals::lite_bus(p.width, p.user_width, p.id_width, true)),
+        bus: Input(LiteBus(LiteBusShape::new(p.width, p.user_width, p.id_width, true))),
     }
 }
 
@@ -79,9 +82,10 @@ impl Generator for LocalRam {
         self.module_name().into()
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        let domain = c.domain(io.clock, !io.reset_n);
+        let domain = c.current_domain();
         let width = p.width;
         let word_bytes = width / 8;
         let depth = p.bytes / word_bytes;
@@ -90,38 +94,37 @@ impl Generator for LocalRam {
         let word_addr_bits = addr_bits - offset_bits;
 
         let ram = domain.sync_read_mem("ram", depth, UInt(8).vector(word_bytes));
-        let req = Decoupled::bind(io.bus.field("req"));
-        let resp = Decoupled::bind(io.bus.field("resp"));
-        let valid = domain.reg_init("valid", c.uint(0, 1));
-        let write = domain.reg("write", Bool);
-        let user = domain.reg("user", UInt(p.user_width));
-        let id = domain.reg("id", UInt(p.id_width));
-        let held_address = domain.reg("heldAddress", UInt(word_addr_bits));
+        let LiteBus { req, resp } = *io.bus;
+        let valid = domain.reg_init(c.uint(0, 1));
+        let write = domain.reg(Bool);
+        let user = domain.reg(UInt(p.user_width));
+        let id = domain.reg(UInt(p.id_width));
+        let held_address = domain.reg(UInt(word_addr_bits));
 
-        let address = req.bits.field("addr").bits(addr_bits - 1, offset_bits);
+        let address = req.bits.addr.bits(addr_bits - 1, offset_bits);
         let ready = io.reset_n & (!valid | resp.ready);
         let fire = req.valid & ready;
         let ram_addr = fire.mux(address, held_address);
         let read_data = ram.reader.read(ram_addr, c.uint(1, 1));
 
-        let data = c.wire("ramData", UInt(8).vector(word_bytes));
-        let mask = c.wire("ramMask", Bool.vector(word_bytes));
-        let wdata = req.bits.field("wdata");
-        let wstrb = req.bits.field("wstrb");
+        let data = c.wire(UInt(8).vector(word_bytes));
+        let mask = c.wire(Bool.vector(word_bytes));
+        let wdata = req.bits.wdata();
+        let wstrb = req.bits.wstrb();
         for lane in 0..word_bytes {
             let lo = lane * 8;
             data.index(lane).connect(wdata.bits(lo + 7, lo));
             mask.index(lane).connect(wstrb.bit(lane));
         }
         ram.writer
-            .write_masked(ram_addr, data, fire & req.bits.field("wen"), mask);
+            .write_masked(ram_addr, data, fire & req.bits.wen(), mask);
 
-        when(ready, || valid.connect(req.valid));
-        when(fire, || {
+        when!(ready => valid.connect(req.valid));
+        when!(fire => {
             held_address.connect(address);
-            write.connect(req.bits.field("wen"));
-            user.connect(req.bits.field("user"));
-            id.connect(req.bits.field("id"));
+            write.connect(req.bits.wen());
+            user.connect(req.bits.user);
+            id.connect(req.bits.id);
         });
 
         let read_word = (0..word_bytes)
@@ -133,9 +136,9 @@ impl Generator for LocalRam {
         req.ready.connect(ready);
         resp.valid.connect(valid);
         resp.bits
-            .field("data")
+            .data
             .connect(write.mux(c.uint(0, width), read_word));
-        resp.bits.field("user").connect(user);
-        resp.bits.field("id").connect(id);
+        resp.bits.user.connect(user);
+        resp.bits.id.connect(id);
     }
 }

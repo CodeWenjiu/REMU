@@ -7,7 +7,13 @@ use serde_json::json;
 
 use super::plot::{self, Val};
 
-pub(crate) fn run_diff(json: bool, args: &crate::command::DiffArgs) -> Result<(), WaveError> {
+pub fn diff(
+    json: bool,
+    args: &crate::command::DiffArgs,
+    resolver_a: Option<&dyn crate::Resolver>,
+    resolver_b: Option<&dyn crate::Resolver>,
+    module: Option<&str>,
+) -> Result<(), WaveError> {
     let (bindings, outputs) = Bindings::program(&args.event, args.script.as_deref(), &args.eval)?;
     if args.signals.is_empty() && outputs.is_empty() {
         return Err(WaveError::Parse(
@@ -15,32 +21,31 @@ pub(crate) fn run_diff(json: bool, args: &crate::command::DiffArgs) -> Result<()
         ));
     }
 
-    let queries = outputs
-        .iter()
-        .map(|name| Query::compile(name, &bindings))
-        .collect::<Result<Vec<_>, _>>()?;
-    if queries.iter().any(Query::is_summary) {
-        return Err(WaveError::Parse(
-            "diff expects events or ordered rows; evaluate reductions with eval".into(),
-        ));
-    }
     let mut wav_a = crate::load_waveform(&args.wave_a)?;
     let mut wav_b = crate::load_waveform(&args.wave_b)?;
-
-    let mut refs: Vec<_> = args
-        .signals
-        .iter()
-        .map(|name| (None, name.clone()))
-        .collect();
-    for q in &queries {
-        q.collect_refs(&mut refs);
-    }
-    let prepare = |wav: &mut wellen::simple::Waveform| -> Result<_, WaveError> {
+    let prepare = |wav: &mut wellen::simple::Waveform,
+                   resolver: Option<&dyn crate::Resolver>|
+     -> Result<_, WaveError> {
         let scope = match &args.scope {
             Some(s) => s.clone(),
             None => super::hierarchy::top_scope(wav.hierarchy())?,
         };
-        let name_to_sref = bindings.resolve(wav, &scope, refs.clone())?;
+        let mut bindings = bindings.clone();
+        bindings.bind(wav.hierarchy(), &scope, resolver, module)?;
+        let queries = outputs
+            .iter()
+            .map(|name| Query::compile(name, &bindings))
+            .collect::<Result<Vec<_>, _>>()?;
+        if queries.iter().any(Query::is_summary) {
+            return Err(WaveError::Parse(
+                "diff expects events or ordered rows; evaluate reductions with eval".into(),
+            ));
+        }
+        let mut refs = args.signals.clone();
+        for q in &queries {
+            q.collect_refs(&mut refs);
+        }
+        let name_to_sref = bindings.resolve(wav, &scope, refs)?;
         let cycles = crate::cycle::build_cycles(wav, &scope, Some("clock"), false)?;
         Ok((
             scope,
@@ -48,10 +53,11 @@ pub(crate) fn run_diff(json: bool, args: &crate::command::DiffArgs) -> Result<()
                 name_to_sref,
                 cycles: cycles.into(),
             },
+            queries,
         ))
     };
-    let (scope_path, prep_a) = prepare(&mut wav_a)?;
-    let (scope_b, prep_b) = prepare(&mut wav_b)?;
+    let (scope_path, prep_a, queries_a) = prepare(&mut wav_a, resolver_a)?;
+    let (scope_b, prep_b, queries_b) = prepare(&mut wav_b, resolver_b)?;
     let win_a = plot::slice_cycles(&prep_a.cycles, args.cycles.clone())?;
     let win_b = plot::slice_cycles(&prep_b.cycles, args.cycles.clone())?;
 
@@ -116,17 +122,17 @@ pub(crate) fn run_diff(json: bool, args: &crate::command::DiffArgs) -> Result<()
     let mut left = Evaluator::bind(offset(&prep_a), &win_a, &wav_a, &prep_a.name_to_sref);
     let mut right = Evaluator::bind(offset(&prep_b), &win_b, &wav_b, &prep_b.name_to_sref);
     let mut sequences = Vec::new();
-    for q in queries.iter().filter(|q| !q.is_event()) {
+    let pairs = queries_a.iter().zip(&queries_b);
+    for (q, other) in pairs.clone().filter(|(q, _)| !q.is_event()) {
         let mut a = q.evaluate(&mut left);
-        let mut b = q.evaluate(&mut right);
+        let mut b = other.evaluate(&mut right);
         sequences.push(compare_rows(q, a.rows(&left), b.rows(&right)));
     }
-    let evals: Vec<EvalOutcome> = queries
-        .iter()
-        .filter(|q| q.is_event())
-        .map(|q| {
+    let evals: Vec<EvalOutcome> = pairs
+        .filter(|(q, _)| q.is_event())
+        .map(|(q, other)| {
             let ba = matches_to_bool(left.events(&q.event).iter(), n);
-            let bb = matches_to_bool(right.events(&q.event).iter(), n);
+            let bb = matches_to_bool(right.events(&other.event).iter(), n);
             let first = (0..n).find(|&ci| ba[ci] != bb[ci]);
             Ok(EvalOutcome {
                 expr: q.name.clone(),

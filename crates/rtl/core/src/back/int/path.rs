@@ -1,122 +1,70 @@
 use super::{
     Alu, AluStyle, Bru, BruOp, Sysu, SysuOp,
-    alu::AluInput,
-    bru::BruInput,
-    div::{Div, DivInput},
-    mul::{Mul, MulInput},
-    sysu::{CSR_WIDTH, SysuInput, SysuIo},
+    div::Div,
+    mul::Mul,
+    sysu::{CSR_WIDTH, SysuIo},
 };
 use crate::{CoreConfig, CorePolicy, Xlen, signals};
 use nzea::{
-    Circuit, Field, Generator,
-    Type::{self, Bool, Bundle, Clock, UInt},
-    Value, interface, sum_matches, valid, when,
+    Circuit, Generator,
+    Type::{Bool, Clock, UInt},
+    Value, bundle, interface, sum_matches, when,
 };
 
 const TAG_WIDTH: u32 = 2;
-const PHT_WIDTH: u32 = 2;
 
-fn int_face(xlen: Xlen) -> Type {
-    let width = xlen.width();
-    let slot = Bundle(vec![
-        Field::aligned("pc", UInt(width)),
-        Field::aligned("next_pc", UInt(width)),
-        Field::aligned("pht_count", UInt(PHT_WIDTH)),
-        Field::aligned("backend", Bool),
-        Field::aligned("op", UInt(Alu(xlen).op_width() + TAG_WIDTH)),
-        Field::aligned("rd_index", UInt(5)),
-        Field::aligned("jalr_pop", Bool),
-        Field::aligned("csr_type", UInt(CSR_WIDTH)),
-        Field::aligned("src", UInt(width).vector(3)),
-    ]);
-    let issue = Bundle(vec![
-        Field::aligned("valid", Bool),
-        Field::aligned("first", Bool),
-        Field::aligned("bits", slot),
-    ]);
-    let result = Bundle(vec![
-        Field::aligned("data", UInt(width)),
-        Field::aligned("next_pc", UInt(width)),
-        Field::aligned("csr_type", UInt(CSR_WIDTH)),
-        Field::aligned("csr_data", UInt(width)),
-        Field::aligned("is_mmio", Bool),
-        Field::aligned("is_mret", Bool),
-    ]);
-    let offer = Bundle(vec![
-        Field::aligned("csr_type", UInt(CSR_WIDTH)),
-        Field::aligned("data", UInt(width)),
-    ]);
-    Bundle(vec![
-        Field::aligned("issue", issue),
-        Field::flipped("done", Bool),
-        Field::flipped("result", result),
-        Field::flipped("csr_offer", valid(offer)),
-    ])
+bundle! {
+    pub struct CsrOffer(width: u32) {
+        csr_type: UInt(CSR_WIDTH),
+        data: UInt(width),
+    }
 }
 
-fn config_face(cfg: CoreConfig, queued: bool) -> Type {
-    let width = cfg.width();
-    let issue = Bundle(vec![
-        Field::aligned("valid", Bool),
-        Field::aligned("first", Bool),
-        Field::aligned("bits", signals::moved(cfg)),
-    ]);
-    let offer = Bundle(vec![
-        Field::aligned("csr_type", UInt(CSR_WIDTH)),
-        Field::aligned("data", UInt(width)),
-    ]);
-    let mut fields = vec![
-        Field::aligned("issue", issue),
-        Field::flipped("done", Bool),
-        Field::flipped("result", signals::result(width)),
-        Field::flipped("csr_offer", valid(offer)),
-    ];
-    if queued {
-        fields.push(super::long::port(width, cfg.policy.lsq_depth));
+bundle! {
+    pub struct IntFace(width: u32, op_width: u32, has_c: bool, depth: u32) {
+        issue: signals::Issue(width, op_width, has_c),
+        done: Flipped(Bool),
+        result: Flipped(signals::ExecResult(width)),
+        csr_offer: Flipped(Valid(CsrOffer(width))),
+        #[when(depth > 0)]
+        long: super::long::LongPort(width, depth),
     }
-    Bundle(fields)
 }
 
 interface! {
     pub struct IntPathIo(xlen: Xlen) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
-        path: Input(int_face(xlen)),
+        path: Input(IntFace(xlen.width(), Alu(xlen).op_width() + TAG_WIDTH, false, 0)),
         mem_drained: Input(Bool),
-        redirect: Output(Bundle(vec![
-            Field::aligned("valid", Bool),
-            Field::aligned("next_pc", UInt(xlen.width())),
-        ])),
-        bp_update: Output(valid(Bundle(vec![
-            Field::aligned("pc", UInt(xlen.width())),
-            Field::aligned("taken", Bool),
-            Field::aligned("target", UInt(xlen.width())),
-            Field::aligned("pht_count", UInt(PHT_WIDTH)),
-        ]))),
+        redirect: Output(signals::Flush(xlen.width())),
+        bp_update: Output(Valid(signals::BpUpdate(xlen.width(), None))),
     }
 }
 
 interface! {
     pub(in crate::back) struct IntPathConfigIo(cfg: CoreConfig, queued: bool) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
-        path: Input(config_face(cfg, queued)),
+        path: Input(IntFace(cfg.width(), cfg.op_width(), cfg.has_c, if queued { cfg.policy.lsq_depth } else { 0 })),
         mem_drained: Input(Bool),
-        redirect: Output(signals::flush(cfg.width())),
-        bp_update: Output(signals::bp_update(cfg)),
-        resolution: Output(valid(Bool)),
+        redirect: Output(signals::Flush(cfg.width())),
+        #[flatten]
+        feedback: Output(signals::BranchFeedback(cfg)),
     }
 }
 
 #[derive(Clone, Copy)]
 struct PathIo<'a> {
-    clock: Value<'a>,
-    reset_n: Value<'a>,
-    path: Value<'a>,
+    path: IntFace<'a>,
     mem_drained: Value<'a>,
-    redirect: Value<'a>,
-    bp_update: Value<'a>,
-    resolution: Option<Value<'a>>,
+    redirect: signals::Flush<'a>,
+    bp_update: signals::Update<'a>,
+    resolution: Option<nzea::Valid<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -127,26 +75,26 @@ struct PathShape {
     tag_width: u32,
     has_m: bool,
     queued: bool,
-    has_c: bool,
     has_f: bool,
 }
 
+#[nzea::named]
 fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
-    let domain = c.domain(io.clock, !io.reset_n);
+    let domain = c.current_domain();
     let width = shape.xlen.width();
     let payload = shape.payload;
     let tag_width = shape.tag_width;
-    let issue = io.path.field("issue");
-    let issue_valid = issue.field("valid");
-    let issue_first = issue.field("first");
-    let slot = issue.field("bits");
-    let pc = slot.field("pc");
-    let predicted = slot.field("next_pc");
-    let csr = slot.field("csr_type");
-    let src = slot.field("src");
+    let issue = io.path.issue;
+    let issue_valid = issue.valid;
+    let issue_first = issue.first;
+    let slot = issue.bits;
+    let pc = slot.pc;
+    let predicted = slot.next_pc;
+    let csr = slot.csr_type;
+    let src = slot.src;
     let a = src.index(0);
     let b = src.index(1);
-    let op = slot.field("op");
+    let op = slot.op;
     let tag = op.bits(payload + tag_width - 1, payload);
     let is_alu = tag.eq_uint(0);
     let is_bru = tag.eq_uint(1);
@@ -162,16 +110,16 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     };
     let is_sysu = tag.eq_uint(if shape.has_m { 4 } else { 2 });
     let resolved = (issue_valid & issue_first & is_bru).node("branchResolved");
-    let step = if shape.has_c {
-        slot.field("is_rvc").mux(c.uint(2, width), c.uint(4, width))
+    let step = if let Some(is_rvc) = slot.is_rvc {
+        is_rvc.mux(c.uint(2, width), c.uint(4, width))
     } else {
         c.uint(4, width)
     };
     let fall = (pc + step).bits(width - 1, 0);
     let early = shape.xlen == Xlen::Rv32 && shape.policy.alu == AluStyle::Carry;
     let unit = Alu(shape.xlen).with_style(shape.policy.alu);
-    let alu = unit.instantiate(c, "alu");
-    let alu_in = AluInput::bind(alu.input);
+    let alu = unit.instantiate(c);
+    let alu_in = alu.input;
     let alu_op = op.bits(payload - 1, 0);
     // Clearing the RV32 opcode suppresses data without suppressing the JALR adder.
     alu_in.op.connect(if early {
@@ -182,8 +130,8 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     alu_in.a.connect(a);
     alu_in.b.connect(b);
 
-    let bru = Bru(shape.xlen).instantiate(c, "bru");
-    let bru_in = BruInput::bind(bru.input);
+    let bru = Bru(shape.xlen).instantiate(c);
+    let bru_in = bru.input;
     bru_in.op.connect(op.bits(BruOp::WIDTH - 1, 0));
     bru_in.base.connect(pc);
     bru_in.offset.connect(b);
@@ -195,30 +143,28 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
         .fall_mismatch
         .connect(!sum_matches("fallMatch", pc, step, predicted, 0));
     bru_in.jalr_sum.connect(alu.sum);
-    io.redirect
-        .field("valid")
-        .connect(resolved & bru.mispredict);
-    io.redirect.field("next_pc").connect(bru.next_pc);
+    io.redirect.valid.connect(resolved & bru.mispredict);
+    io.redirect.next_pc.connect(bru.next_pc);
     let jal = BruOp::Jal.is_set(bru_in.op);
     let jalr = BruOp::Jalr.is_set(bru_in.op);
-    let rd = slot.field("rd_index");
+    let rd = slot.rd_index;
     let push = (jal | jalr) & (rd.eq_uint(1) | rd.eq_uint(5));
-    let pop = jalr & slot.field("jalr_pop");
+    let pop = jalr & slot.jalr_pop;
     if rtl_common::stat::active() {
         let stats = rtl_common::stat::StatScope::root()
             .child("core")
             .child("back")
             .child("int");
         let region = rtl_common::stat::StatRegion::new("bp", "Branch prediction");
-        let counter =
-            |name: &str, doc: &str| stats.stat(c, io.clock, io.reset_n, name, &region, doc);
-        let branch = counter("bp_branch", "resolved branches");
-        let taken = counter("bp_taken", "resolved branches that were taken");
-        let missed = counter("bp_mispred", "branches whose prediction was wrong");
+        let count = |name: &str, event, doc: &str| stats.count(name, event, &region, doc);
         let miss = resolved & bru.mispredict;
-        branch.inc(resolved);
-        taken.inc(resolved & bru.taken);
-        missed.inc(miss);
+        let branch = count("bp_branch", resolved, "resolved branches");
+        let taken = count(
+            "bp_taken",
+            resolved & bru.taken,
+            "resolved branches that were taken",
+        );
+        let missed = count("bp_mispred", miss, "branches whose prediction was wrong");
         for (name, matches) in [
             ("conditional", !jal & !jalr),
             ("jal", jal & !push),
@@ -227,13 +173,16 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
             ("return", pop & !push),
             ("coroutine", pop & push),
         ] {
-            counter(&format!("bp_{name}"), &format!("resolved {name} transfers"))
-                .inc(resolved & matches);
-            counter(
+            count(
+                &format!("bp_{name}"),
+                resolved & matches,
+                &format!("resolved {name} transfers"),
+            );
+            count(
                 &format!("bp_{name}_mispred"),
+                miss & matches,
                 &format!("mispredicted {name} transfers"),
-            )
-            .inc(miss & matches);
+            );
         }
         let total = branch.name();
         stats.rule(
@@ -256,7 +205,7 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
 
     let sysu = SysuIo::instance(&c.instance("sysu", &Sysu(shape.xlen).define_for(c, shape.has_f)));
     let sys_op = op.bits(SysuOp::WIDTH - 1, 0);
-    let sys_in = SysuInput::bind(sysu.input);
+    let sys_in = sysu.input;
     sys_in.op.connect(sys_op);
     sys_in.rs1.connect(a);
     sys_in.old.connect(b);
@@ -269,20 +218,16 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     let (serial_done, mul_data, div_data) = if shape.has_m {
         let mul_unit = Mul(shape.xlen, shape.policy.mul);
         let mul_op_width = mul_unit.op_width();
-        let mul = mul_unit.instantiate(c, "mul");
-        mul.clock.connect(io.clock);
-        mul.reset_n.connect(io.reset_n);
-        let mul_in = MulInput::bind(mul.input);
+        let mul = mul_unit.instantiate(c);
+        let mul_in = mul.input;
         mul_in.a.connect(a);
         mul_in.b.connect(b);
         mul_in.op.connect(op.bits(mul_op_width - 1, 0));
 
         let div_unit = Div(shape.xlen, shape.policy.div);
         let div_op_width = div_unit.op_width();
-        let div = div_unit.instantiate(c, "div");
-        div.clock.connect(io.clock);
-        div.reset_n.connect(io.reset_n);
-        let div_in = DivInput::bind(div.input);
+        let div = div_unit.instantiate(c);
+        let div_in = div.input;
         div_in.a.connect(a);
         div_in.b.connect(b);
         div_in.op.connect(op.bits(div_op_width - 1, 0));
@@ -292,7 +237,7 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
         if shape.queued {
             super::long::schedule(
                 domain,
-                io.path.field("long"),
+                *io.path.long.expect("queued integer path"),
                 shape.policy.mul,
                 mul,
                 div,
@@ -314,16 +259,16 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     let single_cycle = is_alu | is_bru | is_sysu;
     let fast_done = single_cycle & (!fence | io.mem_drained);
     let done = if shape.has_m && !shape.queued {
-        let serial_held = domain.reg_init("serialHeld", zero_bit);
-        when(issue_first | !issue_valid, || serial_held.connect(zero_bit));
-        when(serial_done, || serial_held.connect(one_bit));
+        let serial_held = domain.reg_init(zero_bit);
+        when!(issue_first | !issue_valid => serial_held.connect(zero_bit));
+        when!(serial_done => serial_held.connect(one_bit));
         issue_valid & (fast_done | serial_done | (serial_held & !issue_first))
     } else {
         issue_valid & fast_done
     };
-    io.path.field("done").connect(done);
+    io.path.done.connect(done);
 
-    let result = io.path.field("result");
+    let result = io.path.result;
     let other = if shape.has_m && !shape.queued {
         is_mul.mux(mul_data, is_div.mux(div_data, is_sysu.mux(b, fall)))
     } else {
@@ -334,58 +279,46 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     } else {
         is_alu.mux(alu.data, other)
     };
-    result.field("data").connect(data);
+    result.data.connect(data);
     result
-        .field("next_pc")
+        .next_pc
         .connect((is_bru & bru.taken).mux(bru.target, fall));
     let write = is_sysu & sysu.write;
     result
-        .field("csr_type")
+        .csr_type
         .connect(write.mux(csr, c.uint(0, CSR_WIDTH)));
-    result.field("csr_data").connect(write.mux(sysu.data, zero));
-    result.field("is_mmio").connect(c.uint(0, 1));
-    result.field("is_mret").connect(is_sysu & sysu.mret);
-    let offer = io.path.field("csr_offer");
-    offer.field("valid").connect(is_sysu & sysu.leaves);
-    offer.field("bits").field("csr_type").connect(csr);
-    offer.field("bits").field("data").connect(sysu.data);
+    result.csr_data.connect(write.mux(sysu.data, zero));
+    result.is_mmio.connect(c.uint(0, 1));
+    result.is_mret.connect(is_sysu & sysu.mret);
+    let offer = io.path.csr_offer;
+    offer.valid.connect(is_sysu & sysu.leaves);
+    offer.bits.csr_type.connect(csr);
+    offer.bits.data.connect(sysu.data);
 
-    let update = domain.reg_init("updateValid", c.uint(0, 1));
+    let update = domain.reg_init(c.uint(0, 1));
     update.connect(resolved);
-    io.bp_update.field("valid").connect(update);
-    let bits = io.bp_update.field("bits");
+    io.bp_update.valid.connect(update);
+    let bits = io.bp_update.bits;
     let conditional = !(jal | jalr);
     if let Some(direction) = io.resolution {
-        direction.field("valid").connect(resolved & conditional);
-        direction.field("bits").connect(bru.taken);
+        direction.valid.connect(resolved & conditional);
+        direction.bits.connect(bru.taken);
     }
-    if shape
-        .policy
-        .bpu
-        .is_some_and(|b| b.target_policy != crate::TargetPolicy::Shared)
-    {
-        bits.field("conditional").connect(domain.reg_enable(
-            "updateConditional",
-            conditional,
-            resolved,
-        ));
+    if let Some(port) = bits.conditional {
+        port.connect(domain.reg_enable(conditional, resolved));
     }
-    if shape.policy.bpu.and_then(|b| b.ras_depth).is_some() {
-        bits.field("push")
-            .connect(domain.reg_enable("updatePush", push, resolved));
-        bits.field("pop")
-            .connect(domain.reg_enable("updatePop", pop, resolved));
-        bits.field("link")
-            .connect(domain.reg_enable("updateLink", fall, resolved & push));
+    if let (Some(push_out), Some(pop_out), Some(link)) = (bits.push, bits.pop, bits.link) {
+        push_out.connect(domain.reg_enable(push, resolved));
+        pop_out.connect(domain.reg_enable(pop, resolved));
+        link.connect(domain.reg_enable(fall, resolved & push));
     }
-    for (field, name, data) in [
-        ("pc", "updatePc", pc),
-        ("taken", "updateTaken", bru.taken),
-        ("target", "updateTarget", bru.target),
-        ("pht_count", "updateCount", slot.field("pht_count")),
+    for (field, data) in [
+        (bits.pc, pc),
+        (bits.taken, bru.taken),
+        (bits.target, bru.target),
+        (bits.pht_count, slot.pht_count),
     ] {
-        bits.field(field)
-            .connect(domain.reg_enable(name, data, resolved));
+        field.connect(domain.reg_enable(data, resolved));
     }
 }
 
@@ -416,11 +349,9 @@ impl Generator for IntPath {
         architecture(
             c,
             PathIo {
-                clock: io.clock,
-                reset_n: io.reset_n,
-                path: io.path,
+                path: *io.path,
                 mem_drained: io.mem_drained,
-                redirect: io.redirect,
+                redirect: *io.redirect,
                 bp_update: io.bp_update,
                 resolution: None,
             },
@@ -431,7 +362,6 @@ impl Generator for IntPath {
                 tag_width: TAG_WIDTH,
                 has_m: false,
                 queued: false,
-                has_c: false,
                 has_f: false,
             },
         );
@@ -456,13 +386,11 @@ impl Generator for ConfiguredIntPath {
         architecture(
             c,
             PathIo {
-                clock: io.clock,
-                reset_n: io.reset_n,
-                path: io.path,
+                path: *io.path,
                 mem_drained: io.mem_drained,
-                redirect: io.redirect,
-                bp_update: io.bp_update,
-                resolution: Some(io.resolution),
+                redirect: *io.redirect,
+                bp_update: io.feedback.bp_update,
+                resolution: Some(*io.feedback.resolution),
             },
             PathShape {
                 xlen: self.cfg.xlen,
@@ -471,7 +399,6 @@ impl Generator for ConfiguredIntPath {
                 tag_width: self.cfg.op_width() - payload,
                 has_m: self.cfg.has_m,
                 queued: self.queued,
-                has_c: self.cfg.has_c,
                 has_f: self.cfg.has_f,
             },
         );

@@ -1,7 +1,7 @@
 use super::{
     BpuConfig, Direction, TargetPolicy,
     btb::{Btb, index_of},
-    reg_next, reg_next_init, reset_pc, tage,
+    reset_pc, tage,
 };
 use crate::{CoreConfig, signals};
 use nzea::{
@@ -12,14 +12,16 @@ use nzea::{
 
 interface! {
     pub(super) struct BpuIo(cfg: CoreConfig, geometry: BpuConfig) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
         lookup_pc: Input(UInt(cfg.width())),
         advance: Input(Bool),
         fall_through: Input(UInt(cfg.width())),
         pred_next_pc: Output(UInt(cfg.width())),
         pred_count: Output(UInt(2)),
-        update: Input(signals::bp_update(cfg)),
+        update: Input(Valid(signals::BpUpdate(cfg.width(), cfg.policy.bpu))),
         ras_clear: Input(Bool),
         speculative_history: Input(UInt(geometry.direction.history_bits().max(1))),
         training: Input(UInt(geometry.direction.evidence_bits().max(1))),
@@ -38,29 +40,30 @@ impl Generator for Bpu {
         (self.0, self.1)
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let cfg = self.1;
-        let domain = c.domain(io.clock, !io.reset_n);
+        let domain = c.current_domain();
         let zero = c.uint(0, 1);
-        let valid = io.update.field("valid");
-        let bits = io.update.field("bits");
-        let taken = bits.field("taken");
-        let pc = bits.field("pc");
-        let count = bits.field("pht_count");
+        let valid = io.update.valid;
+        let bits = io.update.bits;
+        let taken = bits.taken;
+        let pc = bits.pc;
+        let count = bits.pht_count;
         let jump = if cfg.target_policy == TargetPolicy::Shared {
             zero
         } else {
-            !bits.field("conditional")
+            !bits
+                .conditional
+                .expect("split targets require the branch kind")
         };
         let train = valid & !jump;
         let h = cfg.direction.history_bits();
         let history = if cfg.speculative {
             io.speculative_history
         } else if h > 0 {
-            let resolved = domain.reg_init("resolved", c.uint(0, h));
-            when(train, || {
-                resolved.connect(resolved.cat(taken).bits(h - 1, 0))
-            });
+            let resolved = domain.reg_init(c.uint(0, h));
+            when!(train => resolved.connect(resolved.cat(taken).bits(h - 1, 0)));
             resolved
         } else {
             zero
@@ -74,9 +77,7 @@ impl Generator for Bpu {
                 pc
             }
         };
-        let pht = Pht(self.0.width(), cfg).instantiate(c, "pht");
-        pht.clock.connect(io.clock);
-        pht.reset_n.connect(io.reset_n);
+        let pht = Pht(self.0.width(), cfg).instantiate(c);
         pht.lookup_pc.connect(address(io.lookup_pc, history));
         pht.update_valid.connect(train);
         pht.update_pc.connect(address(pc, io.training));
@@ -86,13 +87,13 @@ impl Generator for Bpu {
             Direction::Tage { .. } => {
                 let (lookup, history, base) = if cfg.staged {
                     (
-                        reg_next_init(domain, "taggedPc", reset_pc(c, self.0), io.lookup_pc),
+                        domain.reg_next_init(reset_pc(c, self.0), io.lookup_pc),
                         if cfg.speculative {
                             history
                         } else {
-                            reg_next_init(domain, "taggedHistory", c.uint(0, h), history)
+                            domain.reg_next_init(c.uint(0, h), history)
                         },
-                        reg_next_init(domain, "taggedBase", zero, pht.pred_taken),
+                        domain.reg_next_init(zero, pht.pred_taken),
                     )
                 } else {
                     (io.lookup_pc, history, pht.pred_taken)
@@ -113,10 +114,9 @@ impl Generator for Bpu {
                     },
                 )
             }
-            Direction::GShare { .. } => (
-                pht.pred_taken,
-                reg_next_init(domain, "past", c.uint(0, h), history),
-            ),
+            Direction::GShare { .. } => {
+                (pht.pred_taken, domain.reg_next_init(c.uint(0, h), history))
+            }
             Direction::Bimodal => (pht.pred_taken, zero),
         };
         io.evidence.connect(evidence);
@@ -127,20 +127,18 @@ impl Generator for Bpu {
         } else {
             direction
         };
-        let btb = Btb(self.0, cfg).instantiate(c, "btb");
-        btb.clock.connect(io.clock);
-        btb.reset_n.connect(io.reset_n);
+        let btb = Btb(self.0, cfg).instantiate(c);
         btb.lookup_pc.connect(io.lookup_pc);
         btb.update_valid.connect(valid & taken);
         btb.update_jump.connect(jump);
         btb.update_pc.connect(pc);
-        btb.update_target.connect(bits.field("target"));
+        btb.update_target.connect(bits.target);
         let use_target = (fast | btb.pred_jump) & btb.pred_hit;
         let stack = cfg
             .ras_depth
             .map(|depth| super::ras::stack(domain, depth, io.update, io.ras_clear));
         btb.update_pop.connect(if stack.is_some() {
-            bits.field("pop")
+            bits.pop.expect("RAS requires a pop indication")
         } else {
             zero
         });
@@ -156,7 +154,7 @@ impl Generator for Bpu {
             }
         };
         btb.ahead_index.connect(if cfg.ahead {
-            let current = reg_next_init(domain, "current", reset_pc(c, self.0), io.lookup_pc);
+            let current = domain.reg_next_init(reset_pc(c, self.0), io.lookup_pc);
             io.advance.mux(select(btb.pred_index, true), index(current))
         } else {
             c.uint(0, n)
@@ -169,7 +167,9 @@ impl Generator for Bpu {
 
 interface! {
     struct PhtIo(w: u32) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
         lookup_pc: Input(UInt(w)),
         pred_taken: Output(Bool),
@@ -191,29 +191,30 @@ impl Generator for Pht {
         self.0
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let entries = self.1.entries;
         let index_bits = entries.ilog2();
-        let domain = c.domain(io.clock, !io.reset_n);
+        let domain = c.current_domain();
         let zero = c.uint(0, 2);
         let one = c.uint(1, 2);
         let max = c.uint(3, 2);
         let count = io.update_count;
         let up = count.eq(max).mux(max, (count + one).bits(1, 0));
         let down = count.eq(zero).mux(zero, (count - one).bits(1, 0));
-        let w_en = reg_next_init(domain, "wEn", c.uint(0, 1), io.update_valid);
-        let w_addr = reg_next(domain, "wAddr", io.update_pc.bits(index_bits + 1, 2));
-        let w_data = reg_next(domain, "wData", io.update_taken.mux(up, down));
+        let w_en = domain.reg_next_init(c.uint(0, 1), io.update_valid);
+        let w_addr = domain.reg_next(io.update_pc.bits(index_bits + 1, 2));
+        let w_data = domain.reg_next(io.update_taken.mux(up, down));
         let read = io.lookup_pc.bits(index_bits + 1, 2);
         let prediction = if self.1.pht_regs {
             // Delay writes alongside the registered index to preserve read-first timing.
-            let lookup = reg_next_init(domain, "lookup", c.uint(0, index_bits), read);
-            let pending = reg_next_init(domain, "pending", c.uint(0, 1), w_en);
-            let address = reg_next(domain, "address", w_addr);
-            let data = reg_next(domain, "data", w_data);
-            let counters = domain.reg("counters", UInt(2).vector(entries));
-            when(pending, || counters.at(address).connect(data));
-            when(!io.reset_n, || {
+            let lookup = domain.reg_next_init(c.uint(0, index_bits), read);
+            let pending = domain.reg_next_init(c.uint(0, 1), w_en);
+            let address = domain.reg_next(w_addr);
+            let data = domain.reg_next(w_data);
+            let counters = domain.reg(UInt(2).vector(entries));
+            when!(pending => counters.at(address).connect(data));
+            when!(!io.reset_n => {
                 for i in 0..entries {
                     counters.index(i).connect(zero);
                 }
@@ -234,15 +235,17 @@ impl Generator for Pht {
         } else {
             let table = domain.mem("counters", entries, UInt(2));
             table.writer.write(w_addr, w_data, w_en);
-            let row = reg_next(domain, "row", table.reader.read(read, c.uint(1, 1)));
-            let written = domain.reg("written", Bool.vector(entries));
-            when(w_en, || written.at(w_addr).connect(c.uint(1, 1)));
-            when(!io.reset_n, || {
+            let row = domain.reg_next(table.reader.read(read, c.uint(1, 1)));
+            let written = domain.reg(Bool.vector(entries));
+            when!(w_en => written.at(w_addr).connect(c.uint(1, 1)));
+            when!(!io.reset_n => {
                 for i in 0..entries {
                     written.index(i).connect(c.uint(0, 1));
                 }
             });
-            reg_next_init(domain, "readTrained", c.uint(0, 1), written.at(read)).mux(row, zero)
+            domain
+                .reg_next_init(c.uint(0, 1), written.at(read))
+                .mux(row, zero)
         };
         io.pred_taken.connect(prediction.bit(1));
         io.count.connect(prediction);

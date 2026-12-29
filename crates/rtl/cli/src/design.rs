@@ -27,10 +27,18 @@ fn subject(output: &OutputArgs, clock_hz: u32) -> io::Result<()> {
         .ok_or_else(|| invalid("subject requires split output"))?;
     let (modules, stats) = rtl_common::stat::with_stats(|| subject_designs(clock_hz));
     let mut files = String::new();
+    let mut trace: Option<nzea_trace::Trace> = None;
     for (name, design) in modules {
-        output.emit(name, &design)?;
+        output.emit_rtl(name, &design)?;
+        match &mut trace {
+            Some(all) => all.merge(design.trace())?,
+            None => trace = Some(design.trace()),
+        }
         files.push_str(&std::fs::read_to_string(dir.join("filelist.f"))?);
     }
+    trace
+        .ok_or_else(|| invalid("no subject designs"))?
+        .write(dir)?;
     std::fs::write(dir.join("filelist.f"), files)?;
     stats.emit(dir, "BenchTimer")?;
     write_sources(dir, subject_dpi_sources())

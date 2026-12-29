@@ -1,14 +1,14 @@
 use nzea::{
     Circuit, Generator,
     Type::{Bool, Clock},
-    interface,
+    interface, link,
 };
 use nzea_test::simulate;
 use rtl_common::fabric::{
-    AddrRange, AddressMap, BufferPolicy, LiteBusCrossbar, LiteBusRoToRw, LiteBusUserWiden,
-    MasterPort, SlaveKind, SlavePort, buffered_ro,
+    AddrRange, AddressMap, Buffer, BufferPolicy, LiteBus, LiteBusCrossbar, LiteBusRoToRw,
+    LiteBusRoToRwIo, LiteBusShape, LiteBusUserWiden, MasterPort, SlaveKind, SlavePort, buffered_ro,
+    buffered_rw,
 };
-use rtl_common::signals;
 
 fn map() -> AddressMap {
     AddressMap::new(
@@ -106,6 +106,50 @@ fn ro_buffer_slice_backpressure_and_flush() {
 }
 
 #[test]
+fn buffers_inherit_far_bus_names_for_requests_and_responses() {
+    interface! {
+        struct Buses() {
+            clock: Input(Clock),
+            reset: Input(Bool),
+            front: Input(LiteBus(LiteBusShape::ibus(32))),
+            back: Input(LiteBus(LiteBusShape::dbus(32))),
+            read as "fetch": Output(LiteBus(LiteBusShape::ibus(32))),
+            write as "memory": Output(LiteBus(LiteBusShape::dbus(32))),
+        }
+    }
+    let c = Circuit::with_ports("Buffers", &Buses::ports());
+    let io = Buses::bind(&c);
+    let domain = c.domain(io.clock, io.reset);
+    buffered_ro(domain, BufferPolicy::Skid, None, io.front, io.read);
+    buffered_rw(domain, BufferPolicy::Skid, io.back, *io.write);
+    let signals = &c.trace().modules["Buffers"].signals;
+    for name in ["fetch_head_valid", "fetch_wr_ptr", "memory_head_valid"] {
+        assert_eq!(signals[name].rtl, name);
+    }
+    assert_eq!(signals["fetch_slot0.data"].rtl, "fetch_slot0_data");
+    assert_eq!(signals["memory_head.wdata"].rtl, "memory_head_wdata");
+    assert_eq!(c.unique_signal_name("next"), "next");
+    assert!(c.verify());
+}
+
+#[test]
+fn lite_bus_write_fields_follow_the_port_shape() {
+    let design = LiteBusRoToRw::new(32, 4, 2).elaborate();
+    let io = LiteBusRoToRwIo::bind(&design);
+    let read = io.ro.req.bits;
+    let write = io.rw.req.bits;
+    assert_eq!(read.addr.width(), 32);
+    assert!(read.wdata.is_none() && read.wen.is_none() && read.wstrb.is_none());
+    assert_eq!(write.wdata().width(), 32);
+    assert_eq!(write.wen().width(), 1);
+    assert_eq!(write.wstrb().width(), 4);
+    let trace = design.trace();
+    let signals = &trace.modules[LiteBusRoToRw::NAME].signals;
+    assert!(!signals.contains_key("ro.req.bits.wdata"));
+    assert_eq!(signals["rw.req.bits.wdata"].width, 32);
+}
+
+#[test]
 fn ro_to_rw_passes_handshake_and_clears_write_fields() {
     let design = LiteBusRoToRw::new(32, 4, 2).elaborate();
     simulate(&design, LiteBusRoToRw::NAME, RO_TO_RW_TB);
@@ -119,11 +163,13 @@ fn user_widen_pads_request_and_truncates_response() {
 
 interface! {
     struct RoPipeIo(width: u32, user: u32, id: u32) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
         flush: Input(Bool),
-        near: Input(signals::lite_bus(width, user, id, false)),
-        far: Output(signals::lite_bus(width, user, id, false)),
+        near: Input(LiteBus(LiteBusShape::new(width, user, id, false))),
+        far: Output(LiteBus(LiteBusShape::new(width, user, id, false))),
     }
 }
 
@@ -139,16 +185,8 @@ impl Generator for RoPipe {
         (32, 4, 4)
     }
 
-    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
-        let domain = c.domain(io.clock, !io.reset_n);
-        buffered_ro(
-            domain,
-            "roBuffer",
-            self.policy,
-            Some(io.flush),
-            io.near,
-            io.far,
-        );
+    fn architecture<'a>(&self, _: &'a Circuit, io: Self::Io<'a>) {
+        link!(io.far := Buffer::ro(self.policy).flush_on(io.flush) := io.near);
     }
 }
 

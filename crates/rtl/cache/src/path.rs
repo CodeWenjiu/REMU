@@ -3,12 +3,13 @@ use nzea::{
     Type::{Bool, UInt},
     Value, when,
 };
+use rtl_common::fabric::LiteRequest;
 
 use super::config::CacheConfig;
 
 pub(crate) struct QueueInput<'a> {
     pub valid: Value<'a>,
-    pub req: Value<'a>,
+    pub req: nzea::BundleView<'a, LiteRequest<'a>>,
 }
 
 pub(crate) struct SliceIo<'a> {
@@ -21,40 +22,37 @@ pub(crate) struct SliceIo<'a> {
 
 pub(crate) struct Queue<'a> {
     pub head_valid: Value<'a>,
-    pub head_req: Value<'a>,
+    pub head_req: nzea::BundleView<'a, LiteRequest<'a>>,
     pub tail_valid: Value<'a>,
-    pub tail_req: Value<'a>,
+    pub tail_req: nzea::BundleView<'a, LiteRequest<'a>>,
     pub stage_valid: Value<'a>,
     pub stage_rows: Vec<Value<'a>>,
     pub stage_vd: Vec<Value<'a>>,
-    pub stage_req: Value<'a>,
+    pub stage_req: nzea::BundleView<'a, LiteRequest<'a>>,
     pub stage_decided: Value<'a>,
 }
 
 impl<'a> Queue<'a> {
+    #[nzea::named]
     pub(crate) fn new(
         domain: Domain<'a>,
-        name: &str,
         cfg: &CacheConfig,
         addr_width: u32,
         req_ty: nzea::Type,
     ) -> Self {
+        let _scope = domain.circuit().name_scope("queue");
         let ways = cfg.ways;
         let row_width = cfg.row_width(addr_width);
         let zero = domain.circuit().uint(0, 1);
-        let head_valid = domain.reg_init(&format!("{name}HeadValid"), zero);
-        let head_req = domain.reg(&format!("{name}HeadReq"), req_ty.clone());
-        let tail_valid = domain.reg_init(&format!("{name}TailValid"), zero);
-        let tail_req = domain.reg(&format!("{name}TailReq"), req_ty.clone());
-        let stage_valid = domain.reg_init(&format!("{name}StageValid"), zero);
-        let stage_rows: Vec<Value<'a>> = (0..ways)
-            .map(|w| domain.reg(&format!("{name}StageRow{w}"), UInt(row_width)))
-            .collect();
-        let stage_vd: Vec<Value<'a>> = (0..ways)
-            .map(|w| domain.reg(&format!("{name}StageVd{w}"), Bool))
-            .collect();
-        let stage_req = domain.reg(&format!("{name}StageReq"), req_ty);
-        let stage_decided = domain.reg_init(&format!("{name}StageDecided"), zero);
+        let head_valid = domain.reg_init(zero);
+        let head_req = LiteRequest::view(domain.reg(req_ty.clone()));
+        let tail_valid = domain.reg_init(zero);
+        let tail_req = LiteRequest::view(domain.reg(req_ty.clone()));
+        let stage_valid = domain.reg_init_named("queueStageValid", zero);
+        let stage_rows: Vec<Value<'a>> = (0..ways).map(|_| domain.reg(UInt(row_width))).collect();
+        let stage_vd: Vec<Value<'a>> = (0..ways).map(|_| domain.reg(Bool)).collect();
+        let stage_req = LiteRequest::view(domain.reg_named("queueStageReq", req_ty));
+        let stage_decided = domain.reg_init(zero);
         Self {
             head_valid,
             head_req,
@@ -93,48 +91,45 @@ impl<'a> Queue<'a> {
         let accept_fire = in_valid & self.accept(promote);
         let head_from_tail = promote & self.tail_valid;
         let head_from_new = accept_fire & (!self.head_valid | (promote & !self.tail_valid));
-        when(head_from_tail, || {
-            self.head_valid.connect(one);
-            self.head_req.connect(self.tail_req);
-        })
-        .otherwise(|| {
-            when(head_from_new, || {
+        when! {
+            head_from_tail => {
+                self.head_valid.connect(one);
+                self.head_req.connect(self.tail_req);
+            }
+            head_from_new => {
                 self.head_valid.connect(one);
                 self.head_req.connect(in_req);
-            })
-            .otherwise(|| {
-                when(promote, || self.head_valid.connect(zero));
-            });
-        });
+            }
+            promote => self.head_valid.connect(zero),
+        }
 
         let tail_from_new = accept_fire & self.head_valid & (!promote | self.tail_valid);
-        when(tail_from_new, || {
-            self.tail_valid.connect(one);
-            self.tail_req.connect(in_req);
-        })
-        .otherwise(|| {
-            when(promote & self.tail_valid, || self.tail_valid.connect(zero));
-        });
-
-        when(self.stage_settling(), || {
-            self.stage_decided.connect(one);
-        });
-        when(promote, || {
-            self.stage_valid.connect(one);
-            self.stage_decided.connect(zero);
-            self.stage_req.connect(self.head_req);
-            for w in 0..rows.len() {
-                self.stage_rows[w].connect(rows[w]);
-                self.stage_vd[w].connect(vd[w]);
+        when! {
+            tail_from_new => {
+                self.tail_valid.connect(one);
+                self.tail_req.connect(in_req);
             }
-        })
-        .otherwise(|| {
-            when(slot_done, || self.stage_valid.connect(zero));
-        });
+            promote & self.tail_valid => self.tail_valid.connect(zero),
+        }
+
+        when!(self.stage_settling() => self.stage_decided.connect(one));
+        when! {
+            promote => {
+                self.stage_valid.connect(one);
+                self.stage_decided.connect(zero);
+                self.stage_req.connect(self.head_req);
+                for w in 0..rows.len() {
+                    self.stage_rows[w].connect(rows[w]);
+                    self.stage_vd[w].connect(vd[w]);
+                }
+            }
+            slot_done => self.stage_valid.connect(zero),
+        }
     }
 }
 
-pub(crate) fn buffer_slice<'a>(domain: Domain<'a>, name: &str, io: SliceIo<'a>) -> Value<'a> {
+#[nzea::named]
+pub(crate) fn buffer_slice<'a>(domain: Domain<'a>, io: SliceIo<'a>) -> Value<'a> {
     let in_valid = io.in_valid;
     let in_bits = io.in_bits;
     let out_valid = io.out_valid;
@@ -142,18 +137,19 @@ pub(crate) fn buffer_slice<'a>(domain: Domain<'a>, name: &str, io: SliceIo<'a>) 
     let out_bits = io.out_bits;
     let zero = in_valid.zero();
     let one = in_valid.one();
-    let valid = domain.reg_init(&format!("{name}Valid"), zero);
-    let bits = domain.reg(name, in_bits.ty());
+    let _scope = domain.circuit().name_scope("bottom_slice");
+    let valid = domain.reg_init(zero);
+    let bits = domain.reg(in_bits.ty());
     let ready = !valid | out_ready;
     out_valid.connect(valid);
     out_bits.connect(bits);
     let fire = in_valid & ready;
-    when(fire, || {
-        bits.connect(in_bits);
-        valid.connect(one);
-    })
-    .otherwise(|| {
-        when(valid & out_ready, || valid.connect(zero));
-    });
+    when! {
+        fire => {
+            bits.connect(in_bits);
+            valid.connect(one);
+        }
+        valid & out_ready => valid.connect(zero),
+    }
     ready
 }

@@ -1,17 +1,20 @@
 mod domain;
 mod memory;
+mod names;
 mod native;
 mod ops;
 mod sys;
+mod trace;
 mod types;
 mod when;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-pub use domain::Domain;
+pub use domain::{Domain, DomainGuard, ResetPolarity};
 pub use memory::{Memory, ReadPort, WritePort};
+pub use names::NameScope;
 pub use types::{Field, Port, Type, UIntPort};
 pub use when::{When, when};
 
@@ -19,6 +22,9 @@ pub struct Circuit {
     module: Rc<native::Module>,
     interface: native::Interface,
     scopes: RefCell<Vec<sys::Block>>,
+    domains: RefCell<Vec<Option<domain::Frame>>>,
+    name_scopes: RefCell<Vec<Option<String>>>,
+    declarations: RefCell<HashSet<String>>,
 }
 
 pub struct Definition<'a> {
@@ -80,9 +86,18 @@ impl Circuit {
         kind: native::ModuleKind<'_>,
     ) -> Self {
         let interface = module.define(name, ports, kind);
+        let declarations = module.trace.borrow().modules[&interface.name]
+            .signals
+            .values()
+            .map(|signal| signal.rtl.clone())
+            .chain(ports.iter().map(|port| port.name().to_owned()))
+            .collect();
         Self {
             module,
             scopes: RefCell::new(vec![interface.body()]),
+            domains: RefCell::new(Vec::new()),
+            name_scopes: RefCell::new(Vec::new()),
+            declarations: RefCell::new(declarations),
             interface,
         }
     }
@@ -131,9 +146,19 @@ impl Circuit {
             std::ptr::eq(&*self.module, definition.owner),
             "module belongs to a different circuit"
         );
+        assert!(!name.is_empty(), "instance name must not be empty");
+        assert!(
+            !self.trace_module().instances.contains_key(name),
+            "duplicate instance {name} in {}",
+            self.interface.name
+        );
         let raw = self
             .module
             .instance(self.current(), name, &definition.interface);
+        self.trace_module()
+            .instances
+            .insert(name.to_owned(), definition.interface.name.clone());
+        self.reserve_declaration(name);
         let ports = raw
             .into_iter()
             .map(|(name, raw)| (name, self.value(raw)))
@@ -212,7 +237,13 @@ impl Circuit {
     }
 
     #[track_caller]
-    pub fn wire(&self, name: &str, ty: Type) -> Value<'_> {
+    pub fn wire(&self, ty: Type) -> Value<'_> {
+        self.wire_named(&self.unique_typed_name("wire", &ty), ty)
+    }
+
+    #[track_caller]
+    pub fn wire_named(&self, name: &str, ty: Type) -> Value<'_> {
+        self.reserve_signal(name, &ty);
         self.value(
             self.module
                 .declare(self.current(), "firrtl.wire", name, ty, &[]),
@@ -220,32 +251,20 @@ impl Circuit {
     }
 
     #[track_caller]
-    pub fn reg(&self, name: &str, ty: Type, clock: Value<'_>) -> Value<'_> {
+    pub fn reg_with_clock(&self, ty: Type, clock: Value<'_>) -> Value<'_> {
+        self.reg_with_clock_named(&self.unique_typed_name("reg", &ty), ty, clock)
+    }
+
+    #[track_caller]
+    pub fn reg_with_clock_named(&self, name: &str, ty: Type, clock: Value<'_>) -> Value<'_> {
         self.check(clock);
         assert_eq!(clock.ty(), Type::Clock, "register requires a clock");
+        self.reserve_signal(name, &ty);
+        self.trace_internal(name, &ty);
         self.value(
             self.module
                 .declare(self.current(), "firrtl.reg", name, ty, &[clock.raw]),
         )
-    }
-
-    #[track_caller]
-    pub fn reg_init(
-        &self,
-        name: &str,
-        clock: Value<'_>,
-        reset: Value<'_>,
-        initial: Value<'_>,
-    ) -> Value<'_> {
-        self.domain(clock, reset);
-        self.check(initial);
-        self.value(self.module.declare(
-            self.current(),
-            "firrtl.regreset",
-            name,
-            initial.ty(),
-            &[clock.raw, reset.raw, initial.raw],
-        ))
     }
 
     pub fn verify(&self) -> bool {
@@ -319,15 +338,32 @@ impl<'a> Value<'a> {
     pub fn node_with_attributes(self, name: &str, attributes: &[(&str, Option<&str>)]) -> Self {
         let c = self.circuit;
         c.check(self);
+        c.reserve_declaration(name);
+        if !attributes.is_empty() {
+            c.trace_internal(name, &self.ty());
+        }
         c.value(c.module.node(c.current(), name, self.raw, attributes))
     }
 
     #[track_caller]
     pub fn connect(self, source: Self) {
-        self.circuit.check(self);
-        self.circuit.check(source);
-        self.circuit
-            .module
-            .connect(self.circuit.current(), self.raw, source.raw);
+        Self::connect_all(&[(self, source)]);
+    }
+
+    #[track_caller]
+    pub fn connect_all(pairs: &[(Self, Self)]) {
+        let Some((first, _)) = pairs.first() else {
+            return;
+        };
+        let circuit = first.circuit;
+        for &(dest, src) in pairs {
+            circuit.check(dest);
+            circuit.check(src);
+            native::Module::check_connection(dest.raw, src.raw);
+        }
+        let block = circuit.current();
+        for &(dest, src) in pairs {
+            circuit.module.connect(block, dest.raw, src.raw);
+        }
     }
 }

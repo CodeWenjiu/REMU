@@ -35,16 +35,17 @@ pub(super) struct MissTracker<'a> {
 }
 
 impl<'a> MissTracker<'a> {
+    #[nzea::named]
     pub(super) fn new(domain: Domain<'a>, parameter: &CacheParameter) -> Self {
         let zero = domain.circuit().uint(0, 1);
-        let metadata = |name| Miss::view(domain.reg(name, Miss::ty(parameter)));
+        let _scope = domain.circuit().name_scope("miss");
         Self {
             reset: domain.reset(),
-            pending: domain.reg_init("missPending", zero),
-            addr: domain.reg("missAddr", UInt(parameter.addr_width)),
-            queued: metadata("miss"),
-            active: metadata("run"),
-            active_valid: domain.reg_init("activeValid", zero),
+            pending: domain.reg_init(zero),
+            addr: domain.reg(UInt(parameter.addr_width)),
+            queued: Miss::view(domain.reg(Miss::ty(parameter))),
+            active: Miss::view(domain.reg(Miss::ty(parameter))),
+            active_valid: domain.reg_init(zero),
         }
     }
 
@@ -102,13 +103,13 @@ impl<'a> MissTracker<'a> {
     ) {
         let zero = self.pending.zero();
         let one = self.pending.one();
-        when(start, || {
+        when!(start => {
             self.pending.connect(zero);
             self.active_valid.connect(one);
             self.active.connect(self.queued);
         });
-        when(inp.ack, || self.active_valid.connect(zero));
-        when(inp.miss & !matched, || {
+        when!(inp.ack => self.active_valid.connect(zero));
+        when!(inp.miss & !matched => {
             self.pending.connect(one);
             self.addr.connect(inp.stage_addr);
             self.queued.set.connect(stage.set);
@@ -116,7 +117,7 @@ impl<'a> MissTracker<'a> {
             self.queued.way.connect(victim);
             self.queued.cacheable.connect(inp.miss_cacheable);
         });
-        when(self.reset, || {
+        when!(self.reset => {
             self.queued.cacheable.connect(zero);
             self.active.cacheable.connect(zero);
         });

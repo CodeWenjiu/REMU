@@ -48,7 +48,7 @@ fn write_node(f: &mut std::fmt::Formatter<'_>, node: &ScopeTree, depth: u32) -> 
 }
 
 impl crate::Pulse {
-    pub(crate) fn scope(
+    pub fn list_scopes(
         &self,
         max_depth: u32,
         filter: Option<&str>,

@@ -1,11 +1,20 @@
 use nzea::{
-    Circuit, Field,
+    Circuit,
     Port::{Input, Output},
-    Type::{AsyncReset, Bool, Bundle, Clock, UInt},
+    Type::{AsyncReset, Bool, Clock, UInt},
+    bundle,
 };
 use nzea_test::simulate;
 
+bundle! {
+    struct Row() {
+        tag: Bool,
+        lanes: UInt(8).vector(2),
+    }
+}
+
 #[test]
+#[nzea::named]
 fn independent_domains_and_nested_full_word_write() {
     let c = Circuit::with_ports(
         "Domains",
@@ -24,26 +33,22 @@ fn independent_domains_and_nested_full_word_write() {
     let a = c.domain(c.signal("clk_a"), c.signal("rst_a"));
     let b = c.domain(c.signal("clk_b"), c.signal("rst_b"));
     for (domain, name) in [(a, "qa"), (b, "qb")] {
-        let state = domain.reg_init(&format!("{name}Reg"), c.uint(0, 1));
+        let state = domain.reg_init_named(&format!("{name}Reg"), c.uint(0, 1));
         state.connect(!state);
         c.signal(name).connect(state);
     }
-    let row = Bundle(vec![
-        Field::aligned("tag", Bool),
-        Field::aligned("lanes", UInt(8).vector(2)),
-    ]);
-    let ram = a.sync_read_mem("storage", 2, row.clone());
-    let data = c.wire("data", row);
+    let ram = a.sync_read_mem("storage", 2, Row::ty());
+    let data = Row::view(c.wire(Row::ty()));
     let value = c.signal("value");
-    data.field("tag").connect(value.bit(16));
-    data.field("lanes").index(0).connect(value.bits(7, 0));
-    data.field("lanes").index(1).connect(value.bits(15, 8));
+    data.tag.connect(value.bit(16));
+    data.lanes.index(0).connect(value.bits(7, 0));
+    data.lanes.index(1).connect(value.bits(15, 8));
     let addr = c.uint(1, 1);
-    ram.writer.write(addr, data, c.signal("write"));
-    let result = ram.reader.read(addr, !c.signal("write"));
-    let lanes = result.field("lanes");
+    ram.writer.write(addr, data.value(), c.signal("write"));
+    let result = Row::bind(ram.reader.read(addr, !c.signal("write")));
+    let lanes = result.lanes;
     c.signal("stored")
-        .connect(result.field("tag").cat(lanes.index(1)).cat(lanes.index(0)));
+        .connect(result.tag.cat(lanes.index(1)).cat(lanes.index(0)));
     simulate(
         &c,
         "Domains",
@@ -75,6 +80,7 @@ endmodule
 }
 
 #[test]
+#[nzea::named]
 fn masked_sync_and_combinational_read() {
     let c = Circuit::with_ports(
         "Memory",
@@ -94,8 +100,8 @@ fn masked_sync_and_combinational_read() {
     let domain = c.domain(c.signal("clk"), c.signal("rst"));
     let sync = domain.sync_read_mem("bytes", 5, UInt(8).vector(2));
     let comb = domain.mem("words", 5, UInt(16));
-    let data = c.wire("lanes", UInt(8).vector(2));
-    let mask = c.wire("enables", Bool.vector(2));
+    let data = c.wire(UInt(8).vector(2));
+    let mask = c.wire(Bool.vector(2));
     for i in 0..2 {
         data.index(i)
             .connect(c.signal("din").bits(i * 8 + 7, i * 8));

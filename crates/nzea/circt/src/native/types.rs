@@ -68,13 +68,13 @@ fn name(field: &BundleField) -> &str {
     }
 }
 
-pub(crate) fn field_index(value: Value, key: &str) -> u32 {
+pub(crate) fn field_index(value: Value, key: &str) -> Option<u32> {
     unsafe {
         let ty = mlirValueGetType(value);
         assert!(firrtlTypeIsABundle(ty), "field access requires a bundle");
         (0..firrtlTypeGetBundleNumFields(ty))
             .find(|&i| name(&field(ty, i)) == key)
-            .unwrap_or_else(|| panic!("unknown field {key}")) as u32
+            .map(|i| i as u32)
     }
 }
 

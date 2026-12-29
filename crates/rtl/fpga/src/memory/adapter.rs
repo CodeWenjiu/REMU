@@ -4,7 +4,7 @@ use nzea::{
     Type::{Bool, Clock},
     interface, when,
 };
-use rtl_common::fabric::LiteBus;
+use rtl_common::fabric::{LiteBus, LiteBusShape};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Ddr3BusAdapterParameter {
@@ -53,20 +53,20 @@ interface! {
     pub(super) struct Ddr3BusAdapterIo(p: Ddr3BusAdapterParameter) {
         clock: Input(Clock),
         reset_n: Input(Bool),
-        narrow: Input(rtl_common::signals::lite_bus_with_data(
+        narrow: Input(LiteBus(LiteBusShape::with_data(
             p.addr_width,
             p.data_width,
             p.user_width,
             p.id_width,
             true,
-        )),
-        ddr: Output(rtl_common::signals::lite_bus_with_data(
+        ))),
+        ddr: Output(LiteBus(LiteBusShape::with_data(
             DDR_ADDR_WIDTH,
             DDR_DATA_WIDTH,
             DDR_USER_WIDTH,
             DDR_ID_WIDTH,
             true,
-        )),
+        ))),
     }
 }
 
@@ -84,11 +84,12 @@ impl Generator for Ddr3BusAdapter {
         self.0.validate();
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
         let domain = c.domain(io.clock, (!io.reset_n).as_async_reset());
-        let narrow = LiteBus::bind(io.narrow);
-        let ddr = LiteBus::bind(io.ddr);
+        let narrow = io.narrow;
+        let ddr = io.ddr;
 
         let s_idle = 0;
         let s_req = 1;
@@ -101,52 +102,50 @@ impl Generator for Ddr3BusAdapter {
         let hold = c.uint(s_hold, width);
         let one = c.uint(1, 1);
 
-        let state = domain.reg_init("state", idle);
-        let held = domain.reg("held", narrow.req.bits.ty());
-        let read_word = domain.reg_init("readWord", c.uint(0, p.data_width));
+        let state = domain.reg_init_named("state", idle);
+        let held = domain.reg(narrow.req.bits.value().ty());
+        let read_word = domain.reg_init(c.uint(0, p.data_width));
 
         narrow.req.ready.connect(state.eq(idle));
         let narrow_req_fire = narrow.req.valid & narrow.req.ready;
-        when(narrow_req_fire, || {
-            held.connect(narrow.req.bits);
+        when!(narrow_req_fire => {
+            held.connect(narrow.req.bits.value());
             state.connect(req);
         });
 
-        let held_addr = held.field("addr");
+        let held = rtl_common::fabric::LiteRequest::bind(held);
+        let held_addr = held.addr;
         let byte_offset = held_addr.bits(3, 0);
         let bit_offset = byte_offset.cat(c.uint(0, 3));
         let base = c.uint(p.base, p.addr_width);
         let burst_addr = (held_addr - base).bits(p.addr_width - 1, 0);
-        let wide_data = (held.field("wdata") << bit_offset).bits(DDR_DATA_WIDTH - 1, 0);
-        let wide_strb = (held.field("wstrb") << byte_offset).bits(DDR_DATA_WIDTH / 8 - 1, 0);
+        let wide_data = (held.wdata() << bit_offset).bits(DDR_DATA_WIDTH - 1, 0);
+        let wide_strb = (held.wstrb() << byte_offset).bits(DDR_DATA_WIDTH / 8 - 1, 0);
 
         ddr.req.valid.connect(state.eq(req));
-        ddr.req.bits.field("addr").connect(burst_addr);
-        ddr.req.bits.field("wdata").connect(wide_data);
-        ddr.req.bits.field("wstrb").connect(wide_strb);
-        ddr.req.bits.field("wen").connect(held.field("wen"));
-        ddr.req
-            .bits
-            .field("user")
-            .connect(c.uint(0, DDR_USER_WIDTH));
-        ddr.req.bits.field("id").connect(c.uint(0, DDR_ID_WIDTH));
+        ddr.req.bits.addr.connect(burst_addr);
+        ddr.req.bits.wdata().connect(wide_data);
+        ddr.req.bits.wstrb().connect(wide_strb);
+        ddr.req.bits.wen().connect(held.wen());
+        ddr.req.bits.user.connect(c.uint(0, DDR_USER_WIDTH));
+        ddr.req.bits.id.connect(c.uint(0, DDR_ID_WIDTH));
         ddr.resp.ready.connect(one);
 
         let ddr_req_fire = ddr.req.valid & ddr.req.ready;
-        when(ddr_req_fire, || state.connect(resp));
+        when!(ddr_req_fire => state.connect(resp));
 
         let ddr_resp_fire = state.eq(resp) & ddr.resp.valid;
-        let resp_data = ddr.resp.bits.field("data");
-        when(ddr_resp_fire, || {
+        let resp_data = ddr.resp.bits.data;
+        when!(ddr_resp_fire => {
             read_word.connect((resp_data >> bit_offset).bits(p.data_width - 1, 0));
             state.connect(hold);
         });
 
         narrow.resp.valid.connect(state.eq(hold));
-        narrow.resp.bits.field("data").connect(read_word);
-        narrow.resp.bits.field("user").connect(held.field("user"));
-        narrow.resp.bits.field("id").connect(held.field("id"));
+        narrow.resp.bits.data.connect(read_word);
+        narrow.resp.bits.user.connect(held.user);
+        narrow.resp.bits.id.connect(held.id);
         let narrow_resp_fire = narrow.resp.valid & narrow.resp.ready;
-        when(narrow_resp_fire, || state.connect(idle));
+        when!(narrow_resp_fire => state.connect(idle));
     }
 }

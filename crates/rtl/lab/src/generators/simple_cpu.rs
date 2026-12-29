@@ -52,6 +52,7 @@ impl Generator for SimpleCpuGen {
         self.width
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.width;
         let inst = io.instruction;
@@ -209,7 +210,7 @@ impl Generator for SimpleCpuGen {
         shifter.shift_op.connect(shift_op);
         let shift_result = shifter.result;
 
-        let pc = c.reg("pc", UInt(width), io.clk);
+        let pc = c.reg_with_clock(UInt(width), io.clk);
         let pc_plus4 = (pc + c.uint(4, width)).bits(width - 1, 0);
         let branch_target = (pc + imm_b).bits(width - 1, 0);
         let jalr_target = alu_result & !c.uint(1, width);
@@ -279,9 +280,9 @@ impl Generator for SimpleCpuGen {
         );
         let wb_value = shift_sel.mux(shift_result, wb_from_mux);
 
-        let rf_wen = c.wire("RF_wen", Bool);
-        let rf_waddr = c.wire("RF_waddr", UInt(5));
-        let rf_wdata = c.wire("RF_wdata", UInt(width));
+        let rf_wen = c.wire_named("RF_wen", Bool);
+        let rf_waddr = c.wire_named("RF_waddr", UInt(5));
+        let rf_wdata = c.wire_named("RF_wdata", UInt(width));
         rf_wen.connect(reg_write);
         rf_waddr.connect(rd);
         rf_wdata.connect(wb_value);
@@ -289,7 +290,10 @@ impl Generator for SimpleCpuGen {
         rf.waddr.connect(rf_waddr);
         rf.wdata.connect(rf_wdata);
 
-        when(io.rst, || pc.connect(c.uint(0, width))).otherwise(|| pc.connect(next_pc));
+        when! {
+            io.rst => pc.connect(c.uint(0, width)),
+            _ => pc.connect(next_pc),
+        }
 
         io.pc.connect(pc);
         io.address.connect(alu_result);

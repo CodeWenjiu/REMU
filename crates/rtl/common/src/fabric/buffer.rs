@@ -1,5 +1,5 @@
-use super::bus::{LiteBus, connect_decoupled};
-use nzea::{Decoupled, Domain, Value, when};
+use super::bus::{LiteBus, LiteBusPort, connect_decoupled};
+use nzea::{Adapter, Decoupled, Domain, Endpoints, Value, when};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BufferPolicy {
@@ -7,10 +7,80 @@ pub enum BufferPolicy {
     Skid,
 }
 
+#[derive(Clone, Copy)]
+pub struct Buffer<'a> {
+    policy: BufferPolicy,
+    writable: bool,
+    flush: Option<Value<'a>>,
+}
+
+impl<'a> Buffer<'a> {
+    pub fn ro(policy: BufferPolicy) -> Self {
+        Self {
+            policy,
+            writable: false,
+            flush: None,
+        }
+    }
+
+    pub fn rw(policy: BufferPolicy) -> Self {
+        Self {
+            policy,
+            writable: true,
+            flush: None,
+        }
+    }
+
+    #[track_caller]
+    pub fn flush_on(mut self, flush: Value<'a>) -> Self {
+        assert!(!self.writable, "a writable buffer cannot discard requests");
+        self.flush = Some(flush);
+        self
+    }
+
+    #[track_caller]
+    fn build(self, domain: Domain<'a>, near: LiteBus<'a>, far: LiteBus<'a>) {
+        assert_eq!(
+            near.req.bits.wdata.is_some(),
+            self.writable,
+            "wrong buffer access mode"
+        );
+        buffer_request(
+            domain,
+            self.policy,
+            self.flush,
+            near.req.untyped(),
+            far.req.untyped(),
+        );
+        if self.writable {
+            connect_decoupled(near.resp.untyped(), far.resp.untyped());
+        } else {
+            buffer_response(domain, far.resp.untyped(), near.resp.untyped());
+        }
+    }
+}
+
+impl<'a> Adapter<LiteBusPort<'a>> for Buffer<'a> {
+    #[nzea::named]
+    fn adapt(self, input: LiteBusPort<'a>, ends: &Endpoints<LiteBusPort<'a>>) -> LiteBusPort<'a> {
+        let c = input.value().circuit();
+        let _scope = c.name_scope_for(ends.target);
+        let buffered = LiteBus::view(c.wire(input.value().ty()));
+        self.build(c.current_domain(), *input, *buffered);
+        buffered
+    }
+
+    fn connect(self, input: LiteBusPort<'a>, ends: &Endpoints<LiteBusPort<'a>>) {
+        let c = input.value().circuit();
+        let _scope = c.name_scope_for(ends.target);
+        self.build(c.current_domain(), *input, *ends.target);
+    }
+}
+
 #[track_caller]
+#[nzea::named]
 pub fn buffer_request<'a>(
     domain: Domain<'a>,
-    name: &str,
     policy: BufferPolicy,
     flush: Option<Value<'a>>,
     input: Decoupled<'a>,
@@ -22,43 +92,38 @@ pub fn buffer_request<'a>(
     let flushing = flush.unwrap_or(zero);
     match policy {
         BufferPolicy::Slice => {
-            let valid = domain.reg_init(&format!("{name}Valid"), zero);
-            let bits = domain.reg(name, input.bits.ty());
+            let valid = domain.reg_init(zero);
+            let bits = domain.reg(input.bits.ty());
             let ready = !valid | output.ready;
             let out_valid = valid & !flushing;
             input.ready.connect(ready);
             output.valid.connect(out_valid);
             output.bits.connect(bits);
             let fire = input.valid & ready;
-            when(flushing, || valid.connect(zero)).otherwise(|| {
-                when(fire, || {
+            when! {
+                flushing => valid.connect(zero),
+                fire => {
                     bits.connect(input.bits);
                     valid.connect(one);
-                })
-                .otherwise(|| {
-                    when(out_valid & output.ready, || valid.connect(zero));
-                });
-            });
+                }
+                out_valid & output.ready => valid.connect(zero),
+            }
         }
-        BufferPolicy::Skid => nzea::skid_in(domain, name, flushing, input, output),
+        BufferPolicy::Skid => nzea::skid_in(domain, flushing, input, output),
     }
 }
 
 #[track_caller]
-pub fn buffer_response<'a>(
-    domain: Domain<'a>,
-    name: &str,
-    input: Decoupled<'a>,
-    output: Decoupled<'a>,
-) {
+#[nzea::named]
+pub fn buffer_response<'a>(domain: Domain<'a>, input: Decoupled<'a>, output: Decoupled<'a>) {
     let c = domain.circuit();
     let zero = c.uint(0, 1);
-    let slot0 = domain.reg(&format!("{name}Slot0"), input.bits.ty());
-    let slot1 = domain.reg(&format!("{name}Slot1"), input.bits.ty());
-    let wr_ptr = domain.reg_init(&format!("{name}WrPtr"), zero);
-    let rd_ptr = domain.reg_init(&format!("{name}RdPtr"), zero);
-    let occupied = domain.reg_init(&format!("{name}Occupied"), zero);
-    let full = domain.reg_init(&format!("{name}Full"), zero);
+    let slot0 = domain.reg(input.bits.ty());
+    let slot1 = domain.reg(input.bits.ty());
+    let wr_ptr = domain.reg_init(zero);
+    let rd_ptr = domain.reg_init(zero);
+    let occupied = domain.reg_init(zero);
+    let full = domain.reg_init(zero);
 
     let empty = !occupied;
     input.ready.connect(!full);
@@ -69,11 +134,16 @@ pub fn buffer_response<'a>(
     let push = input.valid & !full;
     let pop = out_valid & output.ready;
 
-    when(push, || {
-        when(wr_ptr, || slot1.connect(input.bits)).otherwise(|| slot0.connect(input.bits));
-        wr_ptr.connect(!wr_ptr);
-    });
-    when(pop, || rd_ptr.connect(!rd_ptr));
+    when! {
+        push => {
+            when! {
+                wr_ptr => slot1.connect(input.bits),
+                _ => slot0.connect(input.bits),
+            }
+            wr_ptr.connect(!wr_ptr);
+        }
+    }
+    when!(pop => rd_ptr.connect(!rd_ptr));
     let pair = full | (occupied & input.valid);
     occupied.connect(pair | ((occupied | input.valid) & !output.ready));
     full.connect(pair & !output.ready);
@@ -82,28 +152,28 @@ pub fn buffer_response<'a>(
 #[track_caller]
 pub fn buffered_ro<'a>(
     domain: Domain<'a>,
-    name: &str,
     policy: BufferPolicy,
     flush: Option<Value<'a>>,
     near: impl Into<LiteBus<'a>>,
     far: impl Into<LiteBus<'a>>,
 ) {
-    let near: LiteBus<'a> = near.into();
     let far: LiteBus<'a> = far.into();
-    buffer_request(domain, name, policy, flush, near.req, far.req);
-    buffer_response(domain, &format!("{name}Resp"), far.resp, near.resp);
+    let _scope = domain.circuit().name_scope_for(far.req);
+    Buffer {
+        flush,
+        ..Buffer::ro(policy)
+    }
+    .build(domain, near.into(), far);
 }
 
 #[track_caller]
 pub fn buffered_rw<'a>(
     domain: Domain<'a>,
-    name: &str,
     policy: BufferPolicy,
     near: impl Into<LiteBus<'a>>,
     far: impl Into<LiteBus<'a>>,
 ) {
-    let near: LiteBus<'a> = near.into();
     let far: LiteBus<'a> = far.into();
-    buffer_request(domain, name, policy, None, near.req, far.req);
-    connect_decoupled(near.resp, far.resp);
+    let _scope = domain.circuit().name_scope_for(far.req);
+    Buffer::rw(policy).build(domain, near.into(), far);
 }

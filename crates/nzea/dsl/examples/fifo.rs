@@ -32,7 +32,6 @@ fn main() -> io::Result<()> {
     let io = FifoIo::bind(&c);
     fifo(
         c.domain(io.clk, io.rst),
-        "queue",
         depth,
         io.flush,
         Decoupled::bind(io.src),

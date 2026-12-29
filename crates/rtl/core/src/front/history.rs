@@ -1,6 +1,6 @@
-use super::{BpuConfig, fetch::FetchIo, predict::BpuIo, reg_next, reg_next_init};
+use super::{BpuConfig, fetch::FetchIo, predict::BpuIo};
 use nzea::{
-    Decoupled, Domain,
+    Domain,
     Type::{Bool, UInt},
     Value, prefix_add, when,
 };
@@ -12,6 +12,7 @@ pub(super) struct Response<'a> {
     pub target: Value<'a>,
 }
 
+#[nzea::named]
 pub(super) fn track<'a>(
     domain: Domain<'a>,
     cfg: BpuConfig,
@@ -41,28 +42,28 @@ pub(super) fn track<'a>(
         bpu.speculative_history.connect(zero);
         return response;
     }
-    let request = Decoupled::bind(io.ibus.field("req")).fire();
+    let request = io.ibus.req.fire();
     let accept = out.fire();
     let depth = cfg.snapshots;
     let n = depth.ilog2();
-    let head = domain.reg_init("snapHead", c.uint(0, n));
-    let tail = domain.reg_init("snapTail", c.uint(0, n));
-    let full = domain.reg_init("snapFull", zero);
+    let head = domain.reg_init(c.uint(0, n));
+    let tail = domain.reg_init(c.uint(0, n));
+    let full = domain.reg_init(zero);
     let next = (tail + one).bits(n - 1, 0);
     response.space = if cfg.staged && depth > 2 {
         !full
     } else {
         !full | accept
     };
-    when(request, || {
+    when!(request => {
         tail.connect(next);
-        when(!accept, || full.connect(next.eq(head)));
+        when!(!accept => full.connect(next.eq(head)));
     });
-    when(accept, || {
+    when!(accept => {
         head.connect((head + one).bits(n - 1, 0));
-        when(!request, || full.connect(zero));
+        when!(!request => full.connect(zero));
     });
-    when(restart, || {
+    when!(restart => {
         head.connect(c.uint(0, n));
         tail.connect(c.uint(0, n));
         full.connect(zero);
@@ -71,22 +72,20 @@ pub(super) fn track<'a>(
     let branch = inst.bits(6, 0).eq_uint(0x63);
     let (snapshot, prediction) = if cfg.staged {
         // The tagged answer can arrive with the response, or before it if memory stalls.
-        let arriving = reg_next_init(domain, "arriving", zero, request & !restart);
-        let slot = reg_next(domain, "slot", tail);
+        let arriving = domain.reg_next_init(zero, request & !restart);
+        let slot = domain.reg_next(tail);
         let mut result = bpu.late_taken.cat(bpu.evidence);
         if cfg.early_restart {
-            let fast = reg_next(domain, "fastNext", bpu.pred_next_pc).neq(reg_next(
-                domain,
-                "fastFall",
-                bpu.fall_through,
-            ));
+            let fast = domain
+                .reg_next(bpu.pred_next_pc)
+                .neq(domain.reg_next(bpu.fall_through));
             result = fast.cat(result);
             if cfg.ahead {
                 result = (fast ^ bpu.late_taken).cat(result);
             }
         }
-        let snapshots = domain.reg("snapshots", result.ty().vector(depth));
-        when(arriving, || snapshots.at(slot).connect(result));
+        let snapshots = domain.reg(result.ty().vector(depth));
+        when!(arriving => snapshots.at(slot).connect(result));
         let selected = (arriving & slot.eq(head)).mux(result, snapshots.at(head));
         if cfg.early_restart {
             response.predicted = selected.bit(size + 1);
@@ -112,13 +111,13 @@ pub(super) fn track<'a>(
         }
         (selected.bits(size - 1, 0), direction)
     } else {
-        let snapshots = domain.reg("snapshots", UInt(size).vector(depth));
-        when(request, || snapshots.at(tail).connect(bpu.evidence));
+        let snapshots = domain.reg(UInt(size).vector(depth));
+        when!(request => snapshots.at(tail).connect(bpu.evidence));
         (snapshots.at(head), response.predicted)
     };
-    let flush = io.redirect.field("valid");
+    let flush = io.redirect.valid;
     let decoded = if ibuf_depth == 0 {
-        domain.reg_enable("decodedEvidence", snapshot, accept)
+        domain.reg_enable(snapshot, accept)
     } else {
         super::ring(
             domain,
@@ -130,27 +129,30 @@ pub(super) fn track<'a>(
             io.issued,
         )
     };
-    let executing = domain.reg_enable("executingEvidence", decoded, io.issued);
-    bpu.training
-        .connect(reg_next(domain, "training", executing));
+    let executing = domain.reg_enable(decoded, io.issued);
+    bpu.training.connect(domain.reg_next(executing));
     if cfg.speculative {
         let append =
             |past: Value<'a>, valid: Value<'a>, bit| valid.mux(past.cat(bit).bits(h - 1, 0), past);
-        let resolved = domain.reg_init("resolved", c.uint(0, h));
-        let confirmed = append(resolved, io.resolution.valid, io.resolution.bits);
+        let resolved = domain.reg_init(c.uint(0, h));
+        let confirmed = append(
+            resolved,
+            io.feedback.resolution.valid,
+            io.feedback.resolution.bits,
+        );
         resolved.connect(confirmed);
         if ibuf_depth != 0 {
-            let speculative = domain.reg_init("speculative", c.uint(0, h));
+            let speculative = domain.reg_init(c.uint(0, h));
             let next = flush.mux(confirmed, append(speculative, accept & branch, prediction));
             speculative.connect(next);
             bpu.speculative_history
                 .connect(if cfg.staged { speculative } else { next });
             return response;
         }
-        let held = domain.reg_init("heldBranch", zero);
-        let taken = domain.reg("heldTaken", Bool);
-        when(io.issued | flush, || held.connect(zero));
-        when(accept, || {
+        let held = domain.reg_init(zero);
+        let taken = domain.reg(Bool);
+        when!(io.issued | flush => held.connect(zero));
+        when!(accept => {
             held.connect(branch);
             taken.connect(prediction);
         });
@@ -160,10 +162,10 @@ pub(super) fn track<'a>(
         let history = if cfg.staged {
             let decoded = append(
                 resolved,
-                reg_next_init(domain, "keep", zero, keep),
-                reg_next(domain, "taken", taken),
+                domain.reg_next_init(zero, keep),
+                domain.reg_next(taken),
             );
-            append(decoded, reg_next_init(domain, "push", zero, push), taken)
+            append(decoded, domain.reg_next_init(zero, push), taken)
         } else {
             append(append(confirmed, keep, taken), push, prediction)
         };

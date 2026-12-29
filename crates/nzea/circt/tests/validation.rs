@@ -135,6 +135,10 @@ fn nested_aggregate_keeps_field_directions() {
     assert_eq!(bus.ty(), t);
     assert_eq!(bus.width(), 16);
     assert!(catch_unwind(AssertUnwindSafe(|| bus.zero())).is_err());
+    let before = c.mlir();
+    assert!(bus.optional_field("missing").is_none());
+    assert!(catch_unwind(AssertUnwindSafe(|| bus.field("missing"))).is_err());
+    assert_eq!(before, c.mlir());
     bus.field("ready").connect(c.uint(1, 1));
     assert_eq!(bus.field("data").index(1).ty(), SInt(5));
     assert!(c.verify());
@@ -200,10 +204,10 @@ fn bad_connections_are_rejected_before_emission() {
             c.when(a, || {});
         },
         &|| {
-            c.reg("bad", UInt(8), small);
+            c.reg_with_clock(UInt(8), small);
         },
         &|| {
-            c.reg_init("bad", small, small, a);
+            c.domain(small, small).reg_init(a);
         },
     ];
     let before = c.mlir();

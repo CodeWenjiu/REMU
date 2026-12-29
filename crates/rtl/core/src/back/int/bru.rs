@@ -10,7 +10,7 @@ one_hot! {
 }
 
 bundle! {
-    pub(super) struct BruInput(width: u32) {
+    pub struct BruInput(width: u32) {
         op: UInt(BruOp::WIDTH),
         base: UInt(width),
         offset: UInt(width),
@@ -25,7 +25,7 @@ bundle! {
 
 interface! {
     pub struct BruIo(width: u32) {
-        input: Input(BruInput::ty(width)),
+        input: Input(BruInput(width)),
         taken: Output(Bool),
         mispredict: Output(Bool),
         next_pc: Output(UInt(width)),
@@ -56,7 +56,7 @@ impl Generator for Bru {
             fall_through,
             fall_mismatch,
             jalr_sum,
-        } = BruInput::bind(io.input);
+        } = *io.input;
         let jalr = Jalr.is_set(op);
         let pc_sum = (base + offset).bits(width - 1, 0).node("pcSum");
         let raw = jalr.mux(jalr_sum, pc_sum);

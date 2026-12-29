@@ -4,7 +4,7 @@ use super::{
     fifo::ShiftFifo,
 };
 use nzea::{
-    Circuit, Generator,
+    Circuit, Generator, Nexus,
     Type::{Bool, Clock},
     Value, interface, mux_1h, when,
 };
@@ -29,6 +29,14 @@ impl LiteBusCrossbar {
     }
 
     #[track_caller]
+    pub fn instantiate_nexus<'a>(&self, parent: &'a Circuit) -> impl Nexus<'a> {
+        CrossbarPorts {
+            map: &self.map,
+            io: self.instantiate_named(parent, &parent.unique_instance_name("xbar")),
+        }
+    }
+
+    #[track_caller]
     fn validate(&self) {
         self.map.validate();
         assert!(
@@ -50,10 +58,29 @@ impl LiteBusCrossbar {
 
 interface! {
     pub struct LiteBusCrossbarIo(shape: LiteBusShape, masters: u32, slaves: u32) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
         ins: Input(shape.ty().vector(masters)),
         outs: Output(shape.ty().vector(slaves)),
+    }
+}
+
+struct CrossbarPorts<'m, 'a> {
+    map: &'m AddressMap,
+    io: LiteBusCrossbarIo<'a>,
+}
+
+impl<'a> Nexus<'a> for CrossbarPorts<'_, 'a> {
+    fn input(&self, name: &str) -> Option<Value<'a>> {
+        let index = self.map.masters.iter().position(|port| port.name == name)?;
+        Some(self.io.ins.index(index as u32))
+    }
+
+    fn output(&self, name: &str) -> Option<Value<'a>> {
+        let index = self.map.slaves.iter().position(|port| port.name == name)?;
+        Some(self.io.outs.index(index as u32))
     }
 }
 
@@ -87,8 +114,9 @@ impl Generator for LiteBusCrossbar {
         self.validate();
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
-        let domain = c.domain(io.clock, !io.reset_n);
+        let domain = c.current_domain();
         let zero = c.uint(0, 1);
         let one = c.uint(1, 1);
         let map = &self.map;
@@ -113,10 +141,10 @@ impl Generator for LiteBusCrossbar {
             .map(|index| ShiftFifo::new(domain, &format!("owns{index}"), depth, &[m_idx_width]))
             .collect();
         let rr: Vec<Value<'_>> = (0..s)
-            .map(|index| domain.reg_init(&format!("rr{index}"), c.uint(0, m_idx_width)))
+            .map(|_| domain.reg_init(c.uint(0, m_idx_width)))
             .collect();
         let m_occ: Vec<Value<'_>> = (0..m)
-            .map(|index| domain.reg_init(&format!("mOcc{index}"), c.uint(0, cnt_width)))
+            .map(|_| domain.reg_init(c.uint(0, cnt_width)))
             .collect();
         let answers: Vec<ShiftFifo<'_>> = (0..m)
             .map(|index| {
@@ -158,7 +186,7 @@ impl Generator for LiteBusCrossbar {
                 if map.masters[mm].fetch && fetch_banks.len() > 1 {
                     Some(
                         (0..s)
-                            .map(|ss| domain.reg_init(&format!("selected{mm}_{ss}"), zero))
+                            .map(|ss| domain.reg_init_named(&format!("selected{mm}_{ss}"), zero))
                             .collect(),
                     )
                 } else {
@@ -247,42 +275,27 @@ impl Generator for LiteBusCrossbar {
             out.req.valid.connect(grant_valid[ss]);
             if sources[ss].len() == 1 {
                 let src = master[sources[ss][0]];
-                out.req.bits.field("addr").connect(src.addr());
-                out.req.bits.field("wdata").connect(src.wdata());
-                out.req.bits.field("wen").connect(src.wen());
-                out.req.bits.field("wstrb").connect(src.wstrb());
-                out.req.bits.field("user").connect(src.req_user());
-                out.req.bits.field("id").connect(src.req_id());
+                out.req.bits.addr.connect(src.addr());
+                out.req.bits.wdata().connect(src.wdata());
+                out.req.bits.wen().connect(src.wen());
+                out.req.bits.wstrb().connect(src.wstrb());
+                out.req.bits.user.connect(src.req_user());
+                out.req.bits.id.connect(src.req_id());
             } else {
                 let select = bits_oh(&grant_oh[ss]);
-                out.req
-                    .bits
-                    .field("addr")
-                    .connect(mux_1h(select, &master_addr));
-                out.req
-                    .bits
-                    .field("wdata")
-                    .connect(mux_1h(select, &master_wdata));
-                out.req
-                    .bits
-                    .field("wen")
-                    .connect(mux_1h(select, &master_wen));
-                out.req
-                    .bits
-                    .field("wstrb")
-                    .connect(mux_1h(select, &master_wstrb));
-                out.req
-                    .bits
-                    .field("user")
-                    .connect(mux_1h(select, &master_user));
-                out.req.bits.field("id").connect(mux_1h(select, &master_id));
+                out.req.bits.addr.connect(mux_1h(select, &master_addr));
+                out.req.bits.wdata().connect(mux_1h(select, &master_wdata));
+                out.req.bits.wen().connect(mux_1h(select, &master_wen));
+                out.req.bits.wstrb().connect(mux_1h(select, &master_wstrb));
+                out.req.bits.user.connect(mux_1h(select, &master_user));
+                out.req.bits.id.connect(mux_1h(select, &master_id));
             }
             let next_rr = (grant_index[ss] + c.uint(1, m_idx_width)).bits(m_idx_width - 1, 0);
             let last = c.uint((m - 1) as u64, m_idx_width);
             let wrapped = grant_index[ss]
                 .eq(last)
                 .mux(c.uint(0, m_idx_width), next_rr);
-            when(send[ss], || rr[ss].connect(wrapped));
+            when!(send[ss] => rr[ss].connect(wrapped));
             owns[ss].update(send[ss], resp_routed[ss], &[grant_index[ss]]);
             out.resp.ready.connect(resp_routed[ss]);
         }
@@ -310,7 +323,7 @@ impl Generator for LiteBusCrossbar {
             if let Some(sel) = &selected[mm] {
                 let fire = bus.req.valid & granted;
                 for ss in 0..s {
-                    when(fire, || sel[ss].connect(hits[mm][ss]));
+                    when!(fire => sel[ss].connect(hits[mm][ss]));
                 }
             }
             let out = bus.resp;
@@ -362,9 +375,9 @@ impl Generator for LiteBusCrossbar {
             } else {
                 fifo.head(2)
             };
-            out.bits.field("data").connect(out_data);
-            out.bits.field("user").connect(out_user);
-            out.bits.field("id").connect(out_id);
+            out.bits.data.connect(out_data);
+            out.bits.user.connect(out_user);
+            out.bits.id.connect(out_id);
         }
     }
 }

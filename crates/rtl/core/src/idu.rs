@@ -2,14 +2,14 @@ use crate::{
     CoreConfig, Xlen,
     back::int::{Alu, BruOp, SysuOp},
     fp,
-    signals::decoded,
+    signals::Decoded,
 };
 use nzea::{BitPat, Circuit, Generator, Type::UInt, Value, decode, mux_1h, mux_lookup};
 
 nzea::interface! {
     pub struct IduIo(cfg: CoreConfig) {
         inst: Input(UInt(32)),
-        out: Output(decoded(cfg)),
+        out: Output(Decoded(cfg)),
     }
 }
 
@@ -338,31 +338,29 @@ impl Generator for Idu {
             (0x344, 7),
         ]
         .map(|(addr, code)| (c.uint(addr, 12), c.uint(code, 3)));
-        for name in ["pc", "next_pc", "pht_count"] {
-            let field = out.field(name);
+        for field in [out.pc, out.next_pc, out.pht_count] {
             field.connect(field.zero());
         }
-        if cfg.has_c {
-            out.field("is_rvc").connect(c.uint(0, 1));
+        if let Some(is_rvc) = out.is_rvc {
+            is_rvc.connect(c.uint(0, 1));
         }
-        out.field("imm")
-            .connect(immediate(inst, shape, cfg.width()));
-        out.field("rd_index").connect(rd);
-        out.field("rs1_index").connect(inst.bits(19, 15));
-        out.field("rs2_index").connect(inst.bits(24, 20));
-        out.field("srcs").connect(ctrl.bits(IMM_LO - 1, 0));
-        out.field("backend").connect(ctrl.bit(BACKEND));
-        out.field("op").connect(ctrl.bits(width - 1, OP_LO));
-        out.field("csr_code")
+        out.imm.connect(immediate(inst, shape, cfg.width()));
+        out.rd_index.connect(rd);
+        out.rs1_index.connect(inst.bits(19, 15));
+        out.rs2_index.connect(inst.bits(24, 20));
+        out.srcs.connect(ctrl.bits(IMM_LO - 1, 0));
+        out.backend.connect(ctrl.bit(BACKEND));
+        out.op.connect(ctrl.bits(width - 1, OP_LO));
+        out.csr_code
             .connect(mux_lookup(inst.bits(31, 20), c.uint(0, 3), &codes));
-        if cfg.has_f {
+        if let (Some(op), Some(bits)) = (out.fp_op, out.fp_inst) {
             let rows: Vec<_> = fp_rows()
                 .into_iter()
                 .map(|row| (row.pattern, u64::from(row.op)))
                 .collect();
             let fp_op = decode(inst, fp::OP_WIDTH, u64::from(fp::OP_NONE), &rows).node("fpOp");
-            out.field("fp_op").connect(fp_op);
-            out.field("fp_inst").connect(inst);
+            op.connect(fp_op);
+            bits.connect(inst);
         }
     }
 }

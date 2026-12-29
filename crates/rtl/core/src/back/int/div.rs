@@ -13,7 +13,7 @@ pub enum DivStyle {
 }
 
 bundle! {
-    pub(super) struct DivInput(width: u32, op_width: u32) {
+    pub struct DivInput(width: u32, op_width: u32) {
         a: UInt(width),
         b: UInt(width),
         op: UInt(op_width),
@@ -22,11 +22,13 @@ bundle! {
 
 interface! {
     pub struct DivIo(width: u32, op_width: u32) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
         start: Input(Bool),
         kill: Input(Bool),
-        input: Input(DivInput::ty(width, op_width)),
+        input: Input(DivInput(width, op_width)),
         done: Output(Bool),
         data: Output(UInt(width)),
     }
@@ -66,6 +68,7 @@ fn restoring_step<'a>(rq: Value<'a>, divisor: Value<'a>) -> Value<'a> {
     next.cat(rq.bits(width - 2, 0)).cat(!borrow)
 }
 
+#[nzea::named]
 fn radix4_step<'a>(
     d: Domain<'a>,
     rq: Value<'a>,
@@ -77,7 +80,7 @@ fn radix4_step<'a>(
     let one = divisor.pad(width + 2);
     let two = (divisor << 1).pad(width + 2);
     let triple = prefix_add("triple", one, two, c.uint(0, 1)).0;
-    let three = d.reg_enable("div3Reg", triple, prepare);
+    let three = d.reg_enable(triple, prepare);
     let trial = rq.bits(2 * width - 1, width - 2);
     let subtract = |name, multiple| {
         let (diff, borrow) = prefix_sub(name, trial, multiple);
@@ -109,10 +112,11 @@ impl Generator for Div {
         (self.0.width(), self.op_width())
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.0.width();
-        let d = c.domain(io.clock, !io.reset_n);
-        let DivInput { a, b, op } = DivInput::bind(io.input);
+        let d = c.current_domain();
+        let DivInput { a, b, op } = *io.input;
         let is = |bit: u32| op.eq_uint(1 << bit);
         let (word_signed, word) = if width == 64 {
             let signed = is(4) | is(6);
@@ -151,33 +155,33 @@ impl Generator for Div {
         let calc = c.uint(1, 2);
         let done = c.uint(2, 2);
         let prep = c.uint(3, 2);
-        let state = d.reg_init("state", idle);
+        let state = d.reg_init(idle);
         let issue = state.eq(idle) & io.start & !io.kill;
         let prepare = state.eq(prep) & !io.kill;
         let running = state.eq(calc) & !io.kill;
         let valid = state.eq(done);
-        let div_reg = d.reg_enable("divReg", divisor, issue);
-        let op_reg = d.reg_enable("opReg", op, issue);
-        let quo_neg = d.reg_enable("quoNeg", neg_a ^ neg_b, issue);
-        let rem_neg = d.reg_enable("remNeg", neg_a, issue);
-        let special_reg = d.reg_enable("specialReg", special, issue);
-        let special_data = d.reg_enable("specialValueReg", special_value, issue);
+        let div_reg = d.reg_enable(divisor, issue);
+        let op_reg = d.reg_enable(op, issue);
+        let quo_neg = d.reg_enable(neg_a ^ neg_b, issue);
+        let rem_neg = d.reg_enable(neg_a, issue);
+        let special_reg = d.reg_enable(special, issue);
+        let special_data = d.reg_enable(special_value, issue);
         let count_width = width.ilog2() + 1;
-        let count = d.reg("count", UInt(count_width));
-        let rq = d.reg("rq", UInt(2 * width));
+        let count = d.reg(UInt(count_width));
+        let rq = d.reg(UInt(2 * width));
         let first = if self.1 == DivStyle::Restoring1b {
             calc
         } else {
             prep
         };
-        when(io.kill | valid, || state.connect(idle));
-        when(issue, || {
+        when!(io.kill | valid => state.connect(idle));
+        when!(issue => {
             rq.connect(zero.cat(dividend));
             count.connect(count.zero());
             state.connect(special.mux(done, first));
         });
         if self.1 != DivStyle::Restoring1b {
-            when(prepare, || {
+            when!(prepare => {
                 let current = rq.bits(width - 1, 0);
                 let trivial = prefix_lt("trivial", current, div_reg);
                 let clz = leading_zeros(current);
@@ -197,12 +201,10 @@ impl Generator for Div {
             DivStyle::Restoring1b | DivStyle::EarlyOut => (width, restoring_step(rq, div_reg)),
             DivStyle::Radix4 => (width / 2, radix4_step(d, rq, div_reg, prepare)),
         };
-        when(running, || {
+        when!(running => {
             rq.connect(next);
             count.connect((count + c.uint(1, 1)).bits(count_width - 1, 0));
-            when(count.eq_uint(u64::from(steps - 1)), || {
-                state.connect(done);
-            });
+            when!(count.eq_uint(u64::from(steps - 1)) => state.connect(done));
         });
 
         let q = rq.bits(width - 1, 0);

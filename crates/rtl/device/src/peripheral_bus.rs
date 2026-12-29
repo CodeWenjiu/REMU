@@ -1,9 +1,10 @@
 use nzea::{
-    Circuit, Decoupled, Generator,
+    Circuit, Generator,
     Type::{Bool, Clock, UInt},
     interface, mux_tree, when,
 };
 use rtl_common::arith::{ceil_log2, const_uint, sub_wrap};
+use rtl_common::fabric::{LiteBus, LiteBusShape};
 
 const BANK_WORDS: usize = 16;
 const INDEX_WIDTH: u32 = 4;
@@ -74,7 +75,9 @@ interface! {
     pub struct PeripheralBusIo(p: PeripheralBusParameter) {
         clock: Input(Clock),
         reset_n: Input(Bool),
-        bus: Input(rtl_common::signals::lite_bus(p.width, p.user_width, p.id_width, true)),
+        bus: Input(LiteBus(LiteBusShape::with_data(
+            p.width, p.width, p.user_width, p.id_width, true,
+        ))),
     }
 }
 
@@ -123,6 +126,7 @@ impl Generator for PeripheralBus {
         self.module_name().into()
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
         let domain = c.domain(io.clock, !io.reset_n);
@@ -137,27 +141,25 @@ impl Generator for PeripheralBus {
         );
 
         let zero = c.uint(0, width);
-        let bank: [_; BANK_WORDS] =
-            std::array::from_fn(|index| domain.reg_init(&format!("bank{index}"), zero));
-        let busy = domain.reg_init("busy", c.uint(0, 1));
+        let bank: [_; BANK_WORDS] = std::array::from_fn(|_| domain.reg_init(zero));
+        let busy = domain.reg_init(c.uint(0, 1));
         let zero_count = c.uint(0, count_width);
-        let remain = domain.reg_init("remain", zero_count);
-        let resp_data = domain.reg("respData", UInt(width));
-        let resp_user = domain.reg("respUser", UInt(p.user_width));
-        let resp_id = domain.reg("respId", UInt(p.id_width));
+        let remain = domain.reg_init(zero_count);
+        let resp_data = domain.reg(UInt(width));
+        let resp_user = domain.reg(UInt(p.user_width));
+        let resp_id = domain.reg(UInt(p.id_width));
 
-        let req = Decoupled::bind(io.bus.field("req"));
-        let resp = Decoupled::bind(io.bus.field("resp"));
+        let LiteBus { req, resp } = *io.bus;
         let ready = !busy;
         req.ready.connect(ready);
         let fire = req.valid & ready;
 
         let word_addr = req
             .bits
-            .field("addr")
+            .addr
             .bits(INDEX_WIDTH + word_offset_bits - 1, word_offset_bits);
-        let wdata = req.bits.field("wdata");
-        let wstrobes = req.bits.field("wstrb");
+        let wdata = req.bits.wdata();
+        let wstrobes = req.bits.wstrb();
         let held = mux_tree(word_addr, &bank);
 
         let mut lanes_written = Vec::with_capacity(lanes as usize);
@@ -175,36 +177,32 @@ impl Generator for PeripheralBus {
 
         let remain_init = const_uint(c, u64::from(access_cycles - 1), count_width);
         let one_count = c.uint(1, count_width);
-        when(fire, || {
-            busy.connect(c.uint(1, 1));
-            remain.connect(remain_init);
-            resp_data.connect(held);
-            resp_user.connect(req.bits.field("user"));
-            resp_id.connect(req.bits.field("id"));
-            when(req.bits.field("wen"), || {
-                for (index, reg) in bank.iter().enumerate() {
-                    when(word_addr.eq_uint(index as u64), || {
-                        (*reg).connect(merged);
-                    });
-                }
-            });
-        })
-        .otherwise(|| {
-            when(busy, || {
-                when(remain.eq(zero_count), || {
-                    when(resp.ready, || {
-                        busy.connect(c.uint(0, 1));
-                    });
-                })
-                .otherwise(|| {
-                    remain.connect(sub_wrap(remain, one_count, count_width));
+        when! {
+            fire => {
+                busy.connect(c.uint(1, 1));
+                remain.connect(remain_init);
+                resp_data.connect(held);
+                resp_user.connect(req.bits.user);
+                resp_id.connect(req.bits.id);
+                when!(req.bits.wen() => {
+                    for (index, reg) in bank.iter().enumerate() {
+                        when!(word_addr.eq_uint(index as u64) => (*reg).connect(merged));
+                    }
                 });
-            });
-        });
+            }
+            busy => {
+                when! {
+                    remain.eq(zero_count) => {
+                        when!(resp.ready => busy.connect(c.uint(0, 1)));
+                    }
+                    _ => remain.connect(sub_wrap(remain, one_count, count_width)),
+                }
+            }
+        }
 
         resp.valid.connect(busy & remain.eq(zero_count));
-        resp.bits.field("data").connect(resp_data);
-        resp.bits.field("user").connect(resp_user);
-        resp.bits.field("id").connect(resp_id);
+        resp.bits.data.connect(resp_data);
+        resp.bits.user.connect(resp_user);
+        resp.bits.id.connect(resp_id);
     }
 }

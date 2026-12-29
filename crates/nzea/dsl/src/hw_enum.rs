@@ -1,8 +1,10 @@
 use std::marker::PhantomData;
 
-use crate::{Type, Value, mux_1h, mux_lookup, mux_tree};
+use crate::{Domain, Type, Value, mux_1h, mux_lookup, mux_tree};
 
 pub trait HwEnum: Copy + 'static {
+    const NAME: &'static str;
+    const ENCODING: &'static [(&'static str, u64)];
     const WIDTH: u32;
     const VARIANTS: &'static [Self];
     const ONE_HOT: bool;
@@ -16,11 +18,30 @@ pub struct EnumValue<'a, E>(Value<'a>, PhantomData<E>);
 impl<'a, E: HwEnum> EnumValue<'a, E> {
     #[track_caller]
     pub fn bind(value: Value<'a>) -> Self {
+        Self::bind_named(value, None)
+    }
+
+    #[track_caller]
+    pub fn reg_init(domain: Domain<'a>, initial: E) -> Self {
+        Self::reg_init_named(domain, &domain.unique_signal_name("reg"), initial)
+    }
+
+    #[track_caller]
+    pub fn reg_init_named(domain: Domain<'a>, name: &str, initial: E) -> Self {
+        let init = domain.circuit().uint(initial.lit(), E::WIDTH);
+        Self::bind_named(domain.reg_init_named(name, init), Some(name))
+    }
+
+    #[track_caller]
+    fn bind_named(value: Value<'a>, register: Option<&str>) -> Self {
         assert_eq!(
             value.ty(),
             Type::UInt(E::WIDTH),
             "enum width or type mismatch"
         );
+        value
+            .circuit()
+            .trace_enum(E::NAME, E::WIDTH, E::ENCODING, register);
         Self(value, PhantomData)
     }
 
@@ -126,8 +147,7 @@ macro_rules! hw_enum {
 
             #[track_caller]
             $vis fn is_set(self, field: $crate::Value<'_>) -> $crate::Value<'_> {
-                assert_eq!(field.ty(), $crate::Type::UInt(Self::WIDTH), "invalid one-hot field");
-                field.bit(self as u32)
+                Self::bind(field).value().bit(self as u32)
             }
         }
         const _: () = assert!($name::WIDTH <= u64::BITS, "one-hot literal exceeds u64");
@@ -160,6 +180,10 @@ macro_rules! hw_enum {
     };
     (@impl $vis:vis enum $name:ident { $($variant:ident),+ } $one_hot:literal) => {
         impl $crate::HwEnum for $name {
+            const NAME: &'static str = stringify!($name);
+            const ENCODING: &'static [(&'static str, u64)] = &[
+                $((stringify!($variant), Self::$variant.lit())),+
+            ];
             const WIDTH: u32 = Self::WIDTH;
             const VARIANTS: &'static [Self] = &[$(Self::$variant),+];
             const ONE_HOT: bool = $one_hot;
@@ -178,11 +202,18 @@ macro_rules! hw_enum {
             #[track_caller]
             $vis fn reg_init<'a>(
                 domain: $crate::Domain<'a>,
+                initial: Self,
+            ) -> $crate::EnumValue<'a, Self> {
+                $crate::EnumValue::reg_init(domain, initial)
+            }
+
+            #[track_caller]
+            $vis fn reg_init_named<'a>(
+                domain: $crate::Domain<'a>,
                 name: &str,
                 initial: Self,
             ) -> $crate::EnumValue<'a, Self> {
-                let init = domain.circuit().uint(initial.lit(), Self::WIDTH);
-                Self::bind(domain.reg_init(name, init))
+                $crate::EnumValue::reg_init_named(domain, name, initial)
             }
         }
     };

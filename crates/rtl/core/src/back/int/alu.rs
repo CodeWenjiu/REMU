@@ -12,7 +12,7 @@ pub enum AluStyle {
 }
 
 bundle! {
-    pub(super) struct AluInput(width: u32, op_width: u32) {
+    pub struct AluInput(width: u32, op_width: u32) {
         op: UInt(op_width),
         a: UInt(width),
         b: UInt(width),
@@ -21,7 +21,7 @@ bundle! {
 
 interface! {
     pub struct AluIo(width: u32, op_width: u32) {
-        input: Input(AluInput::ty(width, op_width)),
+        input: Input(AluInput(width, op_width)),
         data: Output(UInt(width)),
         sum: Output(UInt(width)),
     }
@@ -115,7 +115,7 @@ impl Generator for Alu {
 
 fn carry<'a>(io: AluIo<'a>, xlen: Xlen) {
     let width = xlen.width();
-    let AluInput { op, a, b } = AluInput::bind(io.input);
+    let AluInput { op, a, b } = *io.input;
     let sum = if width == 32 {
         let lo = (a.bits(15, 0) + b.bits(15, 0)).node("lo");
         let x = a.bits(31, 16);
@@ -163,9 +163,9 @@ fn carry<'a>(io: AluIo<'a>, xlen: Xlen) {
 }
 
 fn generic<'a>(io: AluIo<'a>, xlen: Xlen, style: AluStyle) {
-    let c = io.input.circuit();
+    let c = io.input.value().circuit();
     let width = xlen.width();
-    let AluInput { op, a, b } = AluInput::bind(io.input);
+    let AluInput { op, a, b } = *io.input;
     let op_width = Alu(xlen).op_width();
     let has_word = width == 64;
     let word_sel = if has_word {

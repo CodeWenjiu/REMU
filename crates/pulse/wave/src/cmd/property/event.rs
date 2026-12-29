@@ -7,11 +7,12 @@ use super::expr::{
 use crate::WaveError;
 use std::collections::BTreeMap;
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Bindings {
     defs: BTreeMap<String, Expr>,
     functions: BTreeMap<String, Function>,
-    scopes: BTreeMap<String, String>,
+    pub(super) scopes: BTreeMap<String, String>,
+    pub(super) symbols: BTreeMap<String, crate::Symbols>,
 }
 
 impl Bindings {
@@ -48,7 +49,12 @@ impl Bindings {
         Ok((bindings, outputs))
     }
 
-    fn parse(&mut self, source: &str, content: &str, ns: &str) -> Result<Vec<String>, WaveError> {
+    pub(super) fn parse(
+        &mut self,
+        source: &str,
+        content: &str,
+        ns: &str,
+    ) -> Result<Vec<String>, WaveError> {
         let mut outputs = Vec::new();
         for (i, line) in content.lines().map(str::trim).enumerate() {
             if line.is_empty() || line.starts_with("--") {
@@ -87,7 +93,7 @@ impl Bindings {
             .map_err(WaveError::Parse)
     }
 
-    fn expand_in(
+    pub(super) fn expand_in(
         &self,
         expr: &Expr,
         ns: &str,
@@ -120,7 +126,10 @@ impl Bindings {
                     path.pop();
                     return result;
                 }
-                Ok(Expr::Signal(if ns.is_empty() { name } else { key }))
+                if self.symbols.is_empty() {
+                    return Ok(Expr::Signal(if ns.is_empty() { name } else { key }));
+                }
+                self.expand_symbol(ns, &name, path)
             }
             Expr::Call(name, actuals) => {
                 let key = qualify(&name);
@@ -149,7 +158,7 @@ impl Bindings {
         &self,
         wav: &mut wellen::simple::Waveform,
         main: &str,
-        refs: Vec<(Option<String>, String)>,
+        refs: Vec<String>,
     ) -> Result<BTreeMap<String, wellen::SignalRef>, WaveError> {
         let mapping = self.lookup(wav, main, refs)?;
         crate::cmd::hierarchy::load_missing(wav, mapping.values().copied());
@@ -159,47 +168,28 @@ impl Bindings {
         &self,
         wav: &wellen::simple::Waveform,
         main: &str,
-        refs: Vec<(Option<String>, String)>,
+        refs: Vec<String>,
     ) -> Result<BTreeMap<String, wellen::SignalRef>, WaveError> {
         let mut groups = BTreeMap::<_, Vec<_>>::new();
-        for (ns, name) in refs {
-            groups.entry(ns).or_default().push(name);
+        for name in &refs {
+            let (ns, local) = self.split_name("", name);
+            groups.entry(ns).or_default().push(local);
         }
         let mut mapping = BTreeMap::new();
         for (ns, mut names) in groups {
-            names.sort();
+            names.sort_unstable();
             names.dedup();
-            let scope = match &ns {
-                None => main,
-                Some(n) => self
-                    .scopes
-                    .get(n)
-                    .ok_or_else(|| WaveError::Parse(format!("undefined event set '{n}'")))?,
-            };
-            for (name, sr) in
-                crate::cmd::hierarchy::resolve_signals(wav.hierarchy(), scope, &names)?
-            {
-                let full = match &ns {
-                    None => name,
-                    Some(n) => format!("{n}.{name}"),
-                };
-                mapping.insert(full, sr);
-            }
+            let scope = self.scopes.get(ns).map_or(main, String::as_str);
+            self.lookup_scope(wav.hierarchy(), scope, ns, &names, &mut mapping)?;
         }
         Ok(mapping)
     }
 }
 
-/// Collect (namespace, signal name) pairs from a normalized AST.
-/// `namespace` is `None` for the main scope, `Some(set)` for event sets.
-pub(crate) fn collect_signal_refs(expr: &Expr, out: &mut Vec<(Option<String>, String)>) {
+pub(crate) fn collect_signal_refs(expr: &Expr, out: &mut Vec<String>) {
     super::expr::walk::visit(expr, &mut |e| {
         if let Expr::Signal(name) = e {
-            if let Some((ns, local)) = name.split_once('.') {
-                out.push((Some(ns.to_string()), local.to_string()));
-            } else {
-                out.push((None, name.clone()));
-            }
+            out.push(name.clone());
         }
         Ok(())
     })

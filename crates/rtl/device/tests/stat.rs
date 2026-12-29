@@ -250,18 +250,19 @@ fn scopes_and_rules_compose_names() {
     assert_eq!(scope.name(), "core.middle");
 
     let (design, table) = with_stats(|| {
-        let c = nzea::Circuit::with_ports(
-            "StatScopeSample",
-            &[
-                nzea::Port::Input("clock", nzea::Type::Clock),
-                nzea::Port::Input("reset_n", nzea::Type::Bool),
-            ],
-        );
+        nzea::interface! {
+            struct StatScopeIo() {
+                clock: Input(nzea::Type::Clock),
+                reset_n: Input(nzea::Type::Bool),
+            }
+        }
+        let c = nzea::Circuit::with_ports("StatScopeSample", &StatScopeIo::ports());
+        let io = StatScopeIo::bind(&c);
         let scope = StatScope::root().child("core").child("middle");
         let handle = scope.stat(
             &c,
-            c.signal("clock"),
-            c.signal("reset_n"),
+            io.clock,
+            io.reset_n,
             "cycle",
             &StatRegion::new("throughput", "Retire throughput"),
             "core clock cycles",

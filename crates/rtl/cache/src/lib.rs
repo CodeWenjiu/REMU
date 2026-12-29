@@ -1,5 +1,6 @@
 mod backend;
 mod config;
+mod link;
 mod lookup;
 mod path;
 mod replace;
@@ -14,7 +15,7 @@ use nzea::{
 };
 use nzea_macro::require;
 use path::{Queue, QueueInput, SliceIo, buffer_slice};
-use rtl_common::signals;
+use rtl_common::fabric::{LiteBus, LiteBusShape, LiteRequest};
 
 pub use config::{AddrRange, CacheAccess, CacheConfig, CacheParameter, Replacement, WritePolicy};
 
@@ -33,15 +34,20 @@ fn zero_width<'a>(c: &'a Circuit, width: u32) -> Value<'a> {
 
 interface! {
     pub struct CacheIo(p: &CacheParameter) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
-        top: Input(signals::lite_bus(
+        top: Input(LiteBus(LiteBusShape::with_data(
             p.addr_width,
+            p.data_width,
             p.user_width,
             p.id_width,
             p.config.access.is_writable(),
-        )),
-        bottom: Output(signals::lite_bus(p.addr_width, p.user_width, p.id_width, true)),
+        ))),
+        bottom: Output(LiteBus(LiteBusShape::with_data(
+            p.addr_width, p.data_width, p.user_width, p.id_width, true,
+        ))),
     }
 }
 
@@ -70,41 +76,38 @@ impl Generator for ICache {
         self.validate().expect("invalid ICache parameters");
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let parameter = &self.0;
         let cfg = &parameter.config;
-        let domain = c.domain(io.clock, !io.reset_n);
+        let domain = c.current_domain();
 
-        let top_req = io.top.field("req");
-        let top_resp = io.top.field("resp");
-        let top_req_valid = top_req.field("valid");
-        let top_req_ready = top_req.field("ready");
-        let top_req_bits = top_req.field("bits");
-        let top_resp_valid = top_resp.field("valid");
-        let top_resp_ready = top_resp.field("ready");
-        let top_resp_bits = top_resp.field("bits");
+        let top = io.top;
+        let bottom = io.bottom;
+        let top_req = top.req;
+        let top_resp = top.resp;
+        let top_req_valid = top_req.valid;
+        let top_req_ready = top_req.ready;
+        let top_req_bits = top_req.bits;
+        let top_resp_valid = top_resp.valid;
+        let top_resp_ready = top_resp.ready;
+        let top_resp_bits = top_resp.bits;
 
-        let queue = Queue::new(
-            domain,
-            "queue",
-            cfg,
-            parameter.addr_width,
-            top_req_bits.ty(),
-        );
+        let queue = Queue::new(domain, cfg, parameter.addr_width, top_req_bits.value().ty());
         let stage = lookup::stage(
             parameter,
-            queue.stage_req.field("addr"),
+            queue.stage_req.addr,
             &queue.stage_rows,
             &queue.stage_vd,
         );
         let settling = queue.stage_settling();
 
-        let backend_ack = c.wire("backendAck", Bool);
-        let backend_req_ready = c.wire("backendBottomReqReady", Bool);
-        let bottom_resp = io.bottom.field("resp");
-        let bottom_resp_valid = bottom_resp.field("valid");
-        let bottom_resp_ready = bottom_resp.field("ready");
-        let bottom_resp_bits = bottom_resp.field("bits");
+        let backend_ack = c.wire(Bool);
+        let backend_req_ready = c.wire(Bool);
+        let bottom_resp = bottom.resp;
+        let bottom_resp_valid = bottom_resp.valid;
+        let bottom_resp_ready = bottom_resp.ready;
+        let bottom_resp_bits = bottom_resp.bits;
 
         let one = c.uint(1, 1);
         let zero = c.uint(0, 1);
@@ -112,9 +115,9 @@ impl Generator for ICache {
             domain,
             parameter,
             CacheBackendInputs {
-                rd_addr: queue.head_req.field("addr"),
+                rd_addr: queue.head_req.addr,
                 rd_en: queue.head_valid,
-                stage_addr: queue.stage_req.field("addr"),
+                stage_addr: queue.stage_req.addr,
                 vd: queue.stage_vd.clone(),
                 miss: settling & stage.miss,
                 miss_cacheable: stage.cacheable_hit,
@@ -129,21 +132,17 @@ impl Generator for ICache {
                 engine_free: one,
                 bottom_req_ready: backend_req_ready,
                 bottom_resp_valid,
-                bottom_resp_data: bottom_resp_bits.field("data"),
+                bottom_resp_data: bottom_resp_bits.data,
             },
         );
 
         let resp_valid = queue.stage_valid & (!stage.miss | backend.fill_ready);
         top_resp_valid.connect(resp_valid);
         top_resp_bits
-            .field("data")
+            .data
             .connect(stage.miss.mux(backend.fill_data, stage.word));
-        top_resp_bits
-            .field("user")
-            .connect(queue.stage_req.field("user"));
-        top_resp_bits
-            .field("id")
-            .connect(queue.stage_req.field("id"));
+        top_resp_bits.user.connect(queue.stage_req.user);
+        top_resp_bits.id.connect(queue.stage_req.id);
         let resp_fire = resp_valid & top_resp_ready;
         backend_ack.connect(stage.miss & resp_fire);
 
@@ -160,38 +159,29 @@ impl Generator for ICache {
             &backend.vd_bits,
         );
 
-        let bottom_req = io.bottom.field("req");
-        let bottom_req_valid = bottom_req.field("valid");
-        let bottom_req_ready = bottom_req.field("ready");
-        let bottom_req_bits = bottom_req.field("bits");
-        let backend_bottom_bits = c.wire("backendBottomBits", bottom_req_bits.ty());
+        let bottom_req = bottom.req;
+        let bottom_req_valid = bottom_req.valid;
+        let bottom_req_ready = bottom_req.ready;
+        let bottom_req_bits = bottom_req.bits;
+        let backend_bottom_bits = LiteRequest::view(c.wire(bottom_req_bits.value().ty()));
+        backend_bottom_bits.addr.connect(backend.bottom_req_addr);
         backend_bottom_bits
-            .field("addr")
-            .connect(backend.bottom_req_addr);
-        backend_bottom_bits
-            .field("wdata")
+            .wdata()
             .connect(backend.bottom_req_wdata);
+        backend_bottom_bits.wen().connect(backend.bottom_req_wen);
         backend_bottom_bits
-            .field("wen")
-            .connect(backend.bottom_req_wen);
-        backend_bottom_bits
-            .field("wstrb")
+            .wstrb()
             .connect(backend.bottom_req_wstrb);
-        backend_bottom_bits
-            .field("user")
-            .connect(backend.bottom_req_user);
-        backend_bottom_bits
-            .field("id")
-            .connect(backend.bottom_req_id);
+        backend_bottom_bits.user.connect(backend.bottom_req_user);
+        backend_bottom_bits.id.connect(backend.bottom_req_id);
         let slice_ready = buffer_slice(
             domain,
-            "bottomSlice",
             SliceIo {
                 in_valid: backend.bottom_req_valid,
-                in_bits: backend_bottom_bits,
+                in_bits: backend_bottom_bits.value(),
                 out_valid: bottom_req_valid,
                 out_ready: bottom_req_ready,
-                out_bits: bottom_req_bits,
+                out_bits: bottom_req_bits.value(),
             },
         );
         backend_req_ready.connect(slice_ready);
@@ -224,10 +214,11 @@ impl Generator for DCache {
         self.validate().expect("invalid DCache parameters");
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let parameter = &self.0;
         let cfg = &parameter.config;
-        let domain = c.domain(io.clock, !io.reset_n);
+        let domain = c.current_domain();
 
         let aw = parameter.addr_width;
         let dw = parameter.data_width;
@@ -245,58 +236,58 @@ impl Generator for DCache {
         let one = c.uint(1, 1);
         let is_wb = if is_write_back { one } else { zero };
 
-        let top_req = io.top.field("req");
-        let top_resp = io.top.field("resp");
-        let top_req_valid = top_req.field("valid");
-        let top_req_ready = top_req.field("ready");
-        let top_req_bits = top_req.field("bits");
-        let top_resp_valid = top_resp.field("valid");
-        let top_resp_ready = top_resp.field("ready");
-        let top_resp_bits = top_resp.field("bits");
+        let top = io.top;
+        let bottom = io.bottom;
+        let top_req = top.req;
+        let top_resp = top.resp;
+        let top_req_valid = top_req.valid;
+        let top_req_ready = top_req.ready;
+        let top_req_bits = top_req.bits;
+        let top_resp_valid = top_resp.valid;
+        let top_resp_ready = top_resp.ready;
+        let top_resp_bits = top_resp.bits;
 
-        let bottom_req = io.bottom.field("req");
-        let bottom_req_valid = bottom_req.field("valid");
-        let bottom_req_ready = bottom_req.field("ready");
-        let bottom_req_bits = bottom_req.field("bits");
-        let bottom_resp = io.bottom.field("resp");
-        let bottom_resp_valid = bottom_resp.field("valid");
-        let bottom_resp_ready = bottom_resp.field("ready");
-        let bottom_resp_bits = bottom_resp.field("bits");
+        let bottom_req = bottom.req;
+        let bottom_req_valid = bottom_req.valid;
+        let bottom_req_ready = bottom_req.ready;
+        let bottom_req_bits = bottom_req.bits;
+        let bottom_resp = bottom.resp;
+        let bottom_resp_valid = bottom_resp.valid;
+        let bottom_resp_ready = bottom_resp.ready;
+        let bottom_resp_bits = bottom_resp.bits;
 
-        let queue = Queue::new(domain, "queue", cfg, aw, top_req_bits.ty());
+        let queue = Queue::new(domain, cfg, aw, top_req_bits.value().ty());
         let stage = lookup::stage(
             parameter,
-            queue.stage_req.field("addr"),
+            queue.stage_req.addr,
             &queue.stage_rows,
             &queue.stage_vd,
         );
         let settling = queue.stage_settling();
-        let t1_store = queue.stage_req.field("wen");
+        let t1_store = queue.stage_req.wen();
         let wb_store_hit = is_wb & t1_store & stage.hit & stage.cacheable_hit;
 
         let ack_bits = 6u32;
         let evict_ack_bits = log2_ceil(line_beats + 1);
-        let t1_store_sent = domain.reg_init("t1StoreSent", zero);
-        let store_write_pending = domain.reg_init("storeWritePending", zero);
-        let store_write_landed = domain.reg_init("storeWriteLanded", zero);
-        let store_acks = domain.reg_init("storeAcks", c.uint(0, ack_bits));
-        let stage_dt: Vec<_> = (0..ways)
-            .map(|w| domain.reg(&format!("stageDt{w}"), Bool))
-            .collect();
-        let evict_active = domain.reg_init("evictActive", zero);
-        let evict_row = domain.reg("evictRow", UInt(row_width));
-        let evict_set = domain.reg("evictSet", UInt(index_bits));
-        let evict_beat = domain.reg_init("evictBeat", c.uint(0, word_width));
-        let evict_acks = domain.reg_init("evictAcks", c.uint(0, evict_ack_bits));
+        let t1_store_sent = domain.reg_init_named("t1StoreSent", zero);
+        let store_write_pending = domain.reg_init(zero);
+        let store_write_landed = domain.reg_init_named("storeWriteLanded", zero);
+        let store_acks = domain.reg_init_named("storeAcks", c.uint(0, ack_bits));
+        let stage_dt: Vec<_> = (0..ways).map(|_| domain.reg(Bool)).collect();
+        let evict_active = domain.reg_init(zero);
+        let evict_row = domain.reg(UInt(row_width));
+        let evict_set = domain.reg(UInt(index_bits));
+        let evict_beat = domain.reg_init(c.uint(0, word_width));
+        let evict_acks = domain.reg_init(c.uint(0, evict_ack_bits));
         let evict_acks_pending = if is_write_back {
             evict_acks.neq_uint(0)
         } else {
             zero
         };
-        let wb_ack_valid = domain.reg_init("wbAckValid", zero);
-        let wb_ack_user = domain.reg("wbAckUser", UInt(parameter.user_width));
-        let wb_ack_id = domain.reg("wbAckId", UInt(parameter.id_width));
-        let load_held = domain.reg_init("loadHeld", zero);
+        let wb_ack_valid = domain.reg_init(zero);
+        let wb_ack_user = domain.reg(UInt(parameter.user_width));
+        let wb_ack_id = domain.reg(UInt(parameter.id_width));
+        let load_held = domain.reg_init(zero);
 
         let stores_pending = store_acks.neq_uint(0);
         let store_room = store_acks.lt_uint(32);
@@ -310,8 +301,8 @@ impl Generator for DCache {
             .map(|i| old_line.bits((i + 1) * dw - 1, i * dw))
             .collect();
         let old_word = mux_tree(stage.view.word, &old_beats);
-        let wdata = queue.stage_req.field("wdata");
-        let wstrb = queue.stage_req.field("wstrb");
+        let wdata = queue.stage_req.wdata();
+        let wstrb = queue.stage_req.wstrb();
         let merged_bytes = (0..strb_bits).map(|b| {
             wstrb.bit(b).mux(
                 wdata.bits(b * 8 + 7, b * 8),
@@ -326,17 +317,17 @@ impl Generator for DCache {
         let new_line = concat_low_first(store_beats);
         let store_row_bits = stage.tag.cat(new_line);
 
-        let backend_ack = c.wire("backendAck", Bool);
-        let backend_req_ready = c.wire("backendBottomReqReady", Bool);
-        let backend_resp_valid = c.wire("backendRespValid", Bool);
+        let backend_ack = c.wire(Bool);
+        let backend_req_ready = c.wire(Bool);
+        let backend_resp_valid = c.wire(Bool);
         let engine_free = !stores_pending & !(is_wb & (evict_active | evict_acks_pending));
         let backend = build_cache_backend(
             domain,
             parameter,
             CacheBackendInputs {
-                rd_addr: queue.head_req.field("addr"),
+                rd_addr: queue.head_req.addr,
                 rd_en: queue.head_valid,
-                stage_addr: queue.stage_req.field("addr"),
+                stage_addr: queue.stage_req.addr,
                 vd: queue.stage_vd.clone(),
                 miss: settling & stage.miss & !t1_store,
                 miss_cacheable: stage.cacheable_hit,
@@ -351,7 +342,7 @@ impl Generator for DCache {
                 engine_free,
                 bottom_req_ready: backend_req_ready,
                 bottom_resp_valid: backend_resp_valid,
-                bottom_resp_data: bottom_resp_bits.field("data"),
+                bottom_resp_data: bottom_resp_bits.data,
             },
         );
 
@@ -366,21 +357,26 @@ impl Generator for DCache {
             & (!stage.miss | backend.fill_ready)
             & !stores_pending
             & !wb_ack_valid;
+        let load_valid = if rtl_common::stat::active() {
+            load_valid.dont_touch("loadValid")
+        } else {
+            load_valid
+        };
         let load_data = stage.miss.mux(backend.fill_data, stage.word);
         let load_offered = load_valid & !ack_valid & !wb_ack_offer;
         load_held.connect(load_offered & !top_resp_ready);
         top_resp_valid.connect(ack_valid | wb_ack_offer | load_valid);
-        top_resp_bits.field("data").connect(ack_valid.mux(
-            bottom_resp_bits.field("data"),
+        top_resp_bits.data.connect(ack_valid.mux(
+            bottom_resp_bits.data,
             wb_ack_offer.mux(load_data.zero(), load_data),
         ));
-        top_resp_bits.field("user").connect(ack_valid.mux(
-            bottom_resp_bits.field("user"),
-            wb_ack_offer.mux(wb_ack_user, queue.stage_req.field("user")),
+        top_resp_bits.user.connect(ack_valid.mux(
+            bottom_resp_bits.user,
+            wb_ack_offer.mux(wb_ack_user, queue.stage_req.user),
         ));
-        top_resp_bits.field("id").connect(ack_valid.mux(
-            bottom_resp_bits.field("id"),
-            wb_ack_offer.mux(wb_ack_id, queue.stage_req.field("id")),
+        top_resp_bits.id.connect(ack_valid.mux(
+            bottom_resp_bits.id,
+            wb_ack_offer.mux(wb_ack_id, queue.stage_req.id),
         ));
         let load_fire = load_offered & top_resp_ready;
         let ack_fire = ack_valid & top_resp_ready;
@@ -394,10 +390,7 @@ impl Generator for DCache {
         let evict_busy = is_wb & (evict_active | evict_acks_pending);
         let promote = queue.head_valid
             & (!queue.stage_valid | slot_done)
-            & queue
-                .head_req
-                .field("wen")
-                .mux(!backend.busy & !evict_busy, one);
+            & queue.head_req.wen().mux(!backend.busy & !evict_busy, one);
         top_req_ready.connect(queue.accept(promote));
         queue.advance(
             promote,
@@ -409,7 +402,7 @@ impl Generator for DCache {
             &backend.rd_rows,
             &backend.vd_bits,
         );
-        when(promote, || {
+        when!(promote => {
             for w in 0..ways {
                 stage_dt[w as usize].connect(backend.dt_bits[w as usize]);
             }
@@ -445,44 +438,40 @@ impl Generator for DCache {
         let all_ones_strb = !c.uint(0, strb_bits);
         let near_addr = backend.busy.mux(
             backend.bottom_req_addr,
-            evict_req.mux(evict_addr, queue.stage_req.field("addr")),
+            evict_req.mux(evict_addr, queue.stage_req.addr),
         );
         let near_wdata = backend.busy.mux(
             backend.bottom_req_wdata,
-            evict_req.mux(evict_word, queue.stage_req.field("wdata")),
+            evict_req.mux(evict_word, queue.stage_req.wdata()),
         );
         let near_wen = backend.busy.mux(backend.bottom_req_wen, one);
         let near_wstrb = backend.busy.mux(
             backend.bottom_req_wstrb,
-            evict_req.mux(all_ones_strb, queue.stage_req.field("wstrb")),
+            evict_req.mux(all_ones_strb, queue.stage_req.wstrb()),
         );
         let near_user = backend.busy.mux(
             backend.bottom_req_user,
-            evict_req.mux(
-                c.uint(0, parameter.user_width),
-                queue.stage_req.field("user"),
-            ),
+            evict_req.mux(c.uint(0, parameter.user_width), queue.stage_req.user),
         );
         let near_id = backend.busy.mux(
             backend.bottom_req_id,
-            evict_req.mux(c.uint(0, parameter.id_width), queue.stage_req.field("id")),
+            evict_req.mux(c.uint(0, parameter.id_width), queue.stage_req.id),
         );
-        let near_bits = c.wire("nearReqBits", bottom_req_bits.ty());
-        near_bits.field("addr").connect(near_addr);
-        near_bits.field("wdata").connect(near_wdata);
-        near_bits.field("wen").connect(near_wen);
-        near_bits.field("wstrb").connect(near_wstrb);
-        near_bits.field("user").connect(near_user);
-        near_bits.field("id").connect(near_id);
+        let near_bits = LiteRequest::view(c.wire(bottom_req_bits.value().ty()));
+        near_bits.addr.connect(near_addr);
+        near_bits.wdata().connect(near_wdata);
+        near_bits.wen().connect(near_wen);
+        near_bits.wstrb().connect(near_wstrb);
+        near_bits.user.connect(near_user);
+        near_bits.id.connect(near_id);
         let near_ready = buffer_slice(
             domain,
-            "bottomSlice",
             SliceIo {
                 in_valid: near_req_valid,
-                in_bits: near_bits,
+                in_bits: near_bits.value(),
                 out_valid: bottom_req_valid,
                 out_ready: bottom_req_ready,
-                out_bits: bottom_req_bits,
+                out_bits: bottom_req_bits.value(),
             },
         );
         backend_req_ready.connect(near_ready);
@@ -503,44 +492,44 @@ impl Generator for DCache {
                 & stage.cacheable_hit
                 & !backend.fill_match
                 & victim_planned;
-            when(start_evict, || {
+            when!(start_evict => {
                 evict_active.connect(one);
                 evict_row.connect(mux_tree(victim_way, &queue.stage_rows));
                 evict_set.connect(stage.view.set);
                 evict_beat.connect(evict_beat.zero());
             });
             if line_beats == 1 {
-                when(evict_fire, || evict_active.connect(zero));
+                when!(evict_fire => evict_active.connect(zero));
             } else {
-                when(evict_fire, || {
-                    when(evict_beat.eq_uint((line_beats - 1) as u64), || {
-                        evict_active.connect(zero)
-                    })
-                    .otherwise(|| {
-                        evict_beat
-                            .connect((evict_beat + evict_beat.one()).bits(word_off_bits - 1, 0));
-                    });
+                when!(evict_fire => {
+                    when! {
+                        evict_beat.eq_uint((line_beats - 1) as u64) => evict_active.connect(zero),
+                        _ => {
+                            evict_beat
+                                .connect((evict_beat + evict_beat.one()).bits(word_off_bits - 1, 0));
+                        }
+                    }
                 });
             }
             let evict_inc = evict_fire.mux(evict_acks.one(), evict_acks.zero());
             let evict_dec = evict_ack_fire.mux(evict_acks.one(), evict_acks.zero());
             evict_acks.connect((evict_acks + evict_inc - evict_dec).bits(evict_ack_bits - 1, 0));
-            when(settling & wb_store_hit, || {
+            when!(settling & wb_store_hit => {
                 wb_ack_valid.connect(one);
-                wb_ack_user.connect(queue.stage_req.field("user"));
-                wb_ack_id.connect(queue.stage_req.field("id"));
+                wb_ack_user.connect(queue.stage_req.user);
+                wb_ack_id.connect(queue.stage_req.id);
             });
-            when(wb_ack_fire, || {
+            when!(wb_ack_fire => {
                 wb_ack_valid.connect(zero);
                 t1_store_sent.connect(one);
             });
         }
 
-        when(store_update, || store_write_pending.connect(one));
-        when(store_write_pending, || store_write_landed.connect(one));
-        when(store_fire, || t1_store_sent.connect(one));
+        when!(store_update => store_write_pending.connect(one));
+        when!(store_write_pending => store_write_landed.connect(one));
+        when!(store_fire => t1_store_sent.connect(one));
         let t1_retire = promote | slot_done;
-        when(t1_retire, || {
+        when!(t1_retire => {
             t1_store_sent.connect(zero);
             store_write_pending.connect(zero);
             store_write_landed.connect(zero);

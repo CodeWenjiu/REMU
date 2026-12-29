@@ -61,6 +61,8 @@ Arrows show the main dependency paths, from provider to consumer. Keep the core 
    其余一律不写：不复述代码，不留注释掉的代码，不写分节横幅（`---- 状态机 ----` 之类），不写逐行旁白，不在源码里记“我改了什么”（那是提交信息的事）。写下的每一条都要能说出它属于上面哪一类；说不出就删掉。
 
 8. Follow [RTL configuration validation](crates/rtl/README.md). Keep hardware constraints with their configuration, reuse the validator in the CLI and generators, and keep CLI resource limits at the entry point.
+9. Follow [typed field access](crates/rtl/README.md#typed-field-access). Declare known ports and fields with `interface!` and `bundle!`, including optional members with `#[when(...)]`. Use Rust field access in RTL. Reserve name lookup for low-level bindings and layouts discovered at elaboration.
+10. [Connect protocols as a whole](crates/rtl/README.md#connecting-protocols). Group signals that share a protocol and lifetime in a bundle, mark reverse paths with `Flipped`, and use one `.connect()` per link. Keep arbitration, conversion and independent controls explicit.
 
 ## 工作基线
 Run `nix develop` before builds or verification. The shell provides Rust nightly, CIRCT/MLIR, Yosys, iEDA and `nu`, and exports `PDK_PATH` and `SRAM_PATH`.

@@ -1,7 +1,7 @@
 use super::{ast::Expr, parser, walk};
 use std::{collections::BTreeMap, sync::OnceLock};
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Function {
     pub params: Vec<String>,
     pub body: Expr,

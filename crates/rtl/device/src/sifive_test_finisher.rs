@@ -1,8 +1,9 @@
 use nzea::{
-    Circuit, Decoupled, Generator,
+    Circuit, Generator,
     Type::{Bool, Clock},
     bundle, interface, when,
 };
+use rtl_common::fabric::{LiteBus, LiteBusShape};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SifiveTestFinisherParameter {
@@ -38,10 +39,12 @@ bundle! {
 
 interface! {
     pub struct SifiveTestFinisherIo(p: SifiveTestFinisherParameter) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
-        bus: Input(rtl_common::signals::lite_bus(p.width, p.user_width, p.id_width, true)),
-        boundary: Output(FinisherPins::ty()),
+        bus: Input(LiteBus(LiteBusShape::new(p.width, p.user_width, p.id_width, true))),
+        boundary: Output(FinisherPins()),
     }
 }
 
@@ -67,35 +70,31 @@ impl Generator for SifiveTestFinisher {
         self.0.validate();
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        let domain = c.domain(io.clock, !io.reset_n);
-        let finished = domain.reg_init("finished", c.uint(0, 1));
-        let busy = domain.reg_init("busy", c.uint(0, 1));
-        let resp_user = domain.reg_init("respUser", c.uint(0, p.user_width));
-        let resp_id = domain.reg_init("respId", c.uint(0, p.id_width));
+        let domain = c.current_domain();
+        let finished = domain.reg_init(c.uint(0, 1));
+        let busy = domain.reg_init(c.uint(0, 1));
+        let resp_user = domain.reg_init(c.uint(0, p.user_width));
+        let resp_id = domain.reg_init(c.uint(0, p.id_width));
 
-        let req = Decoupled::bind(io.bus.field("req"));
-        let resp = Decoupled::bind(io.bus.field("resp"));
+        let LiteBus { req, resp } = *io.bus;
         let ready = !busy;
         req.ready.connect(ready);
         resp.valid.connect(busy);
-        resp.bits.field("data").connect(c.uint(0, p.width));
-        resp.bits.field("user").connect(resp_user);
-        resp.bits.field("id").connect(resp_id);
-        io.boundary.field("finished").connect(finished);
+        resp.bits.data.connect(c.uint(0, p.width));
+        resp.bits.user.connect(resp_user);
+        resp.bits.id.connect(resp_id);
+        io.boundary.finished.connect(finished);
 
         let req_fire = req.valid & ready;
-        when(req_fire, || {
-            resp_user.connect(req.bits.field("user"));
-            resp_id.connect(req.bits.field("id"));
+        when!(req_fire => {
+            resp_user.connect(req.bits.user);
+            resp_id.connect(req.bits.id);
             busy.connect(c.uint(1, 1));
-            when(req.bits.field("wen"), || {
-                finished.connect(c.uint(1, 1));
-            });
+            when!(req.bits.wen() => finished.connect(c.uint(1, 1)));
         });
-        when(busy & resp.ready, || {
-            busy.connect(c.uint(0, 1));
-        });
+        when!(busy & resp.ready => busy.connect(c.uint(0, 1)));
     }
 }

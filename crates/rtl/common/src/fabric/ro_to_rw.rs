@@ -29,8 +29,8 @@ impl LiteBusRoToRw {
 
 interface! {
     pub struct LiteBusRoToRwIo(p: LiteBusRoToRw) {
-        ro: Input(LiteBusShape::new(p.width, p.user_width, p.id_width, false).ty()),
-        rw: Output(LiteBusShape::new(p.width, p.user_width, p.id_width, true).ty()),
+        ro: Input(LiteBus(LiteBusShape::new(p.width, p.user_width, p.id_width, false))),
+        rw: Output(LiteBus(LiteBusShape::new(p.width, p.user_width, p.id_width, true))),
     }
 }
 
@@ -47,25 +47,22 @@ impl Generator for LiteBusRoToRw {
     }
 
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
-        let ro = LiteBus::bind(io.ro);
-        let rw = LiteBus::bind(io.rw);
+        let ro = io.ro;
+        let rw = io.rw;
 
         rw.req.valid.connect(ro.req.valid);
         ro.req.ready.connect(rw.req.ready);
-        rw.req.bits.field("addr").connect(ro.addr());
-        rw.req.bits.field("wdata").connect(c.uint(0, self.width));
-        rw.req.bits.field("wen").connect(c.uint(0, 1));
-        rw.req
-            .bits
-            .field("wstrb")
-            .connect(c.uint(0, self.width / 8));
-        rw.req.bits.field("user").connect(ro.req_user());
-        rw.req.bits.field("id").connect(ro.req_id());
+        rw.req.bits.addr.connect(ro.addr());
+        rw.req.bits.wdata().connect(c.uint(0, self.width));
+        rw.req.bits.wen().connect(c.uint(0, 1));
+        rw.req.bits.wstrb().connect(c.uint(0, self.width / 8));
+        rw.req.bits.user.connect(ro.req_user());
+        rw.req.bits.id.connect(ro.req_id());
 
         ro.resp.valid.connect(rw.resp.valid);
         rw.resp.ready.connect(ro.resp.ready);
-        ro.resp.bits.field("data").connect(rw.resp_data());
-        ro.resp.bits.field("user").connect(rw.resp_user());
-        ro.resp.bits.field("id").connect(rw.resp_id());
+        ro.resp.bits.data.connect(rw.resp_data());
+        ro.resp.bits.user.connect(rw.resp_user());
+        ro.resp.bits.id.connect(rw.resp_id());
     }
 }

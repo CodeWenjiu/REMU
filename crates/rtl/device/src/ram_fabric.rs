@@ -4,7 +4,7 @@ use nzea::{
     bundle, interface, when,
 };
 use rtl_common::fabric::cdc::{LiteBusCdc, LiteBusCdcParameter};
-use rtl_common::fabric::{LiteBus, connect_decoupled};
+use rtl_common::fabric::{LiteBus, LiteBusShape, connect_decoupled};
 
 const SYNC_STAGES: u32 = 2;
 
@@ -83,10 +83,12 @@ bundle! {
 
 interface! {
     pub struct RamFabricSlaveIo(p: RamFabricSlave) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
-        bus: Input(rtl_common::signals::lite_bus(p.width, p.user_width, p.id_width, true)),
-        boundary: Input(RamPins::ty()),
+        bus: Input(LiteBus(LiteBusShape::new(p.width, p.user_width, p.id_width, true))),
+        boundary: Input(RamPins()),
     }
 }
 
@@ -131,14 +133,15 @@ impl Generator for SyncRamStorage {
         assert!(self.depth >= 2 && self.depth.is_power_of_two());
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = *self;
         let domain = c.domain(io.clock, c.uint(0, 1));
         let word_bytes = p.width / 8;
 
         let ram = domain.sync_read_mem("mem", p.depth, UInt(8).vector(word_bytes));
-        let data = c.wire("ramData", UInt(8).vector(word_bytes));
-        let mask = c.wire("ramMask", Bool.vector(word_bytes));
+        let data = c.wire(UInt(8).vector(word_bytes));
+        let mask = c.wire(Bool.vector(word_bytes));
         for lane in 0..word_bytes {
             let lo = lane * 8;
             data.index(lane).connect(io.w_data.bits(lo + 7, lo));
@@ -172,9 +175,10 @@ impl Generator for RamFabricSlave {
         self.validate();
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = *self;
-        let boundary = io.boundary.field("clock");
+        let boundary = io.boundary.clock;
 
         let cdc_io = LiteBusCdc(LiteBusCdcParameter::new(
             p.width,
@@ -183,25 +187,23 @@ impl Generator for RamFabricSlave {
             p.id_width,
             SYNC_STAGES,
         ))
-        .instantiate(c, "cdc");
+        .instantiate_named(c, "cdc");
         cdc_io.near_clock.connect(io.clock);
         cdc_io.near_reset_n.connect(io.reset_n);
         cdc_io.far_clock.connect(boundary);
         cdc_io.far_reset_n.connect(io.reset_n);
-        let bus = LiteBus::bind(io.bus);
-        let near = LiteBus::bind(cdc_io.near);
-        connect_decoupled(near.req, bus.req);
+        let bus = io.bus;
+        let near = cdc_io.near;
+        connect_decoupled(near.req.untyped(), bus.req.untyped());
         // The RAM port presents the response one tile clock after capturing the CDC acknowledgement.
-        let present = c
-            .domain(io.clock, !io.reset_n)
-            .reg_init("present", c.uint(0, 1));
+        let present = c.current_domain().reg_init(c.uint(0, 1));
         present.connect(near.resp.valid & !bus.resp.fire());
         bus.resp.valid.connect(present);
         bus.resp.bits.connect(near.resp.bits);
         near.resp.ready.connect(present & bus.resp.ready);
 
         let far_domain = c.domain(boundary, !io.reset_n);
-        let far = LiteBus::bind(cdc_io.far);
+        let far = cdc_io.far;
         let req = far.req;
         let resp = far.resp;
         let width = p.width;
@@ -211,13 +213,13 @@ impl Generator for RamFabricSlave {
         let word_addr_bits = depth.ilog2();
         let addr_bits = word_addr_bits + offset_bits;
 
-        let valid = far_domain.reg_init("valid", c.uint(0, 1));
-        let write = far_domain.reg("write", Bool);
-        let user = far_domain.reg("user", UInt(p.user_width));
-        let id = far_domain.reg("id", UInt(p.id_width));
-        let held_address = far_domain.reg("heldAddress", UInt(word_addr_bits));
+        let valid = far_domain.reg_init(c.uint(0, 1));
+        let write = far_domain.reg(Bool);
+        let user = far_domain.reg(UInt(p.user_width));
+        let id = far_domain.reg(UInt(p.id_width));
+        let held_address = far_domain.reg(UInt(word_addr_bits));
 
-        let address = req.bits.field("addr").bits(addr_bits - 1, offset_bits);
+        let address = req.bits.addr.bits(addr_bits - 1, offset_bits);
         let ready = io.reset_n & (!valid | resp.ready);
         let fire = req.valid & ready;
         let ram_addr = fire.mux(address, held_address);
@@ -228,27 +230,27 @@ impl Generator for RamFabricSlave {
             addr_width: word_addr_bits,
             mask_width: word_bytes,
         }
-        .instantiate(c, "mem");
+        .instantiate_named(c, "mem");
         memory_io.clock.connect(boundary);
         memory_io.addr.connect(ram_addr);
-        memory_io.w_en.connect(fire & req.bits.field("wen"));
-        memory_io.w_data.connect(req.bits.field("wdata"));
-        memory_io.w_mask.connect(req.bits.field("wstrb"));
+        memory_io.w_en.connect(fire & req.bits.wen());
+        memory_io.w_data.connect(req.bits.wdata());
+        memory_io.w_mask.connect(req.bits.wstrb());
 
         req.ready.connect(ready);
-        when(ready, || valid.connect(req.valid));
-        when(fire, || {
+        when!(ready => valid.connect(req.valid));
+        when!(fire => {
             held_address.connect(address);
-            write.connect(req.bits.field("wen"));
-            user.connect(req.bits.field("user"));
-            id.connect(req.bits.field("id"));
+            write.connect(req.bits.wen());
+            user.connect(req.bits.user);
+            id.connect(req.bits.id);
         });
 
         resp.valid.connect(valid);
         resp.bits
-            .field("data")
+            .data
             .connect(write.mux(c.uint(0, width), memory_io.r_data));
-        resp.bits.field("user").connect(user);
-        resp.bits.field("id").connect(id);
+        resp.bits.user.connect(user);
+        resp.bits.id.connect(id);
     }
 }

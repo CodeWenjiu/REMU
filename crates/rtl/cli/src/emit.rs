@@ -29,6 +29,14 @@ pub(super) struct OutputArgs {
 
 impl OutputArgs {
     pub(super) fn emit(&self, name: &str, design: &Circuit) -> io::Result<()> {
+        self.emit_rtl(name, design)?;
+        if let Some(dir) = &self.out_dir {
+            design.trace().write(dir)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn emit_rtl(&self, name: &str, design: &Circuit) -> io::Result<()> {
         if !design.verify() {
             return Err(io::Error::other(format!(
                 "CIRCT verification failed for {name}"

@@ -14,7 +14,7 @@ pub(crate) enum ModuleKind<'a> {
 
 pub(crate) struct Interface {
     body: Option<Block>,
-    name: String,
+    pub(crate) name: String,
     indices: HashMap<String, usize>,
     types: Vec<Type>,
     names: Attribute,
@@ -41,6 +41,37 @@ impl Interface {
         self.indices.get(name).copied()
     }
 
+    pub(crate) fn root_name(&self, mut value: Value) -> Option<&str> {
+        unsafe {
+            let name = loop {
+                if mlirValueIsABlockArgument(value) {
+                    let index = mlirBlockArgumentGetArgNumber(value);
+                    break mlirArrayAttrGetElement(self.names, index);
+                }
+                let op = mlirOpResultGetOwner(value);
+                let id = mlirIdentifierStr(mlirOperationGetName(op));
+                match std::slice::from_raw_parts(id.data.cast::<u8>(), id.length) {
+                    b"firrtl.subfield" | b"firrtl.subindex" | b"firrtl.subaccess" => {
+                        value = mlirOperationGetOperand(op, 0);
+                    }
+                    b"firrtl.instance" => {
+                        let ports = mlirOperationGetAttributeByName(op, "portNames".into());
+                        break mlirArrayAttrGetElement(ports, mlirOpResultGetResultNumber(value));
+                    }
+                    b"firrtl.wire" | b"firrtl.reg" | b"firrtl.regreset" | b"firrtl.node" => {
+                        break mlirOperationGetAttributeByName(op, "name".into());
+                    }
+                    _ => return None,
+                }
+            };
+            let s = mlirStringAttrGetValue(name);
+            if s.length == 0 {
+                return None;
+            }
+            std::str::from_utf8(std::slice::from_raw_parts(s.data.cast(), s.length)).ok()
+        }
+    }
+
     #[track_caller]
     pub(crate) fn index(&self, name: &str) -> usize {
         self.find_index(name)
@@ -51,6 +82,7 @@ impl Interface {
 impl Module {
     #[track_caller]
     pub(crate) fn define(&self, name: &str, ports: &[Port<'_>], kind: ModuleKind<'_>) -> Interface {
+        let name = self.unique_definition_name(name);
         let mut indices = HashMap::with_capacity(ports.len());
         for (i, port) in ports.iter().enumerate() {
             assert!(
@@ -86,7 +118,7 @@ impl Module {
             SCALARIZED
         };
         let mut attrs = vec![
-            ("sym_name", self.string(name)),
+            ("sym_name", self.string(&name)),
             ("convention", unsafe {
                 firrtlAttrGetConvention(self.context, convention)
             }),
@@ -135,10 +167,10 @@ impl Module {
             }
             _ => ("firrtl.module", Some(types.as_slice())),
         };
-        assert!(
-            self.definitions.borrow_mut().insert(name.to_owned()),
-            "duplicate module {name}"
-        );
+        self.trace
+            .borrow_mut()
+            .modules
+            .insert(name.clone(), crate::trace::describe(ports));
         let op = self.append(
             self.body,
             opcode,
@@ -149,7 +181,7 @@ impl Module {
         );
         Interface {
             body: arguments.map(|_| block(op, 0)),
-            name: name.to_owned(),
+            name,
             indices,
             types,
             names,

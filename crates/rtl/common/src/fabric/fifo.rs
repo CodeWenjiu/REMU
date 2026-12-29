@@ -9,9 +9,11 @@ pub(super) struct ShiftFifo<'a> {
 
 impl<'a> ShiftFifo<'a> {
     #[track_caller]
+    #[nzea::named]
     pub(super) fn new(domain: Domain<'a>, name: &str, depth: u32, widths: &[u32]) -> Self {
         assert!(depth > 0, "shift FIFO depth must be positive");
         let c = domain.circuit();
+        let _scope = c.name_scope(name);
         let depth = depth as usize;
         let len_width = u32::BITS - (depth as u32).leading_zeros();
         let zero = c.uint(0, len_width);
@@ -20,14 +22,12 @@ impl<'a> ShiftFifo<'a> {
             .enumerate()
             .map(|(field, &width)| {
                 (0..depth)
-                    .map(|entry| domain.reg(&format!("{name}F{field}_{entry}"), UInt(width)))
+                    .map(|entry| domain.reg_named(&format!("{name}F{field}_{entry}"), UInt(width)))
                     .collect()
             })
             .collect();
-        let valid: Vec<Value<'a>> = (0..depth)
-            .map(|entry| domain.reg_init(&format!("{name}Valid{entry}"), c.uint(0, 1)))
-            .collect();
-        let count = domain.reg_init(&format!("{name}Count"), zero);
+        let valid: Vec<Value<'a>> = (0..depth).map(|_| domain.reg_init(c.uint(0, 1))).collect();
+        let count = domain.reg_init(zero);
         Self {
             depth,
             entries,
@@ -69,7 +69,7 @@ impl<'a> ShiftFifo<'a> {
         let grown = (self.count + one).bits(self.count.width() - 1, 0);
         let shrunk = (self.count - one).bits(self.count.width() - 1, 0);
         let next_count = push.mux(grown, shrunk);
-        when(resize, || self.count.connect(next_count));
+        when!(resize => self.count.connect(next_count));
         for entry in 0..self.depth {
             let prev = if entry == 0 {
                 one_bit
@@ -82,9 +82,9 @@ impl<'a> ShiftFifo<'a> {
                 self.valid[entry + 1]
             };
             let next_valid = push.mux(prev, next);
-            when(resize, || self.valid[entry].connect(next_valid));
+            when!(resize => self.valid[entry].connect(next_valid));
             let fill = prev & (!self.valid[entry] | pop);
-            when(fill, || {
+            when!(fill => {
                 for field in 0..self.entries.len() {
                     let value = if entry + 1 == self.depth {
                         values[field]

@@ -2,20 +2,27 @@ use crate::WaveError;
 use crate::time_spec::{AtSpec, ns_to_ticks, resolve_tick_range};
 
 impl crate::Pulse {
-    pub(crate) fn value(
+    pub fn value(
         &mut self,
-        scope_path: &str,
-        at_tokens: &[String],
-        changes: bool,
-        signal_names: &[String],
-        radix: &str,
+        args: crate::command::ValueArgs,
+        module: Option<&str>,
     ) -> Result<(), WaveError> {
-        let radix = crate::radix::Radix::from_str(radix)?;
+        let scope_path = &args.scope;
+        let signal_names = &args.signals;
+        let changes = args.changes;
+        let mut bindings = crate::cmd::property::event::Bindings::default();
+        bindings.bind(
+            self.wav.hierarchy(),
+            scope_path,
+            self.resolver.as_deref(),
+            module,
+        )?;
+        let radix = crate::radix::Radix::from_str(&args.radix)?;
         let last_tick = self.wav.time_table().last().copied().unwrap_or(0);
 
         // Commas split plain ranges; match(EXPR) is never split (its
         // expression may contain commas).
-        let specs = parse_at_tokens(at_tokens)?;
+        let specs = parse_at_tokens(&args.at)?;
 
         // match() expressions may reference signals beyond --signals; collect
         // those names so everything is resolved and loaded together.
@@ -23,25 +30,13 @@ impl crate::Pulse {
         let mut match_exprs = std::collections::BTreeMap::new();
         for spec in &specs {
             if let AtSpec::Match(expr) = spec {
-                let ast = crate::cmd::engine::compile(expr, &Default::default(), "")?;
-                let mut refs: Vec<(Option<String>, String)> = Vec::new();
-                crate::cmd::property::event::collect_signal_refs(&ast, &mut refs);
-                for (ns, name) in refs {
-                    if ns.is_some() {
-                        return Err(WaveError::Parse(format!(
-                            "match() cannot reference event sets (value has no --event): '{name}'"
-                        )));
-                    }
-                    if !all_names.iter().any(|n| n == &name) {
-                        all_names.push(name.clone());
-                    }
-                }
+                let ast = crate::cmd::engine::compile(expr, &bindings, "")?;
+                crate::cmd::property::event::collect_signal_refs(&ast, &mut all_names);
                 match_exprs.insert(expr, ast);
             }
         }
 
-        let name_to_sref =
-            crate::cmd::hierarchy::resolve_and_load(&mut self.wav, scope_path, &all_names)?;
+        let name_to_sref = bindings.resolve(&mut self.wav, scope_path, all_names)?;
 
         // Cycle list, once: cycle-domain --at specs and match() evaluation both
         // consume it (posedges of `clock`, or every tt entry when the scope has

@@ -1,9 +1,10 @@
 use nzea::{
-    Circuit, Decoupled, Generator,
+    Circuit, Generator,
     Type::{Bool, Clock},
     interface, mux_tree, when,
 };
 use rtl_common::arith::{add_wrap, const_uint, sub_wrap};
+use rtl_common::fabric::{LiteBus, LiteBusShape};
 use rtl_common::stat::{StatRegion, StatScope};
 
 const WIDE: u32 = 64;
@@ -45,9 +46,11 @@ impl BenchTimerParameter {
 
 interface! {
     pub struct BenchTimerIo(p: BenchTimerParameter) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n as "resetN": Input(Bool),
-        bus: Input(rtl_common::signals::lite_bus(p.width, p.user_width, p.id_width, true)),
+        bus: Input(LiteBus(LiteBusShape::new(p.width, p.user_width, p.id_width, true))),
     }
 }
 
@@ -73,37 +76,37 @@ impl Generator for BenchTimer {
         self.0.validate();
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        let domain = c.domain(io.clock, !io.reset_n);
+        let domain = c.current_domain();
         let width = p.width;
 
-        let running = domain.reg_init("running", c.uint(0, 1));
-        let seed = domain.reg_init("seed", c.uint(0, 1));
-        let warm = domain.reg_init("warm", c.uint(1, 1));
-        let counter = domain.reg_init("counter", c.uint(1, WIDE));
-        let steps = domain.reg_init("steps", c.uint(0, WIDE));
-        let last = domain.reg_init("last", c.uint(0, WIDE));
-        let max_cycles = domain.reg_init("maxCycles", c.uint(0, WIDE));
-        let min_cycles = domain.reg_init("minCycles", const_uint(c, u64::MAX, WIDE));
-        let sum = domain.reg_init("sum", c.uint(0, WIDE));
+        let running = domain.reg_init(c.uint(0, 1));
+        let seed = domain.reg_init(c.uint(0, 1));
+        let warm = domain.reg_init(c.uint(1, 1));
+        let counter = domain.reg_init(c.uint(1, WIDE));
+        let steps = domain.reg_init_named("steps", c.uint(0, WIDE));
+        let last = domain.reg_init_named("last", c.uint(0, WIDE));
+        let max_cycles = domain.reg_init_named("maxCycles", c.uint(0, WIDE));
+        let min_cycles = domain.reg_init_named("minCycles", const_uint(c, u64::MAX, WIDE));
+        let sum = domain.reg_init_named("sum", c.uint(0, WIDE));
 
-        let resp_valid = domain.reg_init("respValid", c.uint(0, 1));
-        let resp_write = domain.reg_init("respWrite", c.uint(0, 1));
-        let resp_data = domain.reg_init("respData", c.uint(0, width));
-        let resp_user = domain.reg_init("respUser", c.uint(0, p.user_width));
-        let resp_id = domain.reg_init("respId", c.uint(0, p.id_width));
+        let resp_valid = domain.reg_init(c.uint(0, 1));
+        let resp_write = domain.reg_init(c.uint(0, 1));
+        let resp_data = domain.reg_init(c.uint(0, width));
+        let resp_user = domain.reg_init(c.uint(0, p.user_width));
+        let resp_id = domain.reg_init(c.uint(0, p.id_width));
 
-        let req = Decoupled::bind(io.bus.field("req"));
-        let resp = Decoupled::bind(io.bus.field("resp"));
+        let LiteBus { req, resp } = *io.bus;
 
         let ready = (!resp_valid | resp.ready) & io.reset_n;
         req.ready.connect(ready);
         let fire = req.valid & ready;
-        let req_addr = req.bits.field("addr");
+        let req_addr = req.bits.addr;
         let base_addr = const_uint(c, p.base, width);
         let offset = sub_wrap(req_addr, base_addr, width);
-        let is_write = req.bits.field("wen");
+        let is_write = req.bits.wen();
         let start_addr = const_uint(c, p.base.wrapping_add(0), width);
         let stop_addr = const_uint(c, p.base.wrapping_add(4), width);
         let start_write = is_write & req_addr.eq(start_addr);
@@ -119,26 +122,18 @@ impl Generator for BenchTimer {
         let lower_min = seed.mux(min_cycles.gt(one64), counter.lt(min_cycles));
 
         seed.connect(start);
-        when(running | seed, || {
-            counter.connect(add_wrap(interval, one64, WIDE));
-        });
-        when(start, || {
-            running.connect(c.uint(1, 1));
-        });
-        when(stop, || {
+        when!(running | seed => counter.connect(add_wrap(interval, one64, WIDE)));
+        when!(start => running.connect(c.uint(1, 1)));
+        when!(stop => {
             running.connect(c.uint(0, 1));
             warm.connect(c.uint(0, 1));
         });
-        when(measured, || {
+        when!(measured => {
             last.connect(interval);
             steps.connect(add_wrap(steps, one64, WIDE));
             sum.connect(add_wrap(sum, interval, WIDE));
-            when(raise_max, || {
-                max_cycles.connect(interval);
-            });
-            when(lower_min, || {
-                min_cycles.connect(interval);
-            });
+            when!(raise_max => max_cycles.connect(interval));
+            when!(lower_min => min_cycles.connect(interval));
         });
 
         let read_index = offset.bits(4, 2);
@@ -150,25 +145,23 @@ impl Generator for BenchTimer {
         );
         let read_data = read_full.bits(width - 1, 0);
 
-        when(fire, || {
-            resp_valid.connect(c.uint(1, 1));
-            resp_write.connect(is_write);
-            resp_data.connect(read_data);
-            resp_user.connect(req.bits.field("user"));
-            resp_id.connect(req.bits.field("id"));
-        })
-        .otherwise(|| {
-            when(resp_valid & resp.ready, || {
-                resp_valid.connect(c.uint(0, 1));
-            });
-        });
+        when! {
+            fire => {
+                resp_valid.connect(c.uint(1, 1));
+                resp_write.connect(is_write);
+                resp_data.connect(read_data);
+                resp_user.connect(req.bits.user);
+                resp_id.connect(req.bits.id);
+            }
+            resp_valid & resp.ready => resp_valid.connect(c.uint(0, 1)),
+        }
 
         resp.valid.connect(resp_valid);
         resp.bits
-            .field("data")
+            .data
             .connect(resp_write.mux(c.uint(0, width), resp_data));
-        resp.bits.field("user").connect(resp_user);
-        resp.bits.field("id").connect(resp_id);
+        resp.bits.user.connect(resp_user);
+        resp.bits.id.connect(resp_id);
 
         if rtl_common::stat::active() {
             let stats = StatScope::root().child("bench_timer");

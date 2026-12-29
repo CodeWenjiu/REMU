@@ -11,7 +11,7 @@ use nzea::{
 };
 use rtl_common::fabric::connect_master_to_slave;
 use rtl_core::CoreConfig;
-use rtl_tile::{Memory, NzeaTile, NzeaTileIo};
+use rtl_tile::{Memory, NzeaTile, NzeaTileIo, TileExternalRamIo};
 
 pub struct BoardLogic {
     pub core: CoreConfig,
@@ -64,8 +64,8 @@ impl Generator for BoardLogic {
         let reset = c.define("ResetSync", &ResetSyncIo::ports(), |c| {
             let io = ResetSyncIo::bind(c);
             let d = c.domain(io.clock, (!io.raw_n).as_async_reset());
-            let first = d.reg_init("stage0", c.uint(0, 1));
-            let second = d.reg_init("stage1", c.uint(0, 1));
+            let first = d.reg_init_named("stage0", c.uint(0, 1));
+            let second = d.reg_init_named("stage1", c.uint(0, 1));
             first.connect(c.uint(1, 1));
             second.connect(first);
             io.sync_n.connect(second);
@@ -102,7 +102,7 @@ impl Generator for BoardLogic {
         ila::mark("ddr3Ready", ready);
         let boot_n = sync("bootSync", clock, stable & ready);
         ila::mark("bootReset", !boot_n);
-        let boot = BootDdr::new(self.clock_hz, self.boot_baud).instantiate(c, "boot");
+        let boot = BootDdr::new(self.clock_hz, self.boot_baud).instantiate_named(c, "boot");
         boot.clock.connect(clock);
         boot.reset_n.connect(boot_n);
         boot.rxd.connect(io.rxd);
@@ -126,17 +126,21 @@ impl Generator for BoardLogic {
         tile.clock.connect(clock);
         tile.reset.connect(!core_n);
         tile.time_reset.connect(!time_n);
-        io.txd.connect(tile.uart16550.field("txd"));
-        let path = DdrPath.instantiate(c, "memory");
+        io.txd.connect(tile.uart16550.txd);
+        let path = DdrPath.instantiate_named(c, "memory");
         path.near_clock.connect(clock);
         path.near_reset_n.connect(boot_n);
         path.far_clock.connect(ddr_clock);
         path.far_reset_n.connect(ddr_n);
         path.core_held.connect(!core_n);
-        connect_master_to_slave(tile_instance.signal("ram"), path.core, true);
+        connect_master_to_slave(
+            TileExternalRamIo::instance(&tile_instance).ram,
+            path.core,
+            true,
+        );
         connect_master_to_slave(boot.load, path.load, true);
         connect_master_to_slave(path.ddr, ddr.bus, true);
-        let blink = Blinkers.instantiate(c, "blinkers");
+        let blink = Blinkers.instantiate(c);
         blink.clock50.connect(io.clk50);
         let board50_n = sync("board50Sync", io.clk50, button);
         blink.reset_n50.connect(board50_n);
@@ -145,7 +149,7 @@ impl Generator for BoardLogic {
         let board100_n = sync("board100Sync", io.clk100, stable);
         blink.reset_n100.connect(board100_n);
         ila::mark("board100Reset", !board100_n);
-        let finished = tile.finisher.field("finished");
+        let finished = tile.finisher.finished;
         blink.finished.connect(finished);
         ila::mark("finished", finished);
         ila::mark("pllLocked", locked);

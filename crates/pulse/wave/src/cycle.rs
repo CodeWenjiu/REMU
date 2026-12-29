@@ -6,7 +6,6 @@
 //! [`build_cycles`] is the single source of truth for both.
 
 use serde::Serialize;
-use serde::ser::SerializeStruct;
 use wellen::SignalRef;
 
 use crate::SerdeRange;
@@ -16,19 +15,10 @@ use crate::WaveError;
 /// number (posedge-clock count, the unit `--cycles` uses) and the raw tick.
 /// JSON serializes as `{"cycle": 5, "tick": 5531}` so script consumers never
 /// have to convert; text renders the cycle.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct CycleTick {
-    pub(crate) cycle: u64,
-    pub(crate) tick: u64,
-}
-
-impl Serialize for CycleTick {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let mut out = s.serialize_struct("CycleTick", 2)?;
-        out.serialize_field("cycle", &self.cycle)?;
-        out.serialize_field("tick", &self.tick)?;
-        out.end()
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct CycleTick {
+    pub cycle: u64,
+    pub tick: u64,
 }
 
 impl std::fmt::Display for CycleTick {

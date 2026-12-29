@@ -43,7 +43,7 @@ impl std::fmt::Display for InfoOut {
 }
 
 impl crate::Pulse {
-    pub(crate) fn info(&self) -> Result<(), WaveError> {
+    pub fn info(&self) -> Result<(), WaveError> {
         let h = self.wav.hierarchy();
         let tt = self.wav.time_table();
 

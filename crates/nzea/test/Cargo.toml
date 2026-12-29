@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 nzea_circt.workspace = true
+pulse_nzea.workspace = true
 
 [lints]
 workspace = true

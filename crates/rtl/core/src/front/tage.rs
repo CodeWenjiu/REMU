@@ -1,4 +1,3 @@
-use super::{reg_next, reg_next_init};
 use crate::{BpuConfig, Direction, TaggedTable};
 use nzea::{
     Domain,
@@ -50,14 +49,15 @@ pub(super) fn index<'a>(pc: Value<'a>, history: Value<'a>, length: u32, bits: u3
     pc.bits(bits + 1, 2) ^ fold(history, length, bits)
 }
 
-fn stage<'a>(domain: Domain<'a>, pipelined: bool, name: &str, value: Value<'a>) -> Value<'a> {
+fn stage<'a>(domain: Domain<'a>, pipelined: bool, value: Value<'a>) -> Value<'a> {
     if pipelined {
-        reg_next(domain, name, value)
+        domain.reg_next(value)
     } else {
         value
     }
 }
 
+#[nzea::named]
 pub(super) fn predict<'a>(
     domain: Domain<'a>,
     cfg: BpuConfig,
@@ -79,11 +79,11 @@ pub(super) fn predict<'a>(
     let one = c.uint(1, 1);
 
     let train = if pipelined {
-        reg_next_init(domain, "tageTrain", zero, io.resolve)
+        domain.reg_next_init(zero, io.resolve)
     } else {
         io.resolve
     };
-    let taken = stage(domain, pipelined, "tageTaken", io.outcome);
+    let taken = stage(domain, pipelined, io.outcome);
     let saved = io.training;
     let saved_history = saved.bits(h - 1, 0);
     let banks: Vec<TaggedTable> = tables.into_iter().flatten().collect();
@@ -92,7 +92,7 @@ pub(super) fn predict<'a>(
         .enumerate()
         .map(|(i, _)| {
             let bit = saved.bit(h + 2 * i as u32);
-            stage(domain, pipelined, &format!("tageHit{i}"), bit)
+            stage(domain, pipelined, bit)
         })
         .collect();
     let predictions: Vec<Value<'a>> = banks
@@ -100,10 +100,10 @@ pub(super) fn predict<'a>(
         .enumerate()
         .map(|(i, _)| {
             let bit = saved.bit(h + 2 * i as u32 + 1);
-            stage(domain, pipelined, &format!("tagePrediction{i}"), bit)
+            stage(domain, pipelined, bit)
         })
         .collect();
-    let base_taken = stage(domain, pipelined, "tageBaseTaken", io.count.bit(1));
+    let base_taken = stage(domain, pipelined, io.count.bit(1));
     let prior = |end: usize| -> Value<'a> {
         let cases: Vec<_> = (0..end).rev().map(|i| (hits[i], predictions[i])).collect();
         mux_case(base_taken, &cases)
@@ -124,6 +124,7 @@ pub(super) fn predict<'a>(
 
     let mut results: Vec<BankResult<'a>> = Vec::with_capacity(banks.len());
     for (i, &bank) in banks.iter().enumerate() {
+        let _scope = c.name_scope(&format!("tage{i}"));
         let n = bank.entries.ilog2();
         let t = bank.tag;
         let tag = |address: Value<'a>, past: Value<'a>| -> Value<'a> {
@@ -134,23 +135,20 @@ pub(super) fn predict<'a>(
         };
         let read = index(io.lookup, io.history, bank.history, n);
         let address = index(io.pc, saved_history, bank.history, n);
-        let write = stage(domain, pipelined, &format!("tageWrite{i}"), address);
-        let valid = domain.reg(&format!("tageValid{i}"), Bool.vector(bank.entries));
+        let write = stage(domain, pipelined, address);
+        let valid = domain.reg(Bool.vector(bank.entries));
         let entry_bits = t + counter_bits + useful_bits;
-        let rows = domain.reg(
-            &format!("tageRows{i}"),
-            UInt(entry_bits).vector(bank.entries),
-        );
-        let pending = c.wire(&format!("tagePending{i}"), Bool);
-        let payload = c.wire(&format!("tagePayload{i}"), UInt(entry_bits));
+        let rows = domain.reg(UInt(entry_bits).vector(bank.entries));
+        let pending = c.wire(Bool);
+        let payload = c.wire(UInt(entry_bits));
         // Keep the write fanout off allocation. Both read ports must see the deferred write.
         let commit = if pipelined {
-            reg_next_init(domain, &format!("tageCommit{i}"), zero, pending)
+            domain.reg_next_init(zero, pending)
         } else {
             pending
         };
-        let destination = stage(domain, pipelined, &format!("tageDestination{i}"), write);
-        let data = stage(domain, pipelined, &format!("tageData{i}"), payload);
+        let destination = stage(domain, pipelined, write);
+        let data = stage(domain, pipelined, payload);
         let read_row = |slot: Value<'a>| -> (Value<'a>, Value<'a>) {
             let value = rows.at(slot);
             let live = valid.at(slot);
@@ -162,13 +160,9 @@ pub(super) fn predict<'a>(
             }
         };
         let (prediction_row, valid_row) = read_row(read);
-        let row = reg_next(domain, &format!("tageRow{i}"), prediction_row);
-        let hit_valid = reg_next_init(domain, &format!("tageHitValid{i}"), zero, valid_row);
-        let delayed_tag = reg_next(
-            domain,
-            &format!("tageLookupTag{i}"),
-            tag(io.lookup, io.history),
-        );
+        let row = domain.reg_next(prediction_row);
+        let hit_valid = domain.reg_next_init(zero, valid_row);
+        let delayed_tag = domain.reg_next(tag(io.lookup, io.history));
         let tag_bits = row
             .bits(entry_bits - 1, counter_bits + useful_bits)
             .eq(delayed_tag);
@@ -176,30 +170,20 @@ pub(super) fn predict<'a>(
         let prediction = row.bit(counter_bits + useful_bits - 1);
         let (raw, live) = read_row(address);
         // Read-first storage would lose the preceding update on consecutive writes to the same row.
-        let new_tag = stage(
-            domain,
-            pipelined,
-            &format!("tageNewTag{i}"),
-            tag(io.pc, saved_history),
-        );
+        let new_tag = stage(domain, pipelined, tag(io.pc, saved_history));
         let matches = |value: Value<'a>| -> Value<'a> {
             value
                 .bits(entry_bits - 1, counter_bits + useful_bits)
                 .eq(new_tag)
         };
         let (prior_row, present, matched) = if pipelined {
-            let bypass = reg_next_init(
-                domain,
-                &format!("tageBypass{i}"),
-                zero,
-                pending & address.eq(write),
-            );
-            let memory = reg_next(domain, &format!("tageMemory{i}"), raw);
+            let bypass = domain.reg_next_init(zero, pending & address.eq(write));
+            let memory = domain.reg_next(raw);
             let equal = bypass.mux(
                 matches(data).dont_touch(&format!("tageMatchData{i}")),
                 matches(memory).dont_touch(&format!("tageMatchMemory{i}")),
             );
-            let live_delayed = reg_next_init(domain, &format!("tageLive{i}"), zero, live);
+            let live_delayed = domain.reg_next_init(zero, live);
             (bypass.mux(data, memory), bypass | live_delayed, equal)
         } else {
             (raw, live, matches(raw))
@@ -214,8 +198,8 @@ pub(super) fn predict<'a>(
         let eligible = !hits[i] & !longer & !same;
         let free = !present | useful.eq_uint(0);
         let candidate = eligible & free;
-        let allocate = c.wire(&format!("tageAllocate{i}"), Bool);
-        let age = c.wire(&format!("tageAge{i}"), Bool);
+        let allocate = c.wire(Bool);
+        let age = c.wire(Bool);
         let correct = !(predictions[i] ^ taken);
         let differs = predictions[i] ^ prior(i);
         let trained = adjust(bias, taken, counter_bits);
@@ -231,11 +215,11 @@ pub(super) fn predict<'a>(
         let update = train & provider & same;
         pending.connect(allocate | update | (age & eligible & !free));
         payload.connect(mux_case(aged, &[(allocate, install), (update, updated)]));
-        when(commit, || {
+        when!(commit => {
             rows.at(destination).connect(data);
             valid.at(destination).connect(one);
         });
-        when(!io.reset_n, || {
+        when!(!io.reset_n => {
             for j in 0..bank.entries {
                 valid.index(j).connect(zero);
             }
@@ -263,7 +247,7 @@ pub(super) fn predict<'a>(
         result.allocate.connect(miss & result.candidate & !earlier);
         result.age.connect(miss & blocked);
     }
-    let history_delayed = reg_next_init(domain, "tageHistory", c.uint(0, h), io.history);
+    let history_delayed = domain.reg_next_init(c.uint(0, h), io.history);
     let mut evidence = history_delayed;
     for result in &results {
         evidence = result.prediction.cat(result.hit).cat(evidence);

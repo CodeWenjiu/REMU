@@ -1,6 +1,6 @@
-inflight = reset_n && idisValid && !redirect_valid
-backpressure = inflight && !moved_ready
-candidate = inflight && moved_ready
+inflight = reset_n && idisValid && !redirect.valid
+backpressure = inflight && !moved.ready
+candidate = inflight && moved.ready
 operand_wait = candidate && !operandsReady
-fp_wait = candidate && operandsReady && !decoded_ready
-uop_move = reset_n && moved_valid && moved_ready
+fp_wait = candidate && operandsReady && !decoded.ready
+uop_move = reset_n && moved.fire

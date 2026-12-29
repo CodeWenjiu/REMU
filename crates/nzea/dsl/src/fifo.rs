@@ -1,9 +1,9 @@
 use crate::{Decoupled, Domain, Value, when};
 
 #[track_caller]
+#[crate::named]
 pub fn fifo(
     domain: Domain<'_>,
-    name: &str,
     depth: u32,
     flush: Value<'_>,
     input: Decoupled<'_>,
@@ -14,8 +14,8 @@ pub fn fifo(
     let width = u32::BITS - depth.leading_zeros();
     let zero = c.uint(0, width);
     let one = c.uint(1, 1);
-    let count = domain.reg_init(&format!("{name}Count"), zero);
-    let head = domain.reg(&format!("{name}Head"), input.bits.ty());
+    let count = domain.reg_init(zero);
+    let head = domain.reg(input.bits.ty());
     let empty = count.eq(zero);
     let full = count.eq_uint(depth.into());
     let ready = !full | output.ready;
@@ -23,16 +23,14 @@ pub fn fifo(
     let pop = !empty & output.ready;
     input.ready.connect(ready);
     output.valid.connect(!empty);
-    when(flush, || count.connect(zero))
-        .elsewhen(push & !pop, || {
-            count.connect((count + one).bits(width - 1, 0))
-        })
-        .elsewhen(pop & !push, || {
-            count.connect((count - one).bits(width - 1, 0))
-        });
+    when! {
+        flush => count.connect(zero),
+        push & !pop => count.connect((count + one).bits(width - 1, 0)),
+        pop & !push => count.connect((count - one).bits(width - 1, 0)),
+    }
 
     if depth == 1 {
-        when(push, || head.connect(input.bits));
+        when!(push => head.connect(input.bits));
         output.bits.connect(head);
         return;
     }
@@ -45,22 +43,26 @@ pub fn fifo(
     let addr_width = u32::BITS - (depth - 1).leading_zeros();
     let start = c.uint(0, addr_width);
     let last = c.uint((depth - 1).into(), addr_width);
-    let pointer = |suffix: &str, advance: Value<'_>| {
-        let ptr = domain.reg_init(&format!("{name}{suffix}"), start);
-        when(flush, || ptr.connect(start)).elsewhen(advance, || {
-            let next = (ptr + one).bits(addr_width - 1, 0);
-            ptr.connect(ptr.eq(last).mux(start, next));
-        });
-        ptr
-    };
-    let raddr = pointer("Read", read);
-    let waddr = pointer("Write", write);
-    let ram = domain.sync_read_mem(&format!("{name}Ram"), depth, input.bits.ty());
+    let raddr = domain.reg_init(start);
+    let waddr = domain.reg_init(start);
+    for (ptr, advance) in [(raddr, read), (waddr, write)] {
+        when! {
+            flush => ptr.connect(start),
+            advance => {
+                let next = (ptr + one).bits(addr_width - 1, 0);
+                ptr.connect(ptr.eq(last).mux(start, next));
+            }
+        }
+    }
+    let ram = domain.sync_read_mem(&c.unique_signal_name("ram"), depth, input.bits.ty());
     let data = ram.reader.read(raddr, read);
     ram.writer.write(waddr, input.bits, write);
-    let returning = domain.reg_init(&format!("{name}Returning"), c.uint(0, 1));
+    let returning = domain.reg_init(c.uint(0, 1));
     returning.connect(read & !flush);
     // A disabled synchronous read has no hold guarantee. Save the response on a stall.
-    when(push & bypass, || head.connect(input.bits)).elsewhen(returning, || head.connect(data));
+    when! {
+        push & bypass => head.connect(input.bits),
+        returning => head.connect(data),
+    }
     output.bits.connect(returning.mux(data, head));
 }

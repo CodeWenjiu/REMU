@@ -88,6 +88,8 @@ fn integer_path_split_output_includes_the_selected_extensions_without_design_met
     );
     assert!(!dir.join("resolved-config.json").exists());
     assert!(!dir.join("IntPath.stats.toml").exists());
+    let trace = nzea_trace::Trace::read(&dir.join("trace.json")).unwrap();
+    assert_eq!(trace.modules["Bru"].enums["BruOp"].variants["Bgeu"], 128);
 }
 
 #[test]
@@ -121,6 +123,19 @@ fn core_defaults_and_synthesis_outputs_are_separate() {
     let list = files(&sim);
     assert!(list.contains("NzeaDpiCommitTrace.sv"));
     assert!(list.contains("stat_core_middle_inst_commit.sv"));
+    assert!(!list.contains("stat_core_middle_fp_wait.sv"));
+    for event in [
+        "ibus_req",
+        "ibus_stall",
+        "ibus_req_idle",
+        "ibus_resp",
+        "ibus_resp_stall",
+        "ibus_resp_idle",
+        "fetch_fire",
+    ] {
+        assert!(list.contains(&format!("stat_core_{event}.sv")), "{event}");
+    }
+    assert!(!list.contains("stat_core_ibus_req_stall.sv"));
     assert!(list.contains("stat_bench_timer_bucket_31.sv"));
     let schema = fs::read_to_string(sim.join("NzeaCore.stats.toml")).unwrap();
     assert!(schema.contains("stat_core_middle_inst_commit / stat_core_middle_cycle"));
@@ -132,6 +147,20 @@ fn core_defaults_and_synthesis_outputs_are_separate() {
     let hw = tmp.path().join("build/rust/riscv32i/core");
     let list = files(&hw);
     assert!(list.contains("NzeaCore.sv"));
+    let trace = nzea_trace::Trace::read(&hw.join("trace.json")).unwrap();
+    for (path, module) in [
+        ("NzeaCore.core.front.ifu", "Ifu"),
+        ("NzeaCore.core.middle", "Middle"),
+        ("NzeaCore.core.back.int_0", "IntPath"),
+        ("NzeaCore.core.back.mem", "MemPath"),
+    ] {
+        assert_eq!(trace.module_for(path, None), Some(&trace.modules[module]));
+    }
+    assert!(
+        fs::read_to_string(hw.join("Back.sv"))
+            .unwrap()
+            .contains("IntPath int_0 (")
+    );
     assert!(
         !list
             .iter()
@@ -233,7 +262,7 @@ fn robot_tile_has_clocked_reads_and_counters() {
     assert!(list.contains("stat_motion_frames.sv"));
     assert!(list.contains("stat_core_back_int_bp_branch.sv"));
     let schema = fs::read_to_string(dir.join("NzeaTile.stats.toml")).unwrap();
-    assert_eq!(schema.matches("[[counter]]").count(), 70);
+    assert_eq!(schema.matches("[[counter]]").count(), 73);
     assert_eq!(schema.matches("[[derived]]").count(), 3);
     run(
         "verilator",
@@ -398,6 +427,13 @@ fn subject_filelist_includes_every_boundary() {
     let tmp = TempDir::new("cli_subject");
     run(CLI, &["--target", "subject"], tmp.path());
     let list = files(&tmp.path().join("build/rust/subject-rtl"));
+    let trace =
+        nzea_trace::Trace::read(&tmp.path().join("build/rust/subject-rtl/trace.json")).unwrap();
+    assert_eq!(trace.roots.len(), 4);
+    for name in ["IbusDpiDevice", "BusDpiDevice", "Clint", "BenchTimer"] {
+        assert!(trace.roots.contains(name));
+        assert!(trace.modules.contains_key(name));
+    }
     for name in [
         "IbusDpiDevice.sv",
         "BusDpiDevice.sv",

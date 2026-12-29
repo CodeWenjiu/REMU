@@ -53,43 +53,34 @@ impl<'a, B> Decoupled<'a, B> {
 
 #[track_caller]
 pub fn skid(
-    name: &str,
     clock: Value<'_>,
     reset: Value<'_>,
     flush: Value<'_>,
     input: Decoupled<'_>,
     output: Decoupled<'_>,
 ) {
-    skid_in(
-        clock.circuit().domain(clock, reset),
-        name,
-        flush,
-        input,
-        output,
-    );
+    skid_in(clock.circuit().domain(clock, reset), flush, input, output);
 }
 
 #[track_caller]
+#[crate::named]
 pub fn skid_in(
     domain: crate::Domain<'_>,
-    name: &str,
     flush: Value<'_>,
     input: Decoupled<'_>,
     output: Decoupled<'_>,
 ) {
     let zero = input.valid.zero();
-    let head_valid = domain.reg_init(&format!("{name}HeadValid"), zero);
-    let tail_valid = domain.reg_init(&format!("{name}TailValid"), zero);
-    let head = domain.reg(&format!("{name}Head"), input.bits.ty());
-    let tail = domain.reg(&format!("{name}Tail"), input.bits.ty());
+    let head_valid = domain.reg_init(zero);
+    let tail_valid = domain.reg_init(zero);
+    let head = domain.reg(input.bits.ty());
+    let tail = domain.reg(input.bits.ty());
 
     input.ready.connect(!tail_valid);
     output.valid.connect(head_valid);
     output.bits.connect(head);
-    when(!head_valid | output.ready, || {
-        head.connect(tail_valid.mux(tail, input.bits))
-    });
-    when(!tail_valid, || tail.connect(input.bits));
+    when!(!head_valid | output.ready => head.connect(tail_valid.mux(tail, input.bits)));
+    when!(!tail_valid => tail.connect(input.bits));
     // Flush discards queued requests at the edge; a visible head can still transfer on that edge.
     head_valid.connect(!flush & (input.valid | (head_valid & !output.ready) | tail_valid));
     tail_valid.connect(!flush & !output.ready & (tail_valid | (input.valid & head_valid)));

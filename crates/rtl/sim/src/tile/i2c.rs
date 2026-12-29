@@ -1,5 +1,6 @@
 use crate::dpi_write_instance;
-use nzea::{Circuit, Decoupled, Definition, Type::Bool, Value, when};
+use nzea::{Circuit, Definition, Type::Bool, Value, when};
+use rtl_common::fabric::LiteBus;
 use rtl_device::{I2cMasterIo, I2cMasterParameter};
 
 pub(super) fn define<'a>(
@@ -19,6 +20,7 @@ pub(super) fn define<'a>(
     })
 }
 
+#[nzea::named]
 fn architecture(
     c: &Circuit,
     scope: &str,
@@ -28,30 +30,29 @@ fn architecture(
 ) {
     let io = I2cMasterIo::bind(c);
     let domain = c.domain(io.clock, !io.reset_n);
-    let req = Decoupled::bind(io.bus.field("req"));
-    let resp = Decoupled::bind(io.bus.field("resp"));
+    let LiteBus { req, resp } = *io.bus;
 
     let bit_period = parameter.clock_hz / parameter.bit_hz;
     let period_bits = rtl_common::arith::ceil_log2(bit_period);
     let reload = c.uint(u64::from(bit_period - 1), period_bits);
     let half_period = c.uint(u64::from(bit_period / 2), period_bits);
 
-    let busy = domain.reg_init("busy", c.uint(0, 1));
-    let is_read = domain.reg_init("isRead", c.uint(0, 1));
-    let addr_reg = domain.reg_init("addrReg", c.uint(0, parameter.width));
-    let wdata_reg = domain.reg_init("wdataReg", c.uint(0, parameter.width));
-    let wstrb_reg = domain.reg_init("wstrbReg", c.uint(0, parameter.width / 8));
-    let field = domain.reg_init("field", c.uint(0, 3));
-    let bit_in_field = domain.reg_init("bitInField", c.uint(0, 4));
-    let byte_in_data = domain.reg_init("byteInData", c.uint(0, 2));
-    let counter = domain.reg_init("counter", reload);
-    let tx_byte = domain.reg_init("txByte", c.uint(0, 8));
-    let tx_word = domain.reg_init("txWord", c.uint(0, parameter.width));
-    let read_word = domain.reg_init("readWord", c.uint(0, parameter.width));
-    let resp_valid = domain.reg_init("respValid", c.uint(0, 1));
-    let resp_data = domain.reg_init("respData", c.uint(0, parameter.width));
-    let resp_user = domain.reg_init("respUser", c.uint(0, parameter.user_width));
-    let resp_id = domain.reg_init("respId", c.uint(0, parameter.id_width));
+    let busy = domain.reg_init(c.uint(0, 1));
+    let is_read = domain.reg_init(c.uint(0, 1));
+    let addr_reg = domain.reg_init(c.uint(0, parameter.width));
+    let wdata_reg = domain.reg_init(c.uint(0, parameter.width));
+    let wstrb_reg = domain.reg_init(c.uint(0, parameter.width / 8));
+    let field = domain.reg_init(c.uint(0, 3));
+    let bit_in_field = domain.reg_init(c.uint(0, 4));
+    let byte_in_data = domain.reg_init(c.uint(0, 2));
+    let counter = domain.reg_init(reload);
+    let tx_byte = domain.reg_init(c.uint(0, 8));
+    let tx_word = domain.reg_init(c.uint(0, parameter.width));
+    let read_word = domain.reg_init(c.uint(0, parameter.width));
+    let resp_valid = domain.reg_init(c.uint(0, 1));
+    let resp_data = domain.reg_init(c.uint(0, parameter.width));
+    let resp_user = domain.reg_init(c.uint(0, parameter.user_width));
+    let resp_id = domain.reg_init(c.uint(0, parameter.id_width));
 
     let zero_bit = c.uint(0, 1);
     let one_bit = c.uint(1, 1);
@@ -74,17 +75,11 @@ fn architecture(
     let last_bit_of_field = bit_in_field.eq(bit_eight);
     let last_data_byte = byte_in_data.eq(byte_three);
 
-    when(!busy, || {
-        counter.connect(reload);
-    })
-    .otherwise(|| {
-        when(tick, || {
-            counter.connect(reload);
-        })
-        .otherwise(|| {
-            counter.connect((counter - one_period).bits(period_bits - 1, 0));
-        });
-    });
+    when! {
+        !busy => counter.connect(reload),
+        tick => counter.connect(reload),
+        _ => counter.connect((counter - one_period).bits(period_bits - 1, 0)),
+    }
 
     let local = (addr_reg - c.uint(parameter.base, parameter.width)).bits(parameter.width - 1, 0);
     let pointer_byte = local.bits(9, 2);
@@ -106,103 +101,96 @@ fn architecture(
         wstrb_reg.pad(32),
     );
 
-    when(busy & tick & bit_in_field.lt(bit_eight), || {
-        when(
-            field.eq(field_addr) | field.eq(field_pointer) | field.eq(field_addr_read),
-            || {
+    when!(busy & tick & bit_in_field.lt(bit_eight) => {
+        when! {
+            field.eq(field_addr) | field.eq(field_pointer) | field.eq(field_addr_read) => {
                 tx_byte.connect((tx_byte << 1).bits(7, 0));
-            },
-        )
-        .otherwise(|| {
-            when(field.eq(field_data), || {
-                tx_word.connect((tx_word << 1).bits(parameter.width - 1, 0));
-            });
-        });
+            }
+            field.eq(field_data) => tx_word.connect((tx_word << 1).bits(parameter.width - 1, 0)),
+        }
     });
 
-    when(busy & tick, || {
+    when!(busy & tick => {
         let is_start = field.eq(field_start);
         let is_addr = field.eq(field_addr);
         let is_pointer = field.eq(field_pointer);
         let is_restart = field.eq(field_restart);
         let is_addr_read = field.eq(field_addr_read);
         let is_data = field.eq(field_data);
-        when(is_start, || {
-            field.connect(field_addr);
-            bit_in_field.connect(bit_zero);
-            tx_byte.connect(addr_write);
-        })
-        .elsewhen(is_addr, || {
-            when(last_bit_of_field, || {
-                field.connect(field_pointer);
+        when! {
+            is_start => {
+                field.connect(field_addr);
                 bit_in_field.connect(bit_zero);
-                tx_byte.connect(pointer_byte);
-            })
-            .otherwise(|| {
-                bit_in_field.connect((bit_in_field + c.uint(1, 4)).bits(3, 0));
-            });
-        })
-        .elsewhen(is_pointer, || {
-            when(last_bit_of_field, || {
+                tx_byte.connect(addr_write);
+            }
+            is_addr => {
+                when! {
+                    last_bit_of_field => {
+                        field.connect(field_pointer);
+                        bit_in_field.connect(bit_zero);
+                        tx_byte.connect(pointer_byte);
+                    }
+                    _ => bit_in_field.connect((bit_in_field + c.uint(1, 4)).bits(3, 0)),
+                }
+            }
+            is_pointer => {
+                when! {
+                    last_bit_of_field => {
+                        bit_in_field.connect(bit_zero);
+                        when! {
+                            is_read => field.connect(field_restart),
+                            _ => {
+                                field.connect(field_data);
+                                byte_in_data.connect(byte_zero);
+                                tx_word.connect(wdata_reg);
+                            }
+                        }
+                    }
+                    _ => bit_in_field.connect((bit_in_field + c.uint(1, 4)).bits(3, 0)),
+                }
+            }
+            is_restart => {
+                field.connect(field_addr_read);
                 bit_in_field.connect(bit_zero);
-                when(is_read, || {
-                    field.connect(field_restart);
-                })
-                .otherwise(|| {
-                    field.connect(field_data);
-                    byte_in_data.connect(byte_zero);
-                    tx_word.connect(wdata_reg);
-                });
-            })
-            .otherwise(|| {
-                bit_in_field.connect((bit_in_field + c.uint(1, 4)).bits(3, 0));
-            });
-        })
-        .elsewhen(is_restart, || {
-            field.connect(field_addr_read);
-            bit_in_field.connect(bit_zero);
-            tx_byte.connect(addr_read);
-        })
-        .elsewhen(is_addr_read, || {
-            when(last_bit_of_field, || {
-                field.connect(field_data);
-                bit_in_field.connect(bit_zero);
-                byte_in_data.connect(byte_zero);
-                tx_word.connect(far_read);
-                read_word.connect(far_read);
-            })
-            .otherwise(|| {
-                bit_in_field.connect((bit_in_field + c.uint(1, 4)).bits(3, 0));
-            });
-        })
-        .elsewhen(is_data, || {
-            when(last_bit_of_field, || {
-                bit_in_field.connect(bit_zero);
-                when(last_data_byte, || {
-                    field.connect(field_stop);
-                })
-                .otherwise(|| {
-                    byte_in_data.connect((byte_in_data + c.uint(1, 2)).bits(1, 0));
-                });
-            })
-            .otherwise(|| {
-                bit_in_field.connect((bit_in_field + c.uint(1, 4)).bits(3, 0));
-            });
-        })
-        .otherwise(|| {
-            busy.connect(zero_bit);
-            resp_valid.connect(one_bit);
-            resp_data.connect(is_read.mux(read_word, zero_word));
-        });
+                tx_byte.connect(addr_read);
+            }
+            is_addr_read => {
+                when! {
+                    last_bit_of_field => {
+                        field.connect(field_data);
+                        bit_in_field.connect(bit_zero);
+                        byte_in_data.connect(byte_zero);
+                        tx_word.connect(far_read);
+                        read_word.connect(far_read);
+                    }
+                    _ => bit_in_field.connect((bit_in_field + c.uint(1, 4)).bits(3, 0)),
+                }
+            }
+            is_data => {
+                when! {
+                    last_bit_of_field => {
+                        bit_in_field.connect(bit_zero);
+                        when! {
+                            last_data_byte => field.connect(field_stop),
+                            _ => byte_in_data.connect((byte_in_data + c.uint(1, 2)).bits(1, 0)),
+                        }
+                    }
+                    _ => bit_in_field.connect((bit_in_field + c.uint(1, 4)).bits(3, 0)),
+                }
+            }
+            _ => {
+                busy.connect(zero_bit);
+                resp_valid.connect(one_bit);
+                resp_data.connect(is_read.mux(read_word, zero_word));
+            }
+        }
     });
 
-    when(resp_valid & resp.ready, || {
-        resp_valid.connect(zero_bit);
-    });
+    when!(resp_valid & resp.ready => resp_valid.connect(zero_bit));
 
     let req_ready = (!busy) & (!resp_valid | resp.ready) & io.reset_n;
     req.ready.connect(req_ready);
-    let fire = c.wire("fire", Bool);
+    let fire = c.wire(Bool);
     fire.connect(req.valid & req_ready);
     if rtl_common::stat::active() {
         let stats = rtl_common::stat::StatScope::root().child(scope);
@@ -216,13 +204,13 @@ fn architecture(
                 .inc(event);
         }
     }
-    when(fire, || {
-        addr_reg.connect(req.bits.field("addr"));
-        wdata_reg.connect(req.bits.field("wdata"));
-        wstrb_reg.connect(req.bits.field("wstrb"));
-        resp_user.connect(req.bits.field("user"));
-        resp_id.connect(req.bits.field("id"));
-        is_read.connect(!req.bits.field("wen"));
+    when!(fire => {
+        addr_reg.connect(req.bits.addr);
+        wdata_reg.connect(req.bits.wdata());
+        wstrb_reg.connect(req.bits.wstrb());
+        resp_user.connect(req.bits.user);
+        resp_id.connect(req.bits.id);
+        is_read.connect(!req.bits.wen());
         busy.connect(one_bit);
         field.connect(field_start);
         bit_in_field.connect(bit_zero);
@@ -230,9 +218,9 @@ fn architecture(
     });
 
     resp.valid.connect(resp_valid);
-    resp.bits.field("data").connect(resp_data);
-    resp.bits.field("user").connect(resp_user);
-    resp.bits.field("id").connect(resp_id);
+    resp.bits.data.connect(resp_data);
+    resp.bits.user.connect(resp_user);
+    resp.bits.id.connect(resp_id);
 
     let scl_high = counter.lt(half_period);
     let ack_level = is_read.mux(last_data_byte.mux(one_bit, zero_bit), one_bit);
@@ -248,8 +236,8 @@ fn architecture(
     );
     let scl = (!busy) | special | scl_high;
     let sda = (!busy).mux(one_bit, special.mux(special_level, bit_level));
-    io.boundary.field("scl").connect(scl);
-    io.boundary.field("sda").connect(sda);
+    io.boundary.scl.connect(scl);
+    io.boundary.sda.connect(sda);
 }
 
 fn dpi_read_instance<'a>(

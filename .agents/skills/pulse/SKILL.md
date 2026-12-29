@@ -148,13 +148,52 @@ A bare signal used as a predicate tests its most significant bit. Use `data != 0
 - `scan(input, initial, update)` starts with an unsigned literal and emits the updated state after each input. `state()` reads the previous state and `item()` the current input. A signal advances once per cycle. A duration or single-field sample advances once per surviving row, in stream order. Each scan owns one nullable unsigned 64-bit state. The state resets at the left edge of `--cycles`. The update may use arithmetic, comparisons, boolean operators, `is_x`, `select` and external signals. Apply temporal operators to external signals before using them in the update. A future reference to the state itself is invalid.
 - `running_sum(x)` works in either domain. `running_count(req)`, `streak(stall)` and `hold(req, data, 0)` are clocked functions from `std.pulse`. To reset on a signal, use `scan(req, 0, select(reset, 0, state() + item()))`. To count transactions above a threshold, use `count(filter(latency, item() > 2))`.
 
+## nzea waveform metadata
+
+Pulse uses only the waveform unless you explicitly supply metadata. A `trace.json` next to the waveform has no effect. The first command below works on any dump with those signals. The second uses the `trace.json` from the matching nzea RTL build to resolve Bundle fields, channel operations and enum constants.
+
+    pulse --wave run.fst eval --eval 'valid && ready'
+
+    pulse --wave run.fst eval --trace rtl/trace.json --scope '*dcache' \
+        --eval 'sample(top.req.fire, top.req.bits.addr)' \
+        --eval 'count(refillState == RefillState.Run)' --json
+
+- Pass `--trace FILE` to `eval` (alias `property`), `value` or `plot` on each command that needs nzea semantics, including individual lines in a batch. A missing or malformed file is an error. If a testbench renames an instance and the waveform lacks its module type, add `--scope tb.dut --module DCache` alongside `--trace FILE`.
+- Logical paths use the RTL field spellings from the declaration. Vector ports use numeric segments such as `ins.0.req.valid`. A Decoupled channel provides `.fire` and `.blocked` using the standard library. These predicates use the same samples as explicit valid/ready expressions. When the simulator updates signals on the selected edge, a testbench sampling clock just before that edge can capture the handshake inputs.
+- Named events use the metadata of their own scope. Explicit event namespaces take precedence over a same-named field. For example, `Cache.top.req.bits.addr` reads the request address in the scope bound to `Cache`.
+- Use leaf paths in `--signals`, and expressions in `--eval`, `--sample`, `value --at 'match(...)'` and `plot --mark`. The `signal` command lists the physical names that actually survived lowering and simulation. Missing signals and width mismatches are errors. Check the build and scope before interpreting an absent signal.
+- `diff` takes `--trace-a A/trace.json` and `--trace-b B/trace.json` independently. Each side without a file uses physical signals. Use both options to compare enum encodings across builds or to bind `--module NAME` on both sides.
+- Raw signals and ordinary event scripts also work without nzea metadata. The cache and Rust issue event files need matching trace metadata.
+
+### Native Rust queries
+
+Use `pulse_wave::Pulse` for ordinary waveforms. Open a waveform once and reuse the scope across assertions.
+
+    let mut wave = pulse_wave::Pulse::open("run.vcd")?;
+    let mut bus = wave.scope("tb.bus")?;
+    assert_eq!(bus.count("valid && ready")?, 2);
+
+For nzea semantics, import `pulse_nzea::PulseExt` and call `.with_trace(design.trace())` or `.with_trace_file(path)?`. The `nzea_test` crate re-exports both `Pulse` and `PulseExt`. Its `simulate_with_trace` helper attaches the elaborated design automatically and `dut(path)` binds the module to a testbench instance.
+
+    use pulse_nzea::{Pulse, PulseExt};
+
+    let mut wave = Pulse::open("issue.vcd")?.with_trace_file("rtl/trace.json")?;
+    let mut issue = wave.scope_as("tb.dut", "Middle")?
+        .events(include_str!("../../src/middle/issue.pulse"))?;
+    assert_eq!(issue.cycles("operand_wait")?, [13, 14]);
+    assert_eq!(issue.count("uop_move")?, 1);
+
+- `scope(path)` selects one scope. After attaching metadata, use `scope_as(path, module)` for a renamed instance. `events(text)` accepts local definitions and functions. Query each expression directly in Rust instead of using `emit`.
+- The default time base is the local `clock` rising edge or every timestamp if the signal is absent. `clocked_by(scope, signal)` requires that clock. `window(start..end)` selects a nonempty, in-bounds half-open range and keeps absolute cycle numbers.
+- `count(event)` counts point events or intervals. `cycles(event)` returns point-event cycles. `rows(expr)` returns event, interval or sample rows with `from` and `to` endpoints (cycle and tick) and `Vec<Option<u64>>` values. Missing values remain `None`. Use CLI `eval` for aggregate expressions such as histograms.
+
 ## Event definitions and cross-module composition
 
 Named events make queries reusable and let one `--eval` span multiple scopes.
 
 An event set binds a source to a scope and gives it a namespace name:
 
-    pulse property \
+    pulse property --trace rtl/trace.json \
         --event crates/rtl/cache/src/cache.pulse            TOP.NzeaTile.icache          Cache \
         --event crates/rtl/core/src/middle/retire.pulse TOP.NzeaTile.core.middle.wbu Wbu \
         --eval "Wbu.commit_fire && Cache.blocked" \

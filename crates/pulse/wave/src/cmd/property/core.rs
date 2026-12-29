@@ -3,7 +3,11 @@ use super::query::Query;
 use crate::WaveError;
 
 impl crate::Pulse {
-    pub(crate) fn property(&mut self, args: crate::command::PropertyArgs) -> Result<(), WaveError> {
+    pub fn property(
+        &mut self,
+        args: crate::command::PropertyArgs,
+        module: Option<&str>,
+    ) -> Result<(), WaveError> {
         let crate::command::PropertyArgs {
             script,
             scope,
@@ -20,7 +24,8 @@ impl crate::Pulse {
         let on = on.as_deref();
         let samples = &sample;
         let mut profile = super::profile::Profile::start();
-        let (bindings, evals) = super::event::Bindings::program(&event, script.as_deref(), &eval)?;
+        let (mut bindings, evals) =
+            super::event::Bindings::program(&event, script.as_deref(), &eval)?;
         if evals.is_empty() {
             return Err(WaveError::Parse(
                 "expected at least one emit or --eval".into(),
@@ -54,6 +59,12 @@ impl crate::Pulse {
             Some(p) => p.to_string(),
             None => super::super::hierarchy::top_scope(self.wav.hierarchy())?,
         };
+        bindings.bind(
+            self.wav.hierarchy(),
+            &scope_path,
+            self.resolver.as_deref(),
+            module,
+        )?;
 
         profile.mark("source");
         let (bindings, plan) = self.session.compile(&evals, bindings, &mut profile)?;

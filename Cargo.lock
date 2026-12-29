@@ -444,6 +444,9 @@ dependencies = [
 [[package]]
 name = "nzea_circt"
 version = "0.1.0"
+dependencies = [
+ "nzea_trace",
+]
 
 [[package]]
 name = "nzea_macro"
@@ -463,6 +466,15 @@ name = "nzea_test"
 version = "0.1.0"
 dependencies = [
  "nzea_circt",
+ "pulse_nzea",
+]
+
+[[package]]
+name = "nzea_trace"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -558,9 +570,18 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "pulse_nzea",
  "pulse_wave",
  "serde_json",
  "tracing",
+]
+
+[[package]]
+name = "pulse_nzea"
+version = "0.1.0"
+dependencies = [
+ "nzea_trace",
+ "pulse_wave",
 ]
 
 [[package]]
@@ -578,7 +599,6 @@ name = "pulse_wave"
 version = "0.1.0"
 dependencies = [
  "clap",
- "nzea_macro",
  "proptest",
  "serde",
  "serde_json",
@@ -678,6 +698,7 @@ dependencies = [
  "nzea",
  "nzea_macro",
  "nzea_test",
+ "nzea_trace",
  "rtl_cache",
  "rtl_common",
  "rtl_core",

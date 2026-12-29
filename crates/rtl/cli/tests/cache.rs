@@ -70,6 +70,38 @@ fn tile_defaults_to_read_only_and_write_through_caches() {
     );
     assert_eq!(config["dcache"]["access"], "ReadWrite");
     assert_eq!(config["dcache"]["writePolicy"], "WriteThrough");
+
+    let trace = nzea_trace::Trace::read(&tmp.path().join("rtl/trace.json")).unwrap();
+    let ic = trace.module_for("TOP.NzeaTile.icache", None).unwrap();
+    let dc = trace.module_for("TOP.NzeaTile.dcache", None).unwrap();
+    assert_eq!(Some(dc), trace.module_for("tb.dut", Some("DCache")));
+    assert!(trace.module_for("TOP.NzeaTile.unknown", None).is_none());
+    let xbar = trace.module_for("TOP.NzeaTile.xbar", None).unwrap();
+    assert_eq!(
+        xbar.signals["ins.0.req.bits.addr"].rtl,
+        "ins_0_req_bits_addr"
+    );
+    assert!(!ic.signals.contains_key("top.req.bits.wen"));
+    assert_eq!(dc.signals["top.req.bits.wen"].rtl, "top_req_bits_wen");
+    assert_eq!(dc.signals["queueStageReq.wen"].rtl, "queueStageReq_wen");
+    assert_eq!(dc.signals["loadValid"].width, 1);
+    for cache in [ic, dc] {
+        assert_eq!(cache.channels["top.req"], nzea_trace::Protocol::Decoupled);
+        assert_eq!(
+            cache.signals["top.req.ready"].direction,
+            nzea_trace::Direction::Output
+        );
+        assert_eq!(
+            cache.signals["top.resp.ready"].direction,
+            nzea_trace::Direction::Input
+        );
+        assert_eq!(cache.signals["top.req.bits.addr"].width, 32);
+        assert_eq!(
+            cache.signals["refillState"].enum_name.as_deref(),
+            Some("RefillState")
+        );
+        assert_eq!(cache.enums["RefillState"].variants["Run"], 1);
+    }
 }
 
 #[test]

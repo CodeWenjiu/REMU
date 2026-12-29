@@ -3,10 +3,7 @@ use nzea::{
     Port::{Input, Output},
     Type::{Bool, Clock, SInt, UInt},
 };
-use nzea::{
-    Decoupled, Field, Type, decoupled, interface, mux_1h, mux_case, mux_lookup, mux_tree, skid,
-    when,
-};
+use nzea::{Type, bundle, interface, mux_1h, mux_case, mux_lookup, mux_tree, skid, when};
 use nzea_test::{self as common, simulate};
 
 #[test]
@@ -183,6 +180,7 @@ endmodule
 }
 
 #[test]
+#[nzea::named]
 fn counter_sync_reset_load_priority_hold_and_overflow() {
     let c = Circuit::with_ports(
         "Counter8",
@@ -201,9 +199,11 @@ fn counter_sync_reset_load_priority_hold_and_overflow() {
     let enable = c.signal("enable");
     let data = c.signal("data");
     let domain = c.domain(clk, rst);
-    let count = domain.reg_init("count", data.zero());
-    when(load, || count.connect(data))
-        .elsewhen(enable, || count.connect((count + count.one()).bits(7, 0)));
+    let count = domain.reg_init(data.zero());
+    when! {
+        load => count.connect(data),
+        enable => count.connect((count + count.one()).bits(7, 0)),
+    }
     c.signal("y").connect(count);
     simulate(&c, "Counter8", COUNTER_TB);
 }
@@ -368,8 +368,16 @@ endmodule
 "#;
 
 #[test]
+#[nzea::named]
 fn two_stage_elastic_slice_behavior() {
-    let bus = decoupled(UInt(8));
+    interface! {
+        struct SliceIo() {
+            clk: Input(Clock),
+            rst: Input(Bool),
+            src: Input(Decoupled(UInt(8))),
+            dst: Output(Decoupled(UInt(8))),
+        }
+    }
     let c = Circuit::with_ports(
         "Top",
         &[
@@ -383,69 +391,41 @@ fn two_stage_elastic_slice_behavior() {
             Output("out_bits", UInt(8)),
         ],
     );
-    let def = c.define(
-        "Slice",
-        &[
-            Input("clk", Clock),
-            Input("rst", Bool),
-            Input("src", bus.clone()),
-            Output("dst", bus.clone()),
-        ],
-        |m| {
-            let clk = m.signal("clk");
-            let rst = m.signal("rst");
-            let src = m.signal("src");
-            let dst = m.signal("dst");
-            let sv = src.field("valid");
-            let sr = src.field("ready");
-            let sb = src.field("bits");
-            let dv = dst.field("valid");
-            let dr = dst.field("ready");
-            let db = dst.field("bits");
-            let valid = m.reg_init("valid", clk, rst, m.uint(0, 1));
-            let bits = m.reg("bits", UInt(8), clk);
-            let ready = !valid | dr;
-            sr.connect(ready);
-            dv.connect(valid);
-            db.connect(bits);
-            when(sv & ready, || {
-                bits.connect(sb);
+    let def = c.define("Slice", &SliceIo::ports(), |m| {
+        let io = SliceIo::bind(m);
+        let domain = m.domain(io.clk, io.rst);
+        let valid = domain.reg_init(m.uint(0, 1));
+        let bits = domain.reg(UInt(8));
+        let ready = !valid | io.dst.ready;
+        io.src.ready.connect(ready);
+        io.dst.valid.connect(valid);
+        io.dst.bits.connect(bits);
+        when! {
+            io.src.valid & ready => {
+                bits.connect(io.src.bits);
                 valid.connect(valid.one());
-            })
-            .elsewhen(dr, || valid.connect(valid.zero()));
-        },
-    );
-    let first = c.instance("first", &def);
-    let second = c.instance("second", &def);
-    let clk = c.signal("clk");
-    let rst = c.signal("rst");
-    first.signal("clk").connect(clk);
-    first.signal("rst").connect(rst);
-    second.signal("clk").connect(clk);
-    second.signal("rst").connect(rst);
-    first
-        .signal("src")
-        .field("valid")
-        .connect(c.signal("in_valid"));
-    first
-        .signal("src")
-        .field("bits")
-        .connect(c.signal("in_bits"));
-    c.signal("in_ready")
-        .connect(first.signal("src").field("ready"));
-    second.signal("src").connect(first.signal("dst"));
-    c.signal("out_valid")
-        .connect(second.signal("dst").field("valid"));
-    c.signal("out_bits")
-        .connect(second.signal("dst").field("bits"));
-    second
-        .signal("dst")
-        .field("ready")
-        .connect(c.signal("out_ready"));
+            }
+            io.dst.ready => valid.connect(valid.zero()),
+        }
+    });
+    let first = SliceIo::instance(&c.instance("first", &def));
+    let second = SliceIo::instance(&c.instance("second", &def));
+    for slice in [first, second] {
+        slice.clk.connect(c.signal("clk"));
+        slice.rst.connect(c.signal("rst"));
+    }
+    first.src.valid.connect(c.signal("in_valid"));
+    first.src.bits.connect(c.signal("in_bits"));
+    c.signal("in_ready").connect(first.src.ready);
+    second.src.connect(first.dst);
+    c.signal("out_valid").connect(second.dst.valid);
+    c.signal("out_bits").connect(second.dst.bits);
+    second.dst.ready.connect(c.signal("out_ready"));
     simulate(&c, "Top", ELASTIC_TB);
 }
 
 #[test]
+#[nzea::named]
 fn vector_access_nested_when_and_async_reset() {
     let c = Circuit::with_ports(
         "Select",
@@ -459,15 +439,22 @@ fn vector_access_nested_when_and_async_reset() {
             Output("y", UInt(8)),
         ],
     );
-    let data = c.wire("data", UInt(8).vector(2));
+    let data = c.wire(UInt(8).vector(2));
     data.index(0).connect(c.signal("a"));
     data.index(1).connect(c.signal("b"));
-    let result = c.reg_init("result", c.signal("clk"), c.signal("rst"), c.uint(0, 8));
+    let result = c
+        .domain(c.signal("clk"), c.signal("rst"))
+        .reg_init(c.uint(0, 8));
     let selected = data.at(c.signal("sel"));
-    when(c.signal("enable"), || {
-        when(selected.bit(7), || result.connect(!selected)).otherwise(|| result.connect(selected));
-    })
-    .otherwise(|| result.connect(result.uint_like(42)));
+    when! {
+        c.signal("enable") => {
+            when! {
+                selected.bit(7) => result.connect(!selected),
+                _ => result.connect(selected),
+            }
+        }
+        _ => result.connect(result.uint_like(42)),
+    }
     c.signal("y").connect(result);
     simulate(
         &c,
@@ -499,19 +486,19 @@ endmodule
     );
 }
 
-interface! {
-    pub struct QueueIo(width: u32) {
-        clk: Input(Clock), rst: Input(Bool), flush: Input(Bool),
-        src: Input(decoupled(payload(width))),
-        dst: Output(decoupled(payload(width))),
+bundle! {
+    struct Payload(width: u32) {
+        data: UInt(width),
+        id: UInt(3),
     }
 }
 
-fn payload(width: u32) -> Type {
-    Type::Bundle(vec![
-        Field::aligned("data", UInt(width)),
-        Field::aligned("id", UInt(3)),
-    ])
+interface! {
+    struct QueueIo(width: u32) {
+        clk: Input(Clock), rst: Input(Bool), flush: Input(Bool),
+        src: Input(Decoupled(Payload(width))),
+        dst: Output(Decoupled(Payload(width))),
+    }
 }
 
 #[test]
@@ -521,14 +508,7 @@ fn skid_buffer_matches_queue_with_flush() {
     let io = QueueIo::bind(&c);
     let buffer = c.define("Skid", &ports, |m| {
         let io = QueueIo::bind(m);
-        skid(
-            "req",
-            io.clk,
-            io.rst,
-            io.flush,
-            Decoupled::bind(io.src),
-            Decoupled::bind(io.dst),
-        );
+        skid(io.clk, io.rst, io.flush, io.src.untyped(), io.dst.untyped());
     });
     let q = QueueIo::instance(&c.instance("buffer", &buffer));
     q.clk.connect(io.clk);

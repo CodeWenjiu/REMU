@@ -1,11 +1,11 @@
 use crate::ila;
 use nzea::{
-    Circuit, Decoupled, Domain, Generator,
+    Circuit, Domain, Generator,
     Type::{Bool, Clock},
     Value, interface, when,
 };
 use rtl_common::arith::{add_wrap, sub_wrap};
-use rtl_common::signals::dbus;
+use rtl_common::fabric::{LiteBus, LiteBusShape};
 use rtl_device::UartRx;
 
 const STATE_BITS: u32 = 3;
@@ -32,7 +32,7 @@ interface! {
         reset_n: Input(Bool),
         rxd: Input(Bool),
         boot_hold_n: Output(Bool),
-        load: Output(dbus(BUS_WIDTH)),
+        load: Output(LiteBus(LiteBusShape::dbus(BUS_WIDTH))),
     }
 }
 
@@ -65,23 +65,24 @@ impl Generator for BootDdr {
         self.validate();
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let domain = c.domain(io.clock, (!io.reset_n).as_async_reset());
 
-        let rx_io = UartRx::new(self.clock_hz, self.line_hz).instantiate(c, "rx");
+        let rx_io = UartRx::new(self.clock_hz, self.line_hz).instantiate_named(c, "rx");
         rx_io.clock.connect(io.clock);
         rx_io.reset_n.connect(io.reset_n);
         rx_io.rxd.connect(io.rxd);
 
-        let state = domain.reg_init("state", c.uint(S_IDLE, STATE_BITS));
-        let shift = domain.reg_init("shift", c.uint(0, 32));
-        let byte = domain.reg_init("byte", c.uint(0, 3));
-        let magic_low = domain.reg_init("magicLow", c.uint(0, 32));
-        let addr = domain.reg_init("addr", c.uint(0, 32));
-        let words = domain.reg_init("words", c.uint(0, 32));
-        let words_left = domain.reg_init("wordsLeft", c.uint(0, 32));
-        let written = domain.reg_init("written", c.uint(0, 32));
-        let loaded = domain.reg_init("loaded", c.uint(0, 1));
+        let state = domain.reg_init_named("state", c.uint(S_IDLE, STATE_BITS));
+        let shift = domain.reg_init(c.uint(0, 32));
+        let byte = domain.reg_init(c.uint(0, 3));
+        let magic_low = domain.reg_init(c.uint(0, 32));
+        let addr = domain.reg_init(c.uint(0, 32));
+        let words = domain.reg_init(c.uint(0, 32));
+        let words_left = domain.reg_init_named("wordsLeft", c.uint(0, 32));
+        let written = domain.reg_init(c.uint(0, 32));
+        let loaded = domain.reg_init(c.uint(0, 1));
 
         let rx_data = rx_io.data;
         let rx_valid = rx_io.valid;
@@ -89,29 +90,29 @@ impl Generator for BootDdr {
         let magic_shift = rx_data.cat(magic_low.bits(31, 8));
         let at_word = byte.eq_uint(3);
 
-        when(rx_valid, || {
+        when!(rx_valid => {
             shift.connect(word);
             byte.connect(add_wrap(byte, c.uint(1, 3), 3));
             magic_low.connect(magic_shift);
         });
 
-        when(state.eq_uint(S_IDLE), || {
-            when(magic_low.eq_uint(MAGIC), || {
+        when!(state.eq_uint(S_IDLE) => {
+            when!(magic_low.eq_uint(MAGIC) => {
                 state.connect(c.uint(S_ADDR, STATE_BITS));
                 byte.connect(c.uint(0, 3));
             });
         });
 
-        when(state.eq_uint(S_ADDR), || {
-            when(rx_valid & at_word, || {
+        when!(state.eq_uint(S_ADDR) => {
+            when!(rx_valid & at_word => {
                 addr.connect(word);
                 byte.connect(c.uint(0, 3));
                 state.connect(c.uint(S_SIZE, STATE_BITS));
             });
         });
 
-        when(state.eq_uint(S_SIZE), || {
-            when(rx_valid & at_word, || {
+        when!(state.eq_uint(S_SIZE) => {
+            when!(rx_valid & at_word => {
                 words.connect(word);
                 words_left.connect(word);
                 byte.connect(c.uint(0, 3));
@@ -122,36 +123,32 @@ impl Generator for BootDdr {
             });
         });
 
-        when(state.eq_uint(S_DATA), || {
-            when(rx_valid & at_word, || {
+        when!(state.eq_uint(S_DATA) => {
+            when!(rx_valid & at_word => {
                 byte.connect(c.uint(0, 3));
                 state.connect(c.uint(S_WR_REQ, STATE_BITS));
             });
         });
 
-        let load = io.load;
-        let req = Decoupled::bind(load.field("req"));
-        let resp = Decoupled::bind(load.field("resp"));
+        let LiteBus { req, resp } = *io.load;
         let word_bytes = BUS_WIDTH / 8;
         req.valid.connect(state.eq_uint(S_WR_REQ));
-        req.bits.field("addr").connect(addr);
-        req.bits.field("wdata").connect(shift);
+        req.bits.addr.connect(addr);
+        req.bits.wdata().connect(shift);
         req.bits
-            .field("wstrb")
+            .wstrb()
             .connect(c.uint((1u64 << word_bytes) - 1, word_bytes));
-        req.bits.field("wen").connect(c.uint(1, 1));
-        req.bits.field("user").connect(c.uint(0, BUS_USER_WIDTH));
-        req.bits.field("id").connect(c.uint(0, BUS_ID_WIDTH));
+        req.bits.wen().connect(c.uint(1, 1));
+        req.bits.user.connect(c.uint(0, BUS_USER_WIDTH));
+        req.bits.id.connect(c.uint(0, BUS_ID_WIDTH));
         resp.ready.connect(c.uint(1, 1));
 
-        when(state.eq_uint(S_WR_REQ), || {
-            when(req.ready, || {
-                state.connect(c.uint(S_WR_RESP, STATE_BITS));
-            });
+        when!(state.eq_uint(S_WR_REQ) => {
+            when!(req.ready => state.connect(c.uint(S_WR_RESP, STATE_BITS)));
         });
 
-        when(state.eq_uint(S_WR_RESP), || {
-            when(resp.valid, || {
+        when!(state.eq_uint(S_WR_RESP) => {
+            when!(resp.valid => {
                 written.connect(add_wrap(written, c.uint(1, 32), 32));
                 addr.connect(add_wrap(addr, c.uint(u64::from(word_bytes), 32), 32));
                 words_left.connect(sub_wrap(words_left, c.uint(1, 32), 32));
@@ -162,7 +159,7 @@ impl Generator for BootDdr {
             });
         });
 
-        when(state.eq_uint(S_DONE), || {
+        when!(state.eq_uint(S_DONE) => {
             magic_low.connect(c.uint(0, 32));
             loaded.connect(loaded | words.neq_uint(0));
             state.connect(c.uint(S_IDLE, STATE_BITS));
@@ -195,12 +192,14 @@ interface! {
 
 pub struct Blinkers;
 
+#[nzea::named]
 fn blink<'a>(domain: Domain<'a>, name: &str, steady: Value<'a>) -> Value<'a> {
     let c = domain.circuit();
-    let count = domain.reg_init(&format!("{name}Count"), c.uint(0, BLINK_WIDTH));
+    let _scope = c.name_scope(name);
+    let count = domain.reg_init(c.uint(0, BLINK_WIDTH));
     count.connect(add_wrap(count, c.uint(1, BLINK_WIDTH), BLINK_WIDTH));
     let lit = count.bit(BLINK_WIDTH - 1) | steady;
-    let window = domain.reg_init(&format!("{name}Window"), c.uint(0, PWM_BITS));
+    let window = domain.reg_init(c.uint(0, PWM_BITS));
     window.connect(add_wrap(window, c.uint(1, PWM_BITS), PWM_BITS));
     let on = window.lt_uint(PWM_ON_CYCLES);
     !(lit & on)

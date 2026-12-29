@@ -27,7 +27,7 @@ impl SysuOp {
 }
 
 bundle! {
-    pub(super) struct SysuInput(width: u32) {
+    pub struct SysuInput(width: u32) {
         op: UInt(SysuOp::WIDTH),
         rs1: UInt(width),
         old: UInt(width),
@@ -37,7 +37,7 @@ bundle! {
 
 interface! {
     pub struct SysuIo(width: u32) {
-        input: Input(SysuInput::ty(width)),
+        input: Input(SysuInput(width)),
         data: Output(UInt(width)),
         leaves: Output(Bool),
         write: Output(Bool),
@@ -72,7 +72,7 @@ impl Sysu {
             rs1,
             old,
             csr_type,
-        } = SysuInput::bind(io.input);
+        } = *io.input;
         let is = |kind: SysuOp| op.eq_uint(kind as u64);
         let replace = is(Csrrw) | is(Csrrwi);
         let set = is(Csrrs) | is(Csrrsi);

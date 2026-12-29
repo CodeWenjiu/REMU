@@ -1,4 +1,4 @@
-use super::{reg_next, reg_next_init, reset_pc};
+use super::reset_pc;
 use crate::{CoreConfig, TargetPolicy};
 use nzea::{
     Circuit, Domain, Generator,
@@ -8,7 +8,9 @@ use nzea::{
 
 interface! {
     pub(super) struct BtbIo(w: u32, index_bits: u32) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
         lookup_pc: Input(UInt(w)),
         ahead_index: Input(UInt(index_bits)),
@@ -27,9 +29,9 @@ interface! {
 
 pub(super) struct Btb(pub(super) CoreConfig, pub(super) crate::BpuConfig);
 
-fn stage<'a>(domain: Domain<'a>, piped_fill: bool, name: &str, value: Value<'a>) -> Value<'a> {
+fn stage<'a>(domain: Domain<'a>, piped_fill: bool, value: Value<'a>) -> Value<'a> {
     if piped_fill {
-        reg_next(domain, name, value)
+        domain.reg_next(value)
     } else {
         value
     }
@@ -113,6 +115,7 @@ struct Admission {
     protection: u32,
 }
 
+#[nzea::named]
 fn admit<'a>(
     domain: Domain<'a>,
     update_pc: Value<'a>,
@@ -131,9 +134,9 @@ fn admit<'a>(
     let budget_bits = u32::BITS - protection.leading_zeros();
     let offset = update_pc.bits(offset_bits + 1, 2);
     let signature = offset.bits(offset_bits - 1, index_bits);
-    let previous = domain.reg("previous", UInt(offset_bits));
-    let resident = domain.reg("resident", UInt(offset_bits - index_bits).vector(entries));
-    let budget = domain.reg("budget", UInt(budget_bits).vector(entries));
+    let previous = domain.reg(UInt(offset_bits));
+    let resident = domain.reg(UInt(offset_bits - index_bits).vector(entries));
+    let budget = domain.reg(UInt(budget_bits).vector(entries));
     let remaining = budget.at(write);
     let refresh = resident.at(write).eq(signature);
     let occupied = valid.at(write);
@@ -144,9 +147,9 @@ fn admit<'a>(
         c.uint(0, budget_bits),
     );
     let decrement = (remaining - c.uint(1, budget_bits)).bits(budget_bits - 1, 0);
-    when(train, || {
+    when!(train => {
         previous.connect(offset);
-        when(accept, || resident.at(write).connect(signature));
+        when!(accept => resident.at(write).connect(signature));
         budget.at(write).connect(accept.mux(reload, decrement));
     });
     (train & accept).node("admit")
@@ -161,6 +164,7 @@ impl Generator for Btb {
         (self.0.width(), index_bits)
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let cfg = &self.1;
         let width = self.0.width();
@@ -202,13 +206,13 @@ impl Generator for Btb {
             "multiway BTB requires zero protection"
         );
 
-        let domain = c.domain(io.clock, !io.reset_n);
+        let domain = c.current_domain();
         let zero = c.uint(0, 1);
-        let read_pc = domain.reg_init("readPc", reset_pc(c, self.0));
+        let read_pc = domain.reg_init(reset_pc(c, self.0));
         let valids: Vec<Value<'_>> = (0..ways)
-            .map(|way| domain.reg(&format!("valid{way}"), Bool.vector(entries)))
+            .map(|_| domain.reg(Bool.vector(entries)))
             .collect();
-        when(!io.reset_n, || {
+        when!(!io.reset_n => {
             for valid in &valids {
                 for index in 0..entries {
                     valid.index(index).connect(zero);
@@ -218,7 +222,9 @@ impl Generator for Btb {
         let tags: Option<Vec<Value<'_>>> = if ways > 1 {
             Some(
                 (0..ways)
-                    .map(|way| domain.reg(&format!("tags{way}"), UInt(tag_bits).vector(entries)))
+                    .map(|way| {
+                        domain.reg_named(&format!("tags{way}"), UInt(tag_bits).vector(entries))
+                    })
                     .collect(),
             )
         } else {
@@ -234,8 +240,8 @@ impl Generator for Btb {
 
         let incoming = index_of(io.update_pc, index_bits, hash);
         let incoming_tag = tag_of(io.update_pc, width, index_bits);
-        let write = stage(domain, piped_fill, "fillIndex", incoming);
-        let update_tag = stage(domain, piped_fill, "fillTag", incoming_tag);
+        let write = stage(domain, piped_fill, incoming);
+        let update_tag = stage(domain, piped_fill, incoming_tag);
         let update_target = if cfg.compact_target {
             // A B-immediate spans at most half an 8 KiB region. PC bit 12 gives the direction of a crossing.
             let crossing = io.update_pc.bit(13) ^ io.update_target.bit(13);
@@ -274,30 +280,23 @@ impl Generator for Btb {
         } else {
             let directory = tags.as_ref().expect("multiway BTB has a tag directory");
             let way_bits = ways.ilog2();
-            let victim = domain.reg("victim", UInt(way_bits).vector(entries));
+            let victim = domain.reg(UInt(way_bits).vector(entries));
             let selected_way = victim.at(write);
             let commit = if piped_fill {
-                reg_next_init(domain, "commit", zero, train_target)
+                domain.reg_next_init(zero, train_target)
             } else {
                 train_target
             };
             let same_set = incoming.eq(write);
             let same_tag = incoming_tag.eq(update_tag);
-            let writes: Vec<Value<'_>> = (0..ways)
-                .map(|way| c.wire(&format!("wayWrite{way}"), Bool))
-                .collect();
+            let writes: Vec<Value<'_>> = (0..ways).map(|_| c.wire(Bool)).collect();
             let matches: Vec<Value<'_>> = (0..ways)
                 .map(|way| {
                     let hit = valids[way as usize].at(incoming)
                         & directory[way as usize].at(incoming).eq(incoming_tag);
                     if piped_fill {
                         let forward = same_set & writes[way as usize];
-                        reg_next_init(
-                            domain,
-                            &format!("wayMatch{way}"),
-                            zero,
-                            forward.mux(same_tag, hit),
-                        )
+                        domain.reg_next_init(zero, forward.mux(same_tag, hit))
                     } else {
                         hit
                     }
@@ -309,8 +308,8 @@ impl Generator for Btb {
                 .reduce(|a, b| a | b)
                 .expect("multiway BTB has ways");
             let successor = (selected_way + c.uint(1, way_bits)).bits(way_bits - 1, 0);
-            when(commit & replace, || victim.at(write).connect(successor));
-            when(!io.reset_n, || {
+            when!(commit & replace => victim.at(write).connect(successor));
+            when!(!io.reset_n => {
                 for index in 0..entries {
                     victim.index(index).connect(c.uint(0, way_bits));
                 }
@@ -318,8 +317,8 @@ impl Generator for Btb {
             for way in 0..ways {
                 let chosen = selected_way.eq_uint(u64::from(way));
                 writes[way as usize].connect(commit & (matches[way as usize] | (replace & chosen)));
-                when(writes[way as usize], || {
-                    directory[way as usize].at(write).connect(update_tag)
+                when!(writes[way as usize] => {
+                    directory[way as usize].at(write).connect(update_tag);
                 });
             }
             writes
@@ -338,7 +337,6 @@ impl Generator for Btb {
         let data = stage(
             domain,
             piped_fill,
-            "fillData",
             if split {
                 io.update_jump.cat(tagged_target)
             } else {
@@ -353,7 +351,7 @@ impl Generator for Btb {
             index_of(io.lookup_pc, index_bits, hash)
         };
         let selected_index = if cfg.ahead {
-            reg_next(domain, "selectedIndex", read_index)
+            domain.reg_next(read_index)
         } else {
             index_of(read_pc, index_bits, hash)
         };
@@ -384,58 +382,44 @@ impl Generator for Btb {
 
         let mut banks: Vec<(Value<'_>, Value<'_>)> = Vec::with_capacity(ways as usize);
         for way in 0..ways {
+            let _scope = c.name_scope(&format!("way{way}"));
             let enable = enables[way as usize];
             let valid = valids[way as usize];
-            when(enable & io.reset_n, || {
-                valid.at(write).connect(c.uint(1, 1))
-            });
+            when!(enable & io.reset_n => valid.at(write).connect(c.uint(1, 1)));
             let read_valid = if delayed {
-                let previous = domain.reg(&format!("previousValid{way}"), Bool.vector(entries));
+                let previous = domain.reg(Bool.vector(entries));
                 for j in 0..entries {
                     previous.index(j).connect(valid.index(j) & io.reset_n);
                 }
                 previous.at(selected_index)
             } else {
-                reg_next_init(
-                    domain,
-                    &format!("readValid{way}"),
-                    zero,
-                    valid.at(read_index),
-                )
+                domain.reg_next_init(zero, valid.at(read_index))
             };
             let entry = if use_regs {
-                let rows = domain.reg(&format!("rows{way}"), UInt(entry_bits).vector(entries));
-                let pending = domain.reg_init(&format!("pending{way}"), zero);
-                let address = domain.reg(&format!("address{way}"), UInt(index_bits));
-                let payload_reg = domain.reg(&format!("payload{way}"), UInt(entry_bits));
+                let rows = domain.reg(UInt(entry_bits).vector(entries));
+                let pending = domain.reg_init(zero);
+                let address = domain.reg(UInt(index_bits));
+                let payload_reg = domain.reg(UInt(entry_bits));
                 pending.connect(enable);
                 address.connect(write);
                 payload_reg.connect(data);
-                when(pending, || rows.at(address).connect(payload_reg));
+                when!(pending => rows.at(address).connect(payload_reg));
                 rows.at(selected_index)
             } else {
                 let table = domain.mem(&format!("table{way}"), entries, UInt(entry_bits));
                 table.writer.write(write, data, enable);
                 // Sample the async read before the concurrent write so a collision returns the old row.
-                let read_entry = domain.reg(&format!("readEntry{way}"), UInt(entry_bits));
+                let read_entry = domain.reg(UInt(entry_bits));
                 read_entry.connect(table.reader.read(read_index, c.uint(1, 1)));
                 read_entry
             };
             let matched = match tags.as_ref() {
                 Some(directory) if delayed => {
-                    let previous_tag = reg_next(
-                        domain,
-                        &format!("previousTag{way}"),
-                        directory[way as usize].at(write),
-                    );
+                    let previous_tag = domain.reg_next(directory[way as usize].at(write));
                     let hits: Vec<Value<'_>> = (0..entries)
                         .map(|j| {
-                            let replaced = reg_next_init(
-                                domain,
-                                &format!("replaced{way}_{j}"),
-                                zero,
-                                enable & write.eq_uint(u64::from(j)),
-                            );
+                            let replaced =
+                                domain.reg_next_init(zero, enable & write.eq_uint(u64::from(j)));
                             replaced.mux(
                                 previous_tag.eq(lookup_tag),
                                 directory[way as usize].index(j).eq(lookup_tag),
@@ -456,7 +440,7 @@ impl Generator for Btb {
                                 }
                                 None => directory[way as usize].at(read_index),
                             };
-                            reg_next(domain, &format!("storedTag{way}"), row)
+                            domain.reg_next(row)
                         }
                         None => entry.bits(tag_bits + target_bits - 1, target_bits),
                     };

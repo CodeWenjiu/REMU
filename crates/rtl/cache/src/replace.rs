@@ -24,6 +24,7 @@ pub(crate) struct ReplacementState<'a> {
 }
 
 impl<'a> ReplacementState<'a> {
+    #[nzea::named]
     pub(crate) fn new(domain: Domain<'a>, cfg: &CacheConfig) -> Self {
         let c = domain.circuit();
         let sets = cfg.sets;
@@ -32,16 +33,16 @@ impl<'a> ReplacementState<'a> {
         let state = match cfg.replacement {
             Replacement::Plru => {
                 let bits = ways - 1;
-                let trees = domain.reg("replTrees", UInt(bits).vector(sets));
+                let trees = domain.reg(UInt(bits).vector(sets));
                 PolicyState::Plru { trees }
             }
             Replacement::Random => {
-                let lfsr = domain.reg_init("replLfsr", c.uint(1, LFSR_BITS));
+                let lfsr = domain.reg_init(c.uint(1, LFSR_BITS));
                 PolicyState::Random { lfsr }
             }
             Replacement::Nmru => {
-                let mru = domain.reg("replMru", UInt(way_bits).vector(sets));
-                let lfsr = domain.reg_init("replLfsr", c.uint(1, LFSR_BITS));
+                let mru = domain.reg(UInt(way_bits).vector(sets));
+                let lfsr = domain.reg_init(c.uint(1, LFSR_BITS));
                 PolicyState::Nmru { mru, lfsr }
             }
         };
@@ -77,6 +78,7 @@ impl<'a> ReplacementState<'a> {
         has_free.mux(free_way, self.policy_way(set))
     }
 
+    #[nzea::named]
     pub(crate) fn delay_hit(
         &self,
         hit: Value<'a>,
@@ -84,18 +86,18 @@ impl<'a> ReplacementState<'a> {
         way: Value<'a>,
     ) -> WaySelect<'a> {
         let domain = self.domain;
-        let valid = domain.reg_init("touchPending", hit.zero());
+        let valid = domain.reg_init(hit.zero());
         valid.connect(hit);
         WaySelect {
             valid,
-            set: domain.reg_enable("touchSet", set, hit),
-            way: domain.reg_enable("touchWay", way, hit),
+            set: domain.reg_enable(set, hit),
+            way: domain.reg_enable(way, hit),
         }
     }
 
     pub(crate) fn advance(&self, install: WaySelect<'a>, hit: WaySelect<'a>) {
-        when(install.valid, || self.touch(install.set, install.way));
-        when(hit.valid, || self.touch(hit.set, hit.way));
+        when!(install.valid => self.touch(install.set, install.way));
+        when!(hit.valid => self.touch(hit.set, hit.way));
         self.reset();
     }
 
@@ -104,7 +106,7 @@ impl<'a> ReplacementState<'a> {
         match &self.state {
             PolicyState::Plru { trees } => {
                 let zero = c.uint(0, self.ways - 1);
-                when(self.domain.reset(), || {
+                when!(self.domain.reset() => {
                     for s in 0..self.sets {
                         trees.index(s).connect(zero);
                     }
@@ -113,7 +115,7 @@ impl<'a> ReplacementState<'a> {
             PolicyState::Random { .. } => {}
             PolicyState::Nmru { mru, .. } => {
                 let zero = c.uint(0, self.way_bits);
-                when(self.domain.reset(), || {
+                when!(self.domain.reset() => {
                     for s in 0..self.sets {
                         mru.index(s).connect(zero);
                     }
@@ -141,9 +143,7 @@ impl<'a> ReplacementState<'a> {
             PolicyState::Plru { trees } => {
                 let next = plru_next(trees.at(set), touched, self.ways);
                 for s in 0..self.sets {
-                    when(set.eq_uint(s as u64), || {
-                        trees.index(s).connect(next);
-                    });
+                    when!(set.eq_uint(s as u64) => trees.index(s).connect(next));
                 }
             }
             PolicyState::Random { lfsr } => {
@@ -151,9 +151,7 @@ impl<'a> ReplacementState<'a> {
             }
             PolicyState::Nmru { mru, lfsr } => {
                 for s in 0..self.sets {
-                    when(set.eq_uint(s as u64), || {
-                        mru.index(s).connect(touched);
-                    });
+                    when!(set.eq_uint(s as u64) => mru.index(s).connect(touched));
                 }
                 lfsr.connect(lfsr_next(*lfsr));
             }

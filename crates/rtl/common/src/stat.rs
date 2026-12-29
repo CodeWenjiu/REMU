@@ -8,6 +8,10 @@ use std::path::Path;
 
 use nzea::{Circuit, Type, Value};
 
+mod events;
+pub use crate::stats;
+pub use events::{ChannelEvents, StatEvent, channel, rule};
+
 pub const SCHEMA_VERSION: i32 = 2;
 pub const COUNTER_PREFIX: &str = "stat_";
 pub const FILE_SUFFIX: &str = ".stats.toml";
@@ -311,6 +315,22 @@ impl StatScope {
             data: instance.data,
             value: instance.value,
         }
+    }
+
+    #[track_caller]
+    pub fn count<'a>(
+        &self,
+        local: &str,
+        event: Value<'a>,
+        region: &StatRegion,
+        doc: &str,
+    ) -> StatHandle<'a> {
+        let c = event.circuit();
+        assert_eq!(event.ty(), Type::UInt(1), "stat '{local}' requires a Bool");
+        let domain = c.current_domain();
+        let counter = self.stat(c, domain.clock(), domain.reset_n(), local, region, doc);
+        counter.inc(event);
+        counter
     }
 
     pub fn rule(

@@ -85,15 +85,21 @@ impl<'a> Port<'a> {
 impl Value<'_> {
     #[track_caller]
     pub fn field(self, name: &str) -> Self {
+        self.optional_field(name)
+            .unwrap_or_else(|| panic!("unknown field {name}"))
+    }
+
+    #[track_caller]
+    pub fn optional_field(self, name: &str) -> Option<Self> {
         self.circuit.check(self);
-        let index = super::native::field_index(self.raw, name);
+        let index = super::native::field_index(self.raw, name)?;
         let raw = self.circuit.module.expr(
             self.circuit.current(),
             "firrtl.subfield",
             &[self.raw],
             &[("fieldIndex", index)],
         );
-        self.circuit.value(raw)
+        Some(self.circuit.value(raw))
     }
 
     #[track_caller]

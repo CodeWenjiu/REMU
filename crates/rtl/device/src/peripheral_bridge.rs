@@ -1,9 +1,10 @@
 use super::{PeripheralBus, PeripheralBusParameter};
 use nzea::{
-    Circuit, Decoupled, Generator,
+    Circuit, Generator,
     Type::{Bool, Clock},
     interface,
 };
+use rtl_common::fabric::{LiteBus, LiteBusShape};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeripheralBridgeParameter {
@@ -72,7 +73,9 @@ interface! {
     pub struct PeripheralBridgeIo(p: PeripheralBridgeParameter) {
         clock: Input(Clock),
         reset_n: Input(Bool),
-        bus: Input(rtl_common::signals::lite_bus(p.width, p.user_width, p.id_width, true)),
+        bus: Input(LiteBus(LiteBusShape::with_data(
+            p.width, p.width, p.user_width, p.id_width, true,
+        ))),
     }
 }
 
@@ -111,19 +114,10 @@ impl Generator for PeripheralBridge {
     }
 
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
-        let bus = PeripheralBus(self.0.bus_parameter()).instantiate(c, "bus");
+        let bus = PeripheralBus(self.0.bus_parameter()).instantiate_named(c, "bus");
         bus.clock.connect(io.clock);
         bus.reset_n.connect(io.reset_n);
 
-        let in_req = Decoupled::bind(io.bus.field("req"));
-        let in_resp = Decoupled::bind(io.bus.field("resp"));
-        let out_req = Decoupled::bind(bus.bus.field("req"));
-        let out_resp = Decoupled::bind(bus.bus.field("resp"));
-        out_req.valid.connect(in_req.valid);
-        out_req.bits.connect(in_req.bits);
-        in_req.ready.connect(out_req.ready);
-        in_resp.valid.connect(out_resp.valid);
-        in_resp.bits.connect(out_resp.bits);
-        out_resp.ready.connect(in_resp.ready);
+        rtl_common::fabric::connect_master_to_slave(io.bus, bus.bus, true);
     }
 }

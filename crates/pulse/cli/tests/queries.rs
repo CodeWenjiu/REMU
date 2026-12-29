@@ -1,23 +1,70 @@
-use serde_json::{Value, json};
-use std::process::{Command, Output};
+mod common;
 
-fn pulse(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_pulse_cli"))
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests"))
-        .arg("--json")
-        .args(args)
-        .output()
-        .unwrap()
+use common::{pulse, query};
+use serde_json::{Value, json};
+use std::process::Command;
+
+fn native_wave() -> Result<pulse_wave::Pulse, pulse_wave::WaveError> {
+    pulse_wave::Pulse::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reversed.vcd"))
 }
 
-fn query(args: &[&str]) -> Value {
-    let output = pulse(args);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
+#[test]
+fn native_queries_match_cli_samples_counts_and_intervals() -> Result<(), pulse_wave::WaveError> {
+    let reply = query(&[
+        "--wave",
+        "reversed.vcd",
+        "eval",
+        "--eval",
+        "sample(req, req_tag)",
+        "--eval",
+        "req ~~ rsp",
+        "--eval",
+        "count(req)",
+        "--eval",
+        "sample(req, div(1, 0))",
+    ]);
+    let results = &reply["results"];
+    let mut wave = native_wave()?;
+    let mut scope = wave
+        .scope("*b")?
+        .events("accepted = req\ntransaction = accepted ~~ rsp")?;
+    let samples = scope.rows("sample(accepted, req_tag)")?;
+    assert_eq!(samples[0].values, [Some(3)]);
+    assert_eq!(samples[1].values, [Some(4)]);
+    assert_eq!(json!(samples), results[0]["rows"]);
+    let spans = scope.rows("transaction")?;
+    assert_eq!((spans[0].from.cycle, spans[0].to.cycle), (0, 3));
+    assert_eq!((spans[1].from.tick, spans[1].to.tick), (3, 9));
+    assert_eq!(json!(spans), results[1]["rows"]);
+    assert_eq!(scope.count("transaction")?, 2);
+    assert_eq!(scope.count("accepted")?, results[2]["value"]);
+    assert_eq!(scope.cycles("accepted")?, [0, 1]);
+    let undefined = scope.rows("sample(accepted, div(1, 0))")?;
+    assert_eq!(undefined[0].values, [None]);
+    assert_eq!(json!(undefined), results[3]["rows"]);
+    Ok(())
+}
+
+#[test]
+fn native_windows_keep_absolute_cycles_and_reject_invalid_queries()
+-> Result<(), pulse_wave::WaveError> {
+    let mut wave = native_wave()?;
+    assert!(wave.scope("missing").is_err());
+    assert!(wave.scope("tb")?.events("emit req").is_err());
+    assert!(wave.scope("tb")?.events("a = req\na = rsp").is_err());
+    assert!(wave.scope("tb")?.clocked_by("tb", "missing").is_err());
+    assert!(wave.scope("tb")?.window(2..2).is_err());
+    assert!(wave.scope("tb")?.window(0..6).is_err());
+    let mut scope = wave.scope("tb")?.window(1..4)?.clocked_by("tb", "clock")?;
+    assert_eq!(scope.cycles("req")?, [1]);
+    assert_eq!(scope.cycles("rsp")?, [3]);
+    assert!(scope.cycles("req ~~ rsp").is_err());
+    assert!(scope.count("sample(req, req_tag)").is_err());
+    assert!(scope.rows("count(req)").is_err());
+    assert!(scope.count("missing").is_err());
+    assert_eq!(scope.count("req")?, 1);
+    assert_eq!(wave.scope("tb")?.cycles("rsp")?, [3, 4]);
+    Ok(())
 }
 
 #[test]

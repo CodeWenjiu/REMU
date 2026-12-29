@@ -6,7 +6,6 @@ pub(super) use interface::{Interface, ModuleKind};
 pub(super) use types::{field_index, type_of, vector_len};
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::ffi::c_void;
 use std::panic::Location as Caller;
 
@@ -16,7 +15,7 @@ pub(super) struct Module {
     context: Context,
     root: crate::sys::Module,
     body: Block,
-    definitions: RefCell<HashSet<String>>,
+    pub(super) trace: RefCell<nzea_trace::Trace>,
 }
 
 impl Drop for Module {
@@ -63,7 +62,7 @@ impl Module {
                 context,
                 root,
                 body: mlirModuleGetBody(root),
-                definitions: RefCell::new(HashSet::new()),
+                trace: RefCell::new(nzea_trace::Trace::new(name)),
             }
         };
         let name = module.string(name);
@@ -303,7 +302,7 @@ impl Module {
     }
 
     #[track_caller]
-    pub(super) fn connect(&self, parent: Block, dest: Value, src: Value) {
+    pub(super) fn check_connection(dest: Value, src: Value) {
         unsafe {
             const SOURCE: i32 = 1;
             const SINK: i32 = 2;
@@ -319,6 +318,9 @@ impl Module {
                 type_of(src)
             );
         }
+    }
+
+    pub(super) fn connect(&self, parent: Block, dest: Value, src: Value) {
         self.append(
             parent,
             "firrtl.connect",

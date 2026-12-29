@@ -21,8 +21,8 @@ pub(crate) struct Query {
     reduction: Option<Reduction>,
 }
 
-#[derive(Debug, Serialize)]
-pub(crate) struct Row {
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Row {
     pub from: CycleTick,
     pub to: CycleTick,
     pub values: Vec<Option<u64>>,
@@ -177,7 +177,7 @@ impl Query {
             }
         }
     }
-    pub(crate) fn collect_refs(&self, refs: &mut Vec<(Option<String>, String)>) {
+    pub(crate) fn collect_refs(&self, refs: &mut Vec<String>) {
         event::collect_signal_refs(&self.event, refs);
         for stage in &self.stages {
             event::collect_signal_refs(&stage.expr, refs);

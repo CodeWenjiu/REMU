@@ -32,6 +32,12 @@ new state or value semantics. The CLI owns inputs, execution and output.
 └─────────────────────────────────────────┘
 ```
 
+### Optional design semantics
+
+`pulse_wave` opens raw waveforms without looking for other files. A project adapter implements `pulse_wave::Resolver` and supplies `Symbols` for each selected scope. A resolver can map logical names to physical signals with checked widths, define groups of constants and expand names into standard-library calls. The evaluator and query cache operate on the resulting bindings.
+
+`pulse_nzea` maps `nzea_trace` metadata into those symbols. `pulse_cli` selects the adapter per command with `--trace` or per comparison input with `--trace-a` and `--trace-b`. Rust callers import `pulse_nzea::PulseExt` for `.with_trace()` and `.with_trace_file()`. `nzea_test::simulate_with_trace` attaches the elaborated design directly. See the [query examples](wave/docs/skills/pulse.md#nzea-waveform-metadata).
+
 ## Phases
 
 ### Phase 1 — Core commands (pulse_wave)
@@ -162,7 +168,7 @@ Temporal masks, paired intervals, clocked scans and sliding sums still materiali
 | Temporal operators are composable | They reduce to per-cycle booleans; `(a -> b) && c` is valid — supersedes the early "terminal" design |
 | Full expression engine | Parser (winnow) + AST + generic walkers (`walk::transform`/`visit`); all passes are node-level callbacks |
 | Alignment in the expression | Plain events compare cycles. Sampled rows compare occurrences, allowing extra stalls. |
-| Single Rust crate per layer | `pulse_wave` (library) + `pulse_cli`; the `mod_*!` macros live in the repo-level `crates/nzea_macro` |
+| Project adapters | `pulse_wave` owns general waveform queries. `pulse_nzea` depends on it and `nzea_trace`. The CLI and simulation tests opt in at their entry points. |
 | JSON output on demand | `--json` flag on every command; text output stays the default for humans |
 | Full-value history | Use `delay(x, n)` or `prev(x)` for values and `x ->1 1` for a predicate. Missing history yields an unknown value or a false temporal match. |
 | Standard library | `std.pulse` and user functions share lexical AST substitution. Parameters preserve the caller's signal scope. |

@@ -62,11 +62,15 @@ fn conditional_ports_preserve_order_names_and_typed_views_on_both_sides() {
         assert!(matches!(ports.last(), Some(Port::Output("out", UInt(8)))));
         let standalone = generator.elaborate();
         assert_eq!(standalone.optional_signal("dataTrace").is_some(), trace);
+        let metadata = standalone.trace();
+        let fields = &metadata.modules["Forward"].signals;
+        assert_eq!(fields.contains_key("dataTrace.bits"), trace);
+        assert!(!fields.contains_key("trace.bits"));
         nzea_test::lower(&standalone, "Forward");
 
         let parent = Circuit::with_ports("Parent", &ports);
         let io = ForwardIo::bind(&parent);
-        let child = generator.instantiate(&parent, "child");
+        let child = generator.instantiate(&parent);
         child.data.connect(io.data);
         io.out.connect(child.out);
         assert_eq!(io.trace.is_some(), trace);
@@ -77,6 +81,99 @@ fn conditional_ports_preserve_order_names_and_typed_views_on_both_sides() {
         }
         nzea_test::lower(&parent, "Parent");
     }
+}
+
+#[test]
+fn automatic_names_skip_ports_declarations_and_explicit_instances() {
+    let c = Circuit::with_ports(
+        "Parent",
+        &[
+            Port::Input("forward", UInt(8)),
+            Port::Output("out", UInt(8)),
+        ],
+    );
+    let data = c.wire_named("forward_1", UInt(8));
+    data.connect(c.signal("forward"));
+    let make = |trace| Forward(Config { trace, width: 8 });
+    let first = make(false).instantiate_named(&c, "forward_2");
+    let second = make(true).instantiate(&c);
+    first.data.connect(data);
+    second.data.connect(first.out);
+    c.signal("out").connect(second.out);
+
+    let trace = c.trace();
+    let instances = &trace.modules["Parent"].instances;
+    assert_eq!(instances["forward_2"], "Forward");
+    assert_eq!(instances["forward_3"], "Forward_1");
+    assert!(
+        !trace.modules["Forward"]
+            .signals
+            .contains_key("dataTrace.bits")
+    );
+    assert!(
+        trace.modules["Forward_1"]
+            .signals
+            .contains_key("dataTrace.bits")
+    );
+    nzea_test::lower(&c, "Parent");
+}
+
+#[test]
+fn instance_names_are_local_to_the_parent_and_definitions_span_the_design() {
+    let top = Circuit::with_ports("Top", &[]);
+    let generator = Forward(Config {
+        trace: false,
+        width: 8,
+    });
+    for name in ["Left", "Right"] {
+        top.define(name, &generator.ports(), |c| {
+            let child = generator.instantiate(c);
+            child.data.connect(c.signal("data"));
+            c.signal("out").connect(child.out);
+        });
+    }
+    let trace = top.trace();
+    assert_eq!(trace.modules["Left"].instances["forward"], "Forward");
+    assert_eq!(trace.modules["Right"].instances["forward"], "Forward_1");
+    assert!(top.verify());
+}
+
+#[test]
+fn repeated_external_definitions_preserve_the_verilog_module_name() {
+    let generator = Forward(Config {
+        trace: false,
+        width: 8,
+    });
+    let ports = generator.ports();
+    let c = Circuit::with_ports("Parent", &ports);
+    let mut data = c.signal("data");
+    for name in ["first", "second"] {
+        let def = c.ext_module("Cell", "ExternalBuffer", &ports, &[]);
+        let child = ForwardIo::instance(&c.instance(name, &def));
+        child.data.connect(data);
+        data = child.out;
+    }
+    c.signal("out").connect(data);
+    let trace = c.trace();
+    let instances = &trace.modules["Parent"].instances;
+    assert_eq!(instances["first"], "Cell");
+    assert_eq!(instances["second"], "Cell_1");
+    let dir = nzea_test::lower(&c, "Parent");
+    let sv = std::fs::read_to_string(dir.path().join("design.sv")).unwrap();
+    assert!(sv.contains("ExternalBuffer first ("), "{sv}");
+    assert!(sv.contains("ExternalBuffer second ("), "{sv}");
+}
+
+#[test]
+#[should_panic(expected = "duplicate instance fixed in Parent")]
+fn explicit_instance_names_cannot_overwrite_an_existing_instance() {
+    let c = Circuit::with_ports("Parent", &[]);
+    let generator = Forward(Config {
+        trace: false,
+        width: 8,
+    });
+    generator.instantiate_named(&c, "fixed");
+    generator.instantiate_named(&c, "fixed");
 }
 
 #[test]

@@ -37,8 +37,8 @@ impl LiteBusUserWiden {
 
 interface! {
     pub struct LiteBusUserWidenIo(p: LiteBusUserWiden) {
-        narrow: Input(LiteBusShape::new(p.width, p.narrow_user_width, p.id_width, true).ty()),
-        wide: Output(LiteBusShape::new(p.width, p.wide_user_width, p.id_width, true).ty()),
+        narrow: Input(LiteBus(LiteBusShape::new(p.width, p.narrow_user_width, p.id_width, true))),
+        wide: Output(LiteBus(LiteBusShape::new(p.width, p.wide_user_width, p.id_width, true))),
     }
 }
 
@@ -55,34 +55,34 @@ impl Generator for LiteBusUserWiden {
     }
 
     fn architecture<'a>(&self, _c: &'a Circuit, io: Self::Io<'a>) {
-        let narrow = LiteBus::bind(io.narrow);
-        let wide = LiteBus::bind(io.wide);
+        let narrow = io.narrow;
+        let wide = io.wide;
 
         wide.req.valid.connect(narrow.req.valid);
         narrow.req.ready.connect(wide.req.ready);
-        wide.req.bits.field("addr").connect(narrow.addr());
-        wide.req.bits.field("wdata").connect(narrow.wdata());
-        wide.req.bits.field("wen").connect(narrow.wen());
-        wide.req.bits.field("wstrb").connect(narrow.wstrb());
+        wide.req.bits.addr.connect(narrow.addr());
+        wide.req.bits.wdata().connect(narrow.wdata());
+        wide.req.bits.wen().connect(narrow.wen());
+        wide.req.bits.wstrb().connect(narrow.wstrb());
         let user = narrow.req_user();
         let padded = if self.narrow_user_width == self.wide_user_width {
             user
         } else {
             user.pad(self.wide_user_width)
         };
-        wide.req.bits.field("user").connect(padded);
-        wide.req.bits.field("id").connect(narrow.req_id());
+        wide.req.bits.user.connect(padded);
+        wide.req.bits.id.connect(narrow.req_id());
 
         narrow.resp.valid.connect(wide.resp.valid);
         wide.resp.ready.connect(narrow.resp.ready);
-        narrow.resp.bits.field("data").connect(wide.resp_data());
+        narrow.resp.bits.data.connect(wide.resp_data());
         let user = wide.resp_user();
         let narrowed = if self.narrow_user_width == self.wide_user_width {
             user
         } else {
             user.bits(self.narrow_user_width - 1, 0)
         };
-        narrow.resp.bits.field("user").connect(narrowed);
-        narrow.resp.bits.field("id").connect(wide.resp_id());
+        narrow.resp.bits.user.connect(narrowed);
+        narrow.resp.bits.id.connect(wide.resp_id());
     }
 }

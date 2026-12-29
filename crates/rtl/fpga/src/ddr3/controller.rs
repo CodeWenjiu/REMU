@@ -3,8 +3,9 @@ use super::{
     DQ_WIDTH, DQ_WORD_WIDTH, DQS_WIDTH, DQS_WORD_WIDTH, Ddr3Io, TAP_WIDTH,
 };
 use crate::ila;
-use nzea::{Circuit, Decoupled, Domain, Type::UInt, Value, mux_case, mux_tree, when};
+use nzea::{Circuit, Domain, Type::UInt, Value, mux_case, mux_tree, when};
 use rtl_common::arith::{add_wrap, ceil_log2, const_uint};
+use rtl_common::fabric::LiteBus;
 
 const STATE_BITS: u32 = 6;
 
@@ -238,12 +239,6 @@ fn read_data<'a>(align_slice: Value<'a>) -> Value<'a> {
     data
 }
 
-fn reg_next_false<'a>(domain: Domain<'a>, name: &str, source: Value<'a>) -> Value<'a> {
-    let reg = domain.reg_init(name, source.zero());
-    reg.connect(source);
-    reg
-}
-
 fn last_cycle<'a>(
     domain: Domain<'a>,
     state: Value<'a>,
@@ -255,7 +250,7 @@ fn last_cycle<'a>(
     let width = ceil_log2(cycles);
     let elapsed = timer.bits(width - 1, 0);
     let condition = state.eq_uint(from) & elapsed.eq_uint(u64::from(cycles - 2));
-    reg_next_false(domain, &format!("lastCycle{from}At{cycles}"), condition)
+    domain.reg_next_init(condition.zero(), condition)
 }
 
 #[derive(Clone, Copy)]
@@ -301,6 +296,7 @@ impl<'a> Control<'a> {
     }
 }
 
+#[nzea::named]
 pub(super) fn build<'a>(c: &'a Circuit, io: Ddr3Io<'a>) {
     let domain = c.domain(io.clock, (!io.reset_n).as_async_reset());
 
@@ -320,34 +316,31 @@ pub(super) fn build<'a>(c: &'a Circuit, io: Ddr3Io<'a>) {
     let dq_in = io.dq_in;
     let delay_tap = io.delay_tap;
     let calibrated_port = io.calibrated;
-    let bus = io.bus;
-
-    let req = Decoupled::bind(bus.field("req"));
-    let resp = Decoupled::bind(bus.field("resp"));
+    let LiteBus { req, resp } = *io.bus;
 
     let dqs_idle = dqs_word(&[1, 1, 1, 1]);
 
-    let state = domain.reg_init("state", c.uint(S_RESET, STATE_BITS));
-    let timer = domain.reg_init("timer", c.uint(0, 24));
+    let state = domain.reg_init_named("state", c.uint(S_RESET, STATE_BITS));
+    let timer = domain.reg_init(c.uint(0, 24));
     let timer_plus_one = add_wrap(timer, c.uint(1, 24), 24).dont_touch("timerPlusOne");
     timer.connect(timer_plus_one);
 
     let read_state = state.eq_uint(S_RD);
     let bus_read_state = state.eq_uint(S_BUS_RD);
 
-    let row_sel = domain.reg_init("rowSel", c.uint(0, ADDR_WIDTH));
-    let col_sel = domain.reg_init("colSel", c.uint(0, ADDR_WIDTH));
-    let ba_sel = domain.reg_init("baSel", c.uint(0, BA_WIDTH));
+    let row_sel = domain.reg_init(c.uint(0, ADDR_WIDTH));
+    let col_sel = domain.reg_init(c.uint(0, ADDR_WIDTH));
+    let ba_sel = domain.reg_init(c.uint(0, BA_WIDTH));
 
-    let bus_wdata = domain.reg_init("busWdata", zero_wide(c, BUS_DATA_WIDTH));
-    let bus_wstrb = domain.reg_init("busWstrb", c.uint(0, BUS_DATA_WIDTH / 8));
-    let bus_wen = domain.reg_init("busWen", c.uint(0, 1));
-    let bus_user = domain.reg_init("busUser", c.uint(0, BUS_USER_WIDTH));
-    let bus_id = domain.reg_init("busId", c.uint(0, BUS_ID_WIDTH));
+    let bus_wdata = domain.reg_init(zero_wide(c, BUS_DATA_WIDTH));
+    let bus_wstrb = domain.reg_init(c.uint(0, BUS_DATA_WIDTH / 8));
+    let bus_wen = domain.reg_init(c.uint(0, 1));
+    let bus_user = domain.reg_init(c.uint(0, BUS_USER_WIDTH));
+    let bus_id = domain.reg_init(c.uint(0, BUS_ID_WIDTH));
 
-    let command_n = domain.reg_init("commandN", c.uint(7, 3));
-    let command_addr = domain.reg_init("commandAddr", c.uint(0, ADDR_WIDTH));
-    let command_bank = domain.reg_init("commandBank", c.uint(0, BA_WIDTH));
+    let command_n = domain.reg_init(c.uint(7, 3));
+    let command_addr = domain.reg_init(c.uint(0, ADDR_WIDTH));
+    let command_bank = domain.reg_init(c.uint(0, BA_WIDTH));
     command_n.connect(c.uint(7, 3));
     let wr_cmd = command_n.eq_uint(4);
 
@@ -368,7 +361,7 @@ pub(super) fn build<'a>(c: &'a Circuit, io: Ddr3Io<'a>) {
     cas_n.connect(c.uint(1, 1).cat(command_n.bit(1)));
     we_n.connect(c.uint(1, 1).cat(command_n.bit(0)));
 
-    let dm_out_reg = domain.reg_init("dmOutReg", c.uint(0, DM_WORD_WIDTH));
+    let dm_out_reg = domain.reg_init(c.uint(0, DM_WORD_WIDTH));
     dm.connect(dm_out_reg);
     let odt_value = state.eq_uint(S_WR)
         | state.eq_uint(S_WR_TAIL)
@@ -376,71 +369,49 @@ pub(super) fn build<'a>(c: &'a Circuit, io: Ddr3Io<'a>) {
         | state.eq_uint(S_BUS_WR_TAIL);
     odt.connect(odt_value);
 
-    let cke_reg = domain.reg_init("ckeReg", c.uint(0, 1));
-    let ddr_reset_n_reg = domain.reg_init("ddrResetNReg", c.uint(0, 1));
+    let cke_reg = domain.reg_init_named("ckeReg", c.uint(0, 1));
+    let ddr_reset_n_reg = domain.reg_init_named("ddrResetNReg", c.uint(0, 1));
     cke.connect(cke_reg);
     device_reset_n.connect(ddr_reset_n_reg);
 
-    let dq_out_reg = domain.reg_init("dqOutReg", c.uint(0, DQ_WORD_WIDTH));
-    let dqs_out_reg = domain.reg_init("dqsOutReg", c.uint(dqs_idle, DQS_WORD_WIDTH));
+    let dq_out_reg = domain.reg_init(c.uint(0, DQ_WORD_WIDTH));
+    let dqs_out_reg = domain.reg_init(c.uint(dqs_idle, DQS_WORD_WIDTH));
     dq_out.connect(dq_out_reg);
     dq_oe.connect(!(read_state | bus_read_state));
     dqs_out.connect(dqs_out_reg);
     dqs_oe.connect(!(read_state | bus_read_state));
 
-    when(
-        last_cycle(domain, state, timer, S_RESET, RESET_CYCLES),
-        || {
-            control.enter(S_CKE_WAIT);
-            ddr_reset_n_reg.connect(c.uint(1, 1));
-        },
-    );
+    when!(last_cycle(domain, state, timer, S_RESET, RESET_CYCLES) => {
+        control.enter(S_CKE_WAIT);
+        ddr_reset_n_reg.connect(c.uint(1, 1));
+    });
 
-    when(
-        last_cycle(domain, state, timer, S_CKE_WAIT, CKE_CYCLES),
-        || control.enter(S_CKE),
-    );
+    when!(last_cycle(domain, state, timer, S_CKE_WAIT, CKE_CYCLES) => control.enter(S_CKE));
 
-    when(state.eq_uint(S_CKE), || {
+    when!(state.eq_uint(S_CKE) => {
         cke_reg.connect(c.uint(1, 1));
         control.enter(S_TXP);
     });
 
-    when(last_cycle(domain, state, timer, S_TXP, TXPR_CYCLES), || {
-        control.enter(S_MRS2)
-    });
-    when(last_cycle(domain, state, timer, S_MRS2, MRD_CYCLES), || {
-        control.enter(S_MRS3)
-    });
-    when(last_cycle(domain, state, timer, S_MRS3, MRD_CYCLES), || {
-        control.enter(S_MRS1)
-    });
-    when(last_cycle(domain, state, timer, S_MRS1, MRD_CYCLES), || {
-        control.enter(S_MRS0)
-    });
-    when(
-        last_cycle(domain, state, timer, S_MRS0, DLLK_CYCLES),
-        || control.enter(S_DLL),
-    );
-    when(state.eq_uint(S_DLL), || control.enter(S_ZQ));
-    when(state.eq_uint(S_ZQ), || {
-        control.enter(S_ZQ_WAIT);
+    when!(last_cycle(domain, state, timer, S_TXP, TXPR_CYCLES) => control.enter(S_MRS2));
+    when!(last_cycle(domain, state, timer, S_MRS2, MRD_CYCLES) => control.enter(S_MRS3));
+    when!(last_cycle(domain, state, timer, S_MRS3, MRD_CYCLES) => control.enter(S_MRS1));
+    when!(last_cycle(domain, state, timer, S_MRS1, MRD_CYCLES) => control.enter(S_MRS0));
+    when!(last_cycle(domain, state, timer, S_MRS0, DLLK_CYCLES) => control.enter(S_DLL));
+    when!(state.eq_uint(S_DLL) => control.enter(S_ZQ));
+    when!(state.eq_uint(S_ZQ) => control.enter(S_ZQ_WAIT));
+
+    let init_done = domain.reg_init_named("initDone", c.uint(0, 1));
+    when!(last_cycle(domain, state, timer, S_ZQ_WAIT, ZQINIT_CYCLES) => {
+        control.enter(S_PRE_LEAD);
+        init_done.connect(c.uint(1, 1));
     });
 
-    let init_done = domain.reg_init("initDone", c.uint(0, 1));
-    when(
-        last_cycle(domain, state, timer, S_ZQ_WAIT, ZQINIT_CYCLES),
-        || {
-            control.enter(S_PRE_LEAD);
-            init_done.connect(c.uint(1, 1));
-        },
-    );
-
-    let round_in = domain.reg_init("roundIn", c.uint(0, 7));
+    let round_in = domain.reg_init_named("roundIn", c.uint(0, 7));
     let round_done = round_in.eq_uint(95);
     let round_in_next = round_done.mux(c.uint(0, 7), add_wrap(round_in, c.uint(1, 7), 7));
-    let recent = domain.reg_init("recent", zero_wide(c, 96));
-    let refresh = domain.reg_init("refresh", c.uint(0, 6));
+    let recent = domain.reg_init(zero_wide(c, 96));
+    let refresh = domain.reg_init(c.uint(0, 6));
 
     let tap = round_in.bits(4, 0);
     let calib_plane = round_in.bits(6, 5);
@@ -454,42 +425,42 @@ pub(super) fn build<'a>(c: &'a Circuit, io: Ddr3Io<'a>) {
     let high_tap_on = calib_plane.eq_uint(1);
     let high_tap_back = calib_plane.eq_uint(2);
 
-    let aligned_at = domain.reg_init("alignedAt", c.uint(63, 6));
-    let half_at = domain.reg_init("halfAt", c.uint(63, 6));
-    let pass_reg = domain.reg_init("passReg", c.uint(0, 1));
-    let aligned_reg = domain.reg_init("alignedReg", c.uint(63, 6));
-    let align_locked = domain.reg_init("alignLocked", c.uint(0, 6));
-    let align_got = domain.reg_init("alignGot", c.uint(0, 1));
+    let aligned_at = domain.reg_init(c.uint(63, 6));
+    let half_at = domain.reg_init(c.uint(63, 6));
+    let pass_reg = domain.reg_init(c.uint(0, 1));
+    let aligned_reg = domain.reg_init(c.uint(63, 6));
+    let align_locked = domain.reg_init_named("alignLocked", c.uint(0, 6));
+    let align_got = domain.reg_init_named("alignGot", c.uint(0, 1));
 
-    let fail_taps = domain.reg_init("failTaps", zero_wide(c, FAIL_TAPS_WIDTH));
+    let fail_taps = domain.reg_init_named("failTaps", zero_wide(c, FAIL_TAPS_WIDTH));
 
-    let calibrating = domain.reg_init("calibrating", c.uint(1, 1));
-    let calibrated = domain.reg_init("calibrated", c.uint(0, 1));
+    let calibrating = domain.reg_init(c.uint(1, 1));
+    let calibrated = domain.reg_init(c.uint(0, 1));
     calibrated_port.connect(calibrated);
-    let turn_pass = domain.reg_init("turnPass", c.uint(0, 1));
-    let final_round = domain.reg_init("finalRound", c.uint(0, 1));
-    let final_pass = domain.reg_init("finalPass", c.uint(0, 1));
+    let turn_pass = domain.reg_init(c.uint(0, 1));
+    let final_round = domain.reg_init(c.uint(0, 1));
+    let final_pass = domain.reg_init(c.uint(0, 1));
     let own_pattern = calibrating | final_round;
     let miss_width = TAP_WIDTH + 1;
 
-    let plane_miss_early = domain.reg_init("planeMissEarly", c.uint(0, miss_width));
-    let plane_miss_on = domain.reg_init("planeMissOn", c.uint(0, miss_width));
-    let plane_miss_back = domain.reg_init("planeMissBack", c.uint(0, miss_width));
+    let plane_miss_early = domain.reg_init(c.uint(0, miss_width));
+    let plane_miss_on = domain.reg_init(c.uint(0, miss_width));
+    let plane_miss_back = domain.reg_init(c.uint(0, miss_width));
 
-    let plane_got_early = domain.reg_init("planeGotEarly", c.uint(0, 1));
-    let plane_first_early = domain.reg_init("planeFirstEarly", c.uint(0, TAP_WIDTH));
-    let plane_last_early = domain.reg_init("planeLastEarly", c.uint(0, TAP_WIDTH));
-    let plane_got_on = domain.reg_init("planeGotOn", c.uint(0, 1));
-    let plane_first_on = domain.reg_init("planeFirstOn", c.uint(0, TAP_WIDTH));
-    let plane_last_on = domain.reg_init("planeLastOn", c.uint(0, TAP_WIDTH));
-    let plane_got_back = domain.reg_init("planeGotBack", c.uint(0, 1));
-    let plane_first_back = domain.reg_init("planeFirstBack", c.uint(0, TAP_WIDTH));
-    let plane_last_back = domain.reg_init("planeLastBack", c.uint(0, TAP_WIDTH));
+    let plane_got_early = domain.reg_init(c.uint(0, 1));
+    let plane_first_early = domain.reg_init(c.uint(0, TAP_WIDTH));
+    let plane_last_early = domain.reg_init(c.uint(0, TAP_WIDTH));
+    let plane_got_on = domain.reg_init(c.uint(0, 1));
+    let plane_first_on = domain.reg_init(c.uint(0, TAP_WIDTH));
+    let plane_last_on = domain.reg_init(c.uint(0, TAP_WIDTH));
+    let plane_got_back = domain.reg_init(c.uint(0, 1));
+    let plane_first_back = domain.reg_init(c.uint(0, TAP_WIDTH));
+    let plane_last_back = domain.reg_init(c.uint(0, TAP_WIDTH));
 
-    let on_wins = domain.reg_init("onWins", c.uint(0, 1));
-    let back_vs_early = domain.reg_init("backVsEarly", c.uint(0, 1));
-    let back_vs_on = domain.reg_init("backVsOn", c.uint(0, 1));
-    when(calibrating, || {
+    let on_wins = domain.reg_init(c.uint(0, 1));
+    let back_vs_early = domain.reg_init(c.uint(0, 1));
+    let back_vs_on = domain.reg_init(c.uint(0, 1));
+    when!(calibrating => {
         on_wins.connect(plane_miss_on.lt(plane_miss_early));
         back_vs_early.connect(plane_miss_back.lt(plane_miss_early));
         back_vs_on.connect(plane_miss_back.lt(plane_miss_on));
@@ -500,10 +471,10 @@ pub(super) fn build<'a>(c: &'a Circuit, io: Ddr3Io<'a>) {
         (on_wins & !back_vs_on).mux(c.uint(1, 2), c.uint(0, 2)),
     );
 
-    let locked_first = domain.reg_init("lockedFirst", c.uint(0, TAP_WIDTH));
-    let locked_last = domain.reg_init("lockedLast", c.uint(0, TAP_WIDTH));
-    let locked_tap = domain.reg_init("lockedTap", c.uint(0, TAP_WIDTH));
-    when(calibrating, || {
+    let locked_first = domain.reg_init(c.uint(0, TAP_WIDTH));
+    let locked_last = domain.reg_init(c.uint(0, TAP_WIDTH));
+    let locked_tap = domain.reg_init_named("lockedTap", c.uint(0, TAP_WIDTH));
+    when!(calibrating => {
         locked_first.connect(mux_case(
             plane_first_early,
             &[
@@ -532,7 +503,7 @@ pub(super) fn build<'a>(c: &'a Circuit, io: Ddr3Io<'a>) {
     );
     delay_tap.connect(calibrating.mux(high_tap.cat(tap), locked_high.cat(locked_tap)));
 
-    let write_shift = domain.reg_init("writeShift", c.uint(0, 2));
+    let write_shift = domain.reg_init_named("writeShift", c.uint(0, 2));
 
     let beat_words: Vec<Value> = (0..8u32)
         .map(|k| {
@@ -542,78 +513,58 @@ pub(super) fn build<'a>(c: &'a Circuit, io: Ddr3Io<'a>) {
         })
         .collect();
 
-    when(state.eq_uint(S_ACT1), || {
-        control.enter(S_ACT1_WAIT);
-    });
-    when(
-        last_cycle(domain, state, timer, S_ACT1_WAIT, TRCD_CYCLES),
-        || control.enter(S_WR),
-    );
+    when!(state.eq_uint(S_ACT1) => control.enter(S_ACT1_WAIT));
+    when!(last_cycle(domain, state, timer, S_ACT1_WAIT, TRCD_CYCLES) => control.enter(S_WR));
 
-    let write_frame_0 = reg_next_false(domain, "writeFrame0", wr_cmd);
-    let write_frame_1 = reg_next_false(domain, "writeFrame1", write_frame_0);
-    let write_frame_2 = reg_next_false(domain, "writeFrame2", write_frame_1);
-    let write_frame_3 = reg_next_false(domain, "writeFrame3", write_frame_2);
+    let write_frame_0 = domain.reg_next_init(wr_cmd.zero(), wr_cmd);
+    let write_frame_1 = domain.reg_next_init(write_frame_0.zero(), write_frame_0);
+    let write_frame_2 = domain.reg_next_init(write_frame_1.zero(), write_frame_1);
+    let write_frame_3 = domain.reg_next_init(write_frame_2.zero(), write_frame_2);
     let write_frame = [write_frame_0, write_frame_1, write_frame_2, write_frame_3];
-    when(write_frame[0], || {
+    when!(write_frame[0] => {
         dq_out_reg.connect(word_node(&beat_words, [-1, -1, 0, 1]));
         dm_out_reg.connect(dm_word(own_pattern, bus_wstrb, [-1, -1, 0, 1]));
         dqs_out_reg.connect(staged_dqs_word(write_shift, 0));
     });
-    when(write_frame[1], || {
+    when!(write_frame[1] => {
         dq_out_reg.connect(word_node(&beat_words, [2, 3, 4, 5]));
         dm_out_reg.connect(dm_word(own_pattern, bus_wstrb, [2, 3, 4, 5]));
         dqs_out_reg.connect(staged_dqs_word(write_shift, 1));
     });
-    when(write_frame[2], || {
+    when!(write_frame[2] => {
         dq_out_reg.connect(word_node(&beat_words, [6, 7, -1, -1]));
         dm_out_reg.connect(dm_word(own_pattern, bus_wstrb, [6, 7, -1, -1]));
         dqs_out_reg.connect(staged_dqs_word(write_shift, 2));
     });
-    when(write_frame[3], || {
+    when!(write_frame[3] => {
         dq_out_reg.connect(c.uint(0, DQ_WORD_WIDTH));
         dm_out_reg.connect(c.uint(0, DM_WORD_WIDTH));
         dqs_out_reg.connect(staged_dqs_word(write_shift, 3));
     });
-    when(last_cycle(domain, state, timer, S_WR, WRITE_CYCLES), || {
-        control.enter(S_WR_TAIL)
+    when!(last_cycle(domain, state, timer, S_WR, WRITE_CYCLES) => control.enter(S_WR_TAIL));
+    when!(last_cycle(domain, state, timer, S_WR_TAIL, WR_TAIL_CYCLES) => {
+        dqs_out_reg.connect(c.uint(dqs_idle, DQS_WORD_WIDTH));
+        control.enter(S_PRE);
     });
-    when(
-        last_cycle(domain, state, timer, S_WR_TAIL, WR_TAIL_CYCLES),
-        || {
-            dqs_out_reg.connect(c.uint(dqs_idle, DQS_WORD_WIDTH));
-            control.enter(S_PRE);
-        },
-    );
-    when(state.eq_uint(S_PRE), || {
-        control.enter(S_PRE_WAIT);
-    });
-    when(
-        last_cycle(domain, state, timer, S_PRE_WAIT, TRP_CYCLES),
-        || control.enter(S_ACT2),
-    );
-    when(state.eq_uint(S_ACT2), || {
-        control.enter(S_ACT2_WAIT);
-    });
-    when(
-        last_cycle(domain, state, timer, S_ACT2_WAIT, TRCD_CYCLES),
-        || control.enter(S_RD),
-    );
+    when!(state.eq_uint(S_PRE) => control.enter(S_PRE_WAIT));
+    when!(last_cycle(domain, state, timer, S_PRE_WAIT, TRP_CYCLES) => control.enter(S_ACT2));
+    when!(state.eq_uint(S_ACT2) => control.enter(S_ACT2_WAIT));
+    when!(last_cycle(domain, state, timer, S_ACT2_WAIT, TRCD_CYCLES) => control.enter(S_RD));
 
     let capture_samples = (CAPTURE_LAST - CAPTURE_FIRST + 1) * BEATS;
     let capture_bits = capture_samples * DQ_WIDTH;
     let check_offsets = capture_samples - 8 + 1;
-    let captured = domain.reg_init("captured", zero_wide(c, capture_bits));
+    let captured = domain.reg_init(zero_wide(c, capture_bits));
 
     let read_cycles = CAPTURE_LAST + 3;
     let read_width = ceil_log2(read_cycles + 1);
-    let read_phase = domain.reg_init("readPhase", c.uint(0, read_width));
+    let read_phase = domain.reg_init(c.uint(0, read_width));
     let active_read = read_state | bus_read_state;
     read_phase.connect(active_read.mux(
         add_wrap(read_phase, c.uint(1, read_width), read_width),
         c.uint(0, read_width),
     ));
-    let capture_open = domain.reg_init("captureOpen", c.uint(0, 1));
+    let capture_open = domain.reg_init(c.uint(0, 1));
     capture_open.connect(
         read_phase.geq_uint(u64::from(CAPTURE_FIRST - 1))
             & read_phase.leq_uint(u64::from(CAPTURE_LAST - 1)),
@@ -628,15 +579,15 @@ pub(super) fn build<'a>(c: &'a Circuit, io: Ddr3Io<'a>) {
     let cal_half = const_wide(c, cal_expected_value & u128::from(u64::MAX), 64);
 
     let matched: Vec<Value> = (0..check_offsets)
-        .map(|k| domain.reg(&format!("matched{k:02}"), UInt(1)))
+        .map(|k| domain.reg_named(&format!("matched{k:02}"), UInt(1)))
         .collect();
     let half_matched: Vec<Value> = (0..check_offsets)
-        .map(|k| domain.reg(&format!("halfMatched{k:02}"), UInt(1)))
+        .map(|k| domain.reg_named(&format!("halfMatched{k:02}"), UInt(1)))
         .collect();
 
-    let captured_word = reg_next_false(domain, "capturedWord", capture_open);
+    let captured_word = domain.reg_next_init(capture_open.zero(), capture_open);
     let beats = BEATS as usize;
-    when(captured_word, || {
+    when!(captured_word => {
         for k in 0..check_offsets as usize {
             if k < beats {
                 matched[k].connect(candidates[k].eq(cal_expected));
@@ -647,12 +598,12 @@ pub(super) fn build<'a>(c: &'a Circuit, io: Ddr3Io<'a>) {
             }
         }
     });
-    when(capture_open, || {
+    when!(capture_open => {
         let shifted = captured.bits(capture_bits - DQ_WORD_WIDTH - 1, 0);
         captured.connect(shifted.cat(sample_word_node));
     });
 
-    when(last_cycle(domain, state, timer, S_RD, read_cycles), || {
+    when!(last_cycle(domain, state, timer, S_RD, read_cycles) => {
         let aligned = encode_matches(&matched, c.uint(63, 6));
         let pass = aligned.neq_uint(63);
         let half = encode_matches(&half_matched, c.uint(63, 6));
@@ -660,148 +611,137 @@ pub(super) fn build<'a>(c: &'a Circuit, io: Ddr3Io<'a>) {
         pass_reg.connect(pass);
         aligned_reg.connect(aligned);
     });
-    when(
-        last_cycle(domain, state, timer, S_RD, read_cycles + 1),
-        || {
-            aligned_at.connect(aligned_reg);
-            when(calibrating, || {
-                recent.connect(recent.bits(94, 0).cat(pass_reg));
-                when(pass_reg, || {
+    when!(last_cycle(domain, state, timer, S_RD, read_cycles + 1) => {
+        aligned_at.connect(aligned_reg);
+        when!(calibrating => {
+            recent.connect(recent.bits(94, 0).cat(pass_reg));
+            when! {
+                pass_reg => {
                     turn_pass.connect(c.uint(1, 1));
-                    when(!align_got, || {
+                    when!(!align_got => {
                         align_locked.connect(aligned_reg);
                         align_got.connect(c.uint(1, 1));
                     });
-                    when(calib_plane.eq_uint(0), || {
-                        when(!plane_got_early, || {
+                    when!(calib_plane.eq_uint(0) => {
+                        when!(!plane_got_early => {
                             plane_first_early.connect(tap);
                             plane_got_early.connect(c.uint(1, 1));
                         });
                         plane_last_early.connect(tap);
                     });
-                    when(high_tap_on, || {
-                        when(!plane_got_on, || {
+                    when!(high_tap_on => {
+                        when!(!plane_got_on => {
                             plane_first_on.connect(tap);
                             plane_got_on.connect(c.uint(1, 1));
                         });
                         plane_last_on.connect(tap);
                     });
-                    when(high_tap_back, || {
-                        when(!plane_got_back, || {
+                    when!(high_tap_back => {
+                        when!(!plane_got_back => {
                             plane_first_back.connect(tap);
                             plane_got_back.connect(c.uint(1, 1));
                         });
                         plane_last_back.connect(tap);
                     });
-                })
-                .otherwise(|| {
+                }
+                _ => {
                     let one_96 = const_wide(c, 1, FAIL_TAPS_WIDTH);
                     let shifted = (one_96 << round_in).bits(FAIL_TAPS_WIDTH - 1, 0);
                     fail_taps.connect(fail_taps | shifted);
-                    when(calib_plane.eq_uint(0), || {
+                    when!(calib_plane.eq_uint(0) => {
                         plane_miss_early.connect(add_wrap(
                             plane_miss_early,
                             c.uint(1, miss_width),
                             miss_width,
                         ));
                     });
-                    when(calib_plane.eq_uint(1), || {
+                    when!(calib_plane.eq_uint(1) => {
                         plane_miss_on.connect(add_wrap(
                             plane_miss_on,
                             c.uint(1, miss_width),
                             miss_width,
                         ));
                     });
-                    when(calib_plane.eq_uint(2), || {
+                    when!(calib_plane.eq_uint(2) => {
                         plane_miss_back.connect(add_wrap(
                             plane_miss_back,
                             c.uint(1, miss_width),
                             miss_width,
                         ));
                     });
-                });
-            });
-            when(final_round, || {
-                align_locked.connect(aligned_reg);
-                final_pass.connect(pass_reg);
-            });
-            control.enter(S_ROUND);
-        },
-    );
+                }
+            }
+        });
+        when!(final_round => {
+            align_locked.connect(aligned_reg);
+            final_pass.connect(pass_reg);
+        });
+        control.enter(S_ROUND);
+    });
 
-    when(state.eq_uint(S_ROUND), || {
-        when(calibrating & round_done, || {
-            when(!turn_pass & write_shift.neq_uint(2), || {
-                write_shift.connect(add_wrap(write_shift, c.uint(1, 2), 2));
-                turn_pass.connect(c.uint(0, 1));
-                plane_miss_early.connect(c.uint(0, miss_width));
-                plane_miss_on.connect(c.uint(0, miss_width));
-                plane_miss_back.connect(c.uint(0, miss_width));
-                plane_got_early.connect(c.uint(0, 1));
-                plane_got_on.connect(c.uint(0, 1));
-                plane_got_back.connect(c.uint(0, 1));
-                plane_first_early.connect(c.uint(0, TAP_WIDTH));
-                plane_first_on.connect(c.uint(0, TAP_WIDTH));
-                plane_first_back.connect(c.uint(0, TAP_WIDTH));
-                plane_last_early.connect(c.uint(0, TAP_WIDTH));
-                plane_last_on.connect(c.uint(0, TAP_WIDTH));
-                plane_last_back.connect(c.uint(0, TAP_WIDTH));
-                align_got.connect(c.uint(0, 1));
-                recent.connect(zero_wide(c, 96));
-                fail_taps.connect(zero_wide(c, FAIL_TAPS_WIDTH));
-            })
-            .otherwise(|| {
-                calibrating.connect(c.uint(0, 1));
-                final_round.connect(c.uint(1, 1));
-            });
-            control.enter(S_PRE_LEAD);
-        })
-        .otherwise(|| {
-            when(final_round, || {
+    when!(state.eq_uint(S_ROUND) => {
+        when! {
+            calibrating & round_done => {
+                when! {
+                    !turn_pass & write_shift.neq_uint(2) => {
+                        write_shift.connect(add_wrap(write_shift, c.uint(1, 2), 2));
+                        turn_pass.connect(c.uint(0, 1));
+                        plane_miss_early.connect(c.uint(0, miss_width));
+                        plane_miss_on.connect(c.uint(0, miss_width));
+                        plane_miss_back.connect(c.uint(0, miss_width));
+                        plane_got_early.connect(c.uint(0, 1));
+                        plane_got_on.connect(c.uint(0, 1));
+                        plane_got_back.connect(c.uint(0, 1));
+                        plane_first_early.connect(c.uint(0, TAP_WIDTH));
+                        plane_first_on.connect(c.uint(0, TAP_WIDTH));
+                        plane_first_back.connect(c.uint(0, TAP_WIDTH));
+                        plane_last_early.connect(c.uint(0, TAP_WIDTH));
+                        plane_last_on.connect(c.uint(0, TAP_WIDTH));
+                        plane_last_back.connect(c.uint(0, TAP_WIDTH));
+                        align_got.connect(c.uint(0, 1));
+                        recent.connect(zero_wide(c, 96));
+                        fail_taps.connect(zero_wide(c, FAIL_TAPS_WIDTH));
+                    }
+                    _ => {
+                        calibrating.connect(c.uint(0, 1));
+                        final_round.connect(c.uint(1, 1));
+                    }
+                }
+                control.enter(S_PRE_LEAD);
+            }
+            final_round => {
                 final_round.connect(c.uint(0, 1));
                 calibrated.connect(final_pass);
                 control.enter(S_BUS_IDLE);
-            })
-            .otherwise(|| {
-                control.enter(S_PRE_LEAD);
-            });
-        });
+            }
+            _ => control.enter(S_PRE_LEAD),
+        }
         round_in.connect(round_in_next);
         refresh.connect(add_wrap(refresh, c.uint(1, 6), 6));
     });
 
-    when(state.eq_uint(S_REFRESH), || {
-        control.enter(S_REFRESH_WAIT);
-    });
-    when(
-        last_cycle(domain, state, timer, S_REFRESH_WAIT, TRFC_CYCLES),
-        || control.enter(S_ACT1),
-    );
-    when(state.eq_uint(S_PRE_LEAD), || {
-        control.enter(S_PRE_LEAD_WAIT);
-    });
-    when(
-        last_cycle(domain, state, timer, S_PRE_LEAD_WAIT, TRP_CYCLES),
-        || {
-            when(refresh.eq_uint(23), || {
+    when!(state.eq_uint(S_REFRESH) => control.enter(S_REFRESH_WAIT));
+    when!(last_cycle(domain, state, timer, S_REFRESH_WAIT, TRFC_CYCLES) => control.enter(S_ACT1));
+    when!(state.eq_uint(S_PRE_LEAD) => control.enter(S_PRE_LEAD_WAIT));
+    when!(last_cycle(domain, state, timer, S_PRE_LEAD_WAIT, TRP_CYCLES) => {
+        when! {
+            refresh.eq_uint(23) => {
                 refresh.connect(c.uint(0, 6));
                 control.enter(S_REFRESH);
-            })
-            .otherwise(|| {
-                control.enter(S_ACT1);
-            });
-        },
-    );
+            }
+            _ => control.enter(S_ACT1),
+        }
+    });
 
-    let resp_valid = domain.reg_init("respValid", c.uint(0, 1));
-    let resp_data = domain.reg_init("respData", zero_wide(c, BUS_DATA_WIDTH));
-    let resp_user = domain.reg_init("respUser", c.uint(0, BUS_USER_WIDTH));
-    let resp_id = domain.reg_init("respId", c.uint(0, BUS_ID_WIDTH));
+    let resp_valid = domain.reg_init_named("respValid", c.uint(0, 1));
+    let resp_data = domain.reg_init_named("respData", zero_wide(c, BUS_DATA_WIDTH));
+    let resp_user = domain.reg_init(c.uint(0, BUS_USER_WIDTH));
+    let resp_id = domain.reg_init(c.uint(0, BUS_ID_WIDTH));
 
     let ref_width = ceil_log2(REFRESH_INTERVAL_CYCLES + 1);
-    let ref_timer = domain.reg_init("refTimer", c.uint(0, ref_width));
-    let refresh_due = domain.reg_init("refreshDue", c.uint(0, 1));
-    when(calibrated & !refresh_due, || {
+    let ref_timer = domain.reg_init_named("refTimer", c.uint(0, ref_width));
+    let refresh_due = domain.reg_init(c.uint(0, 1));
+    when!(calibrated & !refresh_due => {
         ref_timer.connect(add_wrap(ref_timer, c.uint(1, ref_width), ref_width));
         refresh_due.connect(ref_timer.eq_uint(u64::from(REFRESH_INTERVAL_CYCLES - 1)));
     });
@@ -811,106 +751,78 @@ pub(super) fn build<'a>(c: &'a Circuit, io: Ddr3Io<'a>) {
     let slot = align_locked.bits(slot_bits - 1, 0);
     let at_burst = bus_read_state
         & add_wrap(read_phase, words_back, read_width).eq_uint(u64::from(CAPTURE_LAST));
-    let take_burst = reg_next_false(domain, "takeBurst", at_burst);
-    let align_slice = domain.reg("alignSlice", UInt(BUS_DATA_WIDTH));
-    when(take_burst, || {
-        align_slice.connect(mux_tree(slot, &candidates));
-    });
+    let take_burst = domain.reg_next_init(at_burst.zero(), at_burst);
+    let align_slice = domain.reg(UInt(BUS_DATA_WIDTH));
+    when!(take_burst => align_slice.connect(mux_tree(slot, &candidates)));
     let rdata = read_data(align_slice);
 
     let idle = state.eq_uint(S_BUS_IDLE);
     let req_ready = idle & calibrated & !refresh_due & !resp_valid;
     req.ready.connect(req_ready);
     let bus_accepted = req.valid & req_ready;
-    when(bus_accepted, || {
-        bus_wdata.connect(req.bits.field("wdata"));
-        bus_wstrb.connect(req.bits.field("wstrb"));
-        bus_wen.connect(req.bits.field("wen"));
-        bus_user.connect(req.bits.field("user"));
-        bus_id.connect(req.bits.field("id"));
-        let request_addr = req.bits.field("addr");
+    when!(bus_accepted => {
+        bus_wdata.connect(req.bits.wdata());
+        bus_wstrb.connect(req.bits.wstrb());
+        bus_wen.connect(req.bits.wen());
+        bus_user.connect(req.bits.user);
+        bus_id.connect(req.bits.id);
+        let request_addr = req.bits.addr;
         row_sel.connect(request_addr.bits(28, 14));
         ba_sel.connect(request_addr.bits(13, 11));
         col_sel.connect(request_addr.bits(10, 4).cat(c.uint(0, 3)).pad(ADDR_WIDTH));
     });
 
-    let bus_taken = reg_next_false(domain, "busTaken", bus_accepted);
+    let bus_taken = domain.reg_next_init(bus_accepted.zero(), bus_accepted);
     let start_access = idle & bus_taken;
-    when(start_access, || control.enter(S_BUS_PRE));
-    when(idle & !bus_taken & refresh_due, || {
+    when!(start_access => control.enter(S_BUS_PRE));
+    when!(idle & !bus_taken & refresh_due => {
         ref_timer.connect(c.uint(0, ref_width));
         refresh_due.connect(c.uint(0, 1));
         control.enter(S_BUS_REF_PRE);
     });
 
-    when(state.eq_uint(S_BUS_PRE), || {
-        control.enter(S_BUS_PRE_WAIT);
+    when!(state.eq_uint(S_BUS_PRE) => control.enter(S_BUS_PRE_WAIT));
+    when!(last_cycle(domain, state, timer, S_BUS_PRE_WAIT, TRP_CYCLES) => control.enter(S_BUS_ACT));
+    when!(state.eq_uint(S_BUS_ACT) => control.enter(S_BUS_ACT_WAIT));
+    when!(last_cycle(domain, state, timer, S_BUS_ACT_WAIT, TRCD_CYCLES) => {
+        when! {
+            bus_wen => control.enter(S_BUS_WR),
+            _ => control.enter(S_BUS_RD),
+        }
     });
-    when(
-        last_cycle(domain, state, timer, S_BUS_PRE_WAIT, TRP_CYCLES),
-        || control.enter(S_BUS_ACT),
-    );
-    when(state.eq_uint(S_BUS_ACT), || {
-        control.enter(S_BUS_ACT_WAIT);
+    when!(last_cycle(domain, state, timer, S_BUS_WR, WRITE_CYCLES) => control.enter(S_BUS_WR_TAIL));
+    when!(last_cycle(domain, state, timer, S_BUS_WR_TAIL, WR_TAIL_CYCLES) => {
+        dqs_out_reg.connect(c.uint(dqs_idle, DQS_WORD_WIDTH));
+        resp_valid.connect(c.uint(1, 1));
+        resp_data.connect(zero_wide(c, BUS_DATA_WIDTH));
+        resp_user.connect(bus_user);
+        resp_id.connect(bus_id);
+        control.enter(S_BUS_IDLE);
     });
-    when(
-        last_cycle(domain, state, timer, S_BUS_ACT_WAIT, TRCD_CYCLES),
-        || {
-            when(bus_wen, || control.enter(S_BUS_WR)).otherwise(|| control.enter(S_BUS_RD));
-        },
-    );
-    when(
-        last_cycle(domain, state, timer, S_BUS_WR, WRITE_CYCLES),
-        || control.enter(S_BUS_WR_TAIL),
-    );
-    when(
-        last_cycle(domain, state, timer, S_BUS_WR_TAIL, WR_TAIL_CYCLES),
-        || {
-            dqs_out_reg.connect(c.uint(dqs_idle, DQS_WORD_WIDTH));
-            resp_valid.connect(c.uint(1, 1));
-            resp_data.connect(zero_wide(c, BUS_DATA_WIDTH));
-            resp_user.connect(bus_user);
-            resp_id.connect(bus_id);
-            control.enter(S_BUS_IDLE);
-        },
-    );
-    when(
-        last_cycle(domain, state, timer, S_BUS_RD, read_cycles),
-        || {
-            resp_valid.connect(c.uint(1, 1));
-            resp_data.connect(rdata);
-            resp_user.connect(bus_user);
-            resp_id.connect(bus_id);
-            control.enter(S_BUS_IDLE);
-        },
-    );
-    when(resp_valid & resp.ready, || {
-        resp_valid.connect(c.uint(0, 1));
+    when!(last_cycle(domain, state, timer, S_BUS_RD, read_cycles) => {
+        resp_valid.connect(c.uint(1, 1));
+        resp_data.connect(rdata);
+        resp_user.connect(bus_user);
+        resp_id.connect(bus_id);
+        control.enter(S_BUS_IDLE);
     });
+    when!(resp_valid & resp.ready => resp_valid.connect(c.uint(0, 1)));
     resp.valid.connect(resp_valid);
-    resp.bits.field("data").connect(resp_data);
-    resp.bits.field("user").connect(resp_user);
-    resp.bits.field("id").connect(resp_id);
+    resp.bits.data.connect(resp_data);
+    resp.bits.user.connect(resp_user);
+    resp.bits.id.connect(resp_id);
 
-    when(state.eq_uint(S_BUS_REF_PRE), || {
-        control.enter(S_BUS_REF_PRE_WAIT);
+    when!(state.eq_uint(S_BUS_REF_PRE) => control.enter(S_BUS_REF_PRE_WAIT));
+    when!(last_cycle(domain, state, timer, S_BUS_REF_PRE_WAIT, TRP_CYCLES) => {
+        control.enter(S_BUS_REF);
     });
-    when(
-        last_cycle(domain, state, timer, S_BUS_REF_PRE_WAIT, TRP_CYCLES),
-        || control.enter(S_BUS_REF),
-    );
-    when(state.eq_uint(S_BUS_REF), || {
-        control.enter(S_BUS_REF_WAIT);
+    when!(state.eq_uint(S_BUS_REF) => control.enter(S_BUS_REF_WAIT));
+    when!(last_cycle(domain, state, timer, S_BUS_REF_WAIT, TRFC_CYCLES) => {
+        control.enter(S_BUS_IDLE);
     });
-    when(
-        last_cycle(domain, state, timer, S_BUS_REF_WAIT, TRFC_CYCLES),
-        || control.enter(S_BUS_IDLE),
-    );
 
-    let accesses = domain.reg_init("accesses", c.uint(0, 32));
-    when(start_access, || {
-        accesses.connect(add_wrap(accesses, c.uint(1, 32), 32));
-    });
+    let accesses = domain.reg_init(c.uint(0, 32));
+    when!(start_access => accesses.connect(add_wrap(accesses, c.uint(1, 32), 32)));
 
     ila::mark("state", state);
     ila::mark("initDone", init_done);

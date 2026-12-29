@@ -25,7 +25,6 @@ fn main() -> io::Result<()> {
     let c = Circuit::with_ports("Skid", &SkidIo::ports(width));
     let io = SkidIo::bind(&c);
     skid(
-        "req",
         io.clk,
         io.rst,
         io.flush,

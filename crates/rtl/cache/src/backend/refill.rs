@@ -31,16 +31,17 @@ pub(super) struct RefillEngine<'a> {
 }
 
 impl<'a> RefillEngine<'a> {
+    #[nzea::named]
     pub(super) fn new(domain: Domain<'a>, parameter: &CacheParameter) -> Self {
         let c = domain.circuit();
         let line_beats = parameter.config.line_beats(parameter.data_width);
         let count_width = log2_ceil(line_beats + 1);
-        let state = RefillState::reg_init(domain, "refillState", Idle);
-        let addr = domain.reg_init("refillAddr", c.uint(0, parameter.addr_width));
-        let uncached = domain.reg_init("refillUncached", c.uint(0, 1));
-        let sent = domain.reg_init("refillSent", c.uint(0, count_width));
-        let received = domain.reg_init("refillRecv", c.uint(0, count_width));
-        let beats = domain.reg("refillBeat", UInt(parameter.data_width).vector(line_beats));
+        let state = RefillState::reg_init_named(domain, "refillState", Idle);
+        let addr = domain.reg_init(c.uint(0, parameter.addr_width));
+        let uncached = domain.reg_init(c.uint(0, 1));
+        let sent = domain.reg_init(c.uint(0, count_width));
+        let received = domain.reg_init(c.uint(0, count_width));
+        let beats = domain.reg(UInt(parameter.data_width).vector(line_beats));
 
         let total = uncached.mux(
             c.uint(1, count_width),
@@ -109,16 +110,14 @@ impl<'a> RefillEngine<'a> {
         let width = self.sent.width();
         let zero = self.sent.zero();
         let one = self.sent.one();
-        when(begin, || {
+        when!(begin => {
             self.addr.connect(start.addr);
             self.uncached.connect(!start.cacheable);
             self.sent.connect(zero);
             self.received.connect(zero);
         });
-        when(send, || {
-            self.sent.connect((self.sent + one).bits(width - 1, 0));
-        });
-        when(recv, || {
+        when!(send => self.sent.connect((self.sent + one).bits(width - 1, 0)));
+        when!(recv => {
             self.received
                 .connect((self.received + one).bits(width - 1, 0));
         });
@@ -126,8 +125,6 @@ impl<'a> RefillEngine<'a> {
         let index_width = log2_ceil(self.line_beats).max(1);
         let index = self.received.bits(index_width - 1, 0);
         let in_bounds = self.received.lt_uint(self.line_beats.into());
-        when(recv & in_bounds, || {
-            self.beats.at(index).connect(inp.bottom_resp_data);
-        });
+        when!(recv & in_bounds => self.beats.at(index).connect(inp.bottom_resp_data));
     }
 }

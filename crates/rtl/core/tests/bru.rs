@@ -19,12 +19,16 @@ fn bru_ops_directions_targets_and_mispredict() {
 
 #[test]
 fn branch_decode_covers_all_opcodes_and_funct3() {
-    use nzea::{BitPat, Circuit, Port::*, Type::UInt, decode};
+    use nzea::{BitPat, Circuit, Type::UInt, decode, interface};
     use rtl_core::back::int::BruOp::{self, *};
-    let c = Circuit::with_ports(
-        "BranchDecode",
-        &[Input("inst", UInt(32)), Output("op", UInt(BruOp::WIDTH))],
-    );
+    interface! {
+        struct BranchDecodeIo() {
+            inst: Input(UInt(32)),
+            op: Output(UInt(BruOp::WIDTH)),
+        }
+    }
+    let c = Circuit::with_ports("BranchDecode", &BranchDecodeIo::ports());
+    let io = BranchDecodeIo::bind(&c);
     let table = [
         (
             BitPat::new("b?????????????????_000_?????_1100111"),
@@ -59,8 +63,7 @@ fn branch_decode_covers_all_opcodes_and_funct3() {
             Bgeu.lit(),
         ),
     ];
-    c.signal("op")
-        .connect(decode(c.signal("inst"), BruOp::WIDTH, 0, &table));
+    io.op.connect(decode(io.inst, BruOp::WIDTH, 0, &table));
     nzea_test::simulate(
         &c,
         "BranchDecode",

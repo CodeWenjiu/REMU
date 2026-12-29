@@ -16,9 +16,6 @@ pub enum WaveError {
     #[error("batch: one or more commands failed (see stderr)")]
     BatchFailed,
 
-    #[error("no waveform file: pass --wave <FILE> or set NZEA_TRACE_FST")]
-    NoWaveform,
-
     #[error("not a readable waveform file: {path}")]
     NotAFile { path: String },
 

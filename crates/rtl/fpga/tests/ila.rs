@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nzea::{
-    Circuit, Generator, Port,
+    Circuit, Generator,
     Type::{Bool, Clock, UInt},
+    interface,
 };
 use nzea_test::lower;
 use rtl_core::{CoreConfig, Xlen};
@@ -236,20 +237,22 @@ fn board_probes_cover_reset_boot_calibration_and_finished() {
     assert!(table.patterns().contains(&"*probe_finished*".to_owned()));
 }
 
+interface! {
+    struct ProbeIo() {
+        clk: Input(Clock),
+        flag: Input(Bool),
+        byte: Input(UInt(8)),
+        out: Output(Bool),
+    }
+}
+
 fn probe_circuit() -> Circuit {
-    let c = Circuit::with_ports(
-        "ProbeIla",
-        &[
-            Port::Input("clk", Clock),
-            Port::Input("flag", Bool),
-            Port::Input("byte", UInt(8)),
-            Port::Output("out", Bool),
-        ],
-    );
-    ila::clock(c.signal("clk"));
-    ila::mark("flag", c.signal("flag"));
-    ila::mark("byte", c.signal("byte"));
-    c.signal("out").connect(c.signal("flag"));
+    let c = Circuit::with_ports("ProbeIla", &ProbeIo::ports());
+    let io = ProbeIo::bind(&c);
+    ila::clock(io.clk);
+    ila::mark("flag", io.flag);
+    ila::mark("byte", io.byte);
+    io.out.connect(io.flag);
     c
 }
 
@@ -303,12 +306,16 @@ fn ila_artifacts_follow_probe_table_and_clock() {
 #[test]
 fn emit_rejects_a_probe_table_without_a_kept_clock() {
     let (design, table) = with_probes("flag", || {
-        let c = Circuit::with_ports(
-            "NoClock",
-            &[Port::Input("flag", Bool), Port::Output("out", Bool)],
-        );
-        ila::mark("flag", c.signal("flag"));
-        c.signal("out").connect(c.signal("flag"));
+        interface! {
+            struct NoClockIo() {
+                flag: Input(Bool),
+                out: Output(Bool),
+            }
+        }
+        let c = Circuit::with_ports("NoClock", &NoClockIo::ports());
+        let io = NoClockIo::bind(&c);
+        ila::mark("flag", io.flag);
+        io.out.connect(io.flag);
         c
     });
     assert!(design.verify());

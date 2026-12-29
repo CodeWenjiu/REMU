@@ -1,9 +1,10 @@
 use nzea::{
-    Circuit, Decoupled, Generator,
+    Circuit, Generator, Interface,
     Type::{Bool, Clock, UInt},
     interface,
 };
 use nzea_test::{lower, simulate};
+use rtl_common::fabric::LiteBus;
 use rtl_device::{LocalRam, Uart, UartRx};
 
 #[test]
@@ -323,7 +324,9 @@ endmodule
 
 interface! {
     struct RamBankIo() {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
         req_valid: Input(Bool),
         resp_ready: Input(Bool),
@@ -349,27 +352,29 @@ fn local_ram_names_are_unique_across_capacities() {
 
     let c = Circuit::with_ports("RamBank", &RamBankIo::ports());
     let io = RamBankIo::bind(&c);
-    for (name, ram, valid, data) in [
-        ("small", &small, io.small_valid, io.small_data),
-        ("large", &large, io.large_valid, io.large_data),
+    let _guard = c.enter_domain(io.domain().unwrap());
+    for (ram, valid, data) in [
+        (&small, io.small_valid, io.small_data),
+        (&large, io.large_valid, io.large_data),
     ] {
-        let child = ram.instantiate(&c, name);
-        child.clock.connect(io.clock);
-        child.reset_n.connect(io.reset_n);
-        let req = Decoupled::bind(child.bus.field("req"));
+        let child = ram.instantiate(&c);
+        let LiteBus { req, resp } = *child.bus;
         req.valid.connect(io.req_valid);
-        req.bits.field("addr").connect(io.addr);
-        req.bits.field("wdata").connect(io.wdata);
-        req.bits.field("wen").connect(io.wen);
-        req.bits.field("wstrb").connect(io.wstrb);
-        req.bits.field("user").connect(io.user);
-        req.bits.field("id").connect(io.id);
-        let resp = Decoupled::bind(child.bus.field("resp"));
+        req.bits.addr.connect(io.addr);
+        req.bits.wdata().connect(io.wdata);
+        req.bits.wen().connect(io.wen);
+        req.bits.wstrb().connect(io.wstrb);
+        req.bits.user.connect(io.user);
+        req.bits.id.connect(io.id);
         resp.ready.connect(io.resp_ready);
         valid.connect(resp.valid);
-        data.connect(resp.bits.field("data"));
+        data.connect(resp.bits.data);
     }
     assert!(c.verify());
+    let trace = c.trace();
+    let instances = &trace.modules["RamBank"].instances;
+    assert_eq!(instances["localram"], "LocalRam_32_16");
+    assert_eq!(instances["localram_1"], "LocalRam_32_32");
     let mlir = c.mlir();
     assert!(mlir.contains("@LocalRam_32_16"));
     assert!(mlir.contains("@LocalRam_32_32"));

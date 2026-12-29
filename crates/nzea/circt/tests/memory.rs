@@ -49,7 +49,7 @@ fn reject_truncated_address() {
 fn reject_flat_mask_on_vector() {
     let c = Circuit::with_ports("Ram", &[Input("clk", Clock), Input("rst", Bool)]);
     let d = c.domain(c.signal("clk"), c.signal("rst"));
-    let data = c.wire("bytes", UInt(8).vector(2));
+    let data = c.wire(UInt(8).vector(2));
     let ram = d.sync_read_mem("bad", 2, data.ty());
     ram.writer
         .write_masked(c.uint(0, 1), data, c.uint(1, 1), c.uint(3, 2));

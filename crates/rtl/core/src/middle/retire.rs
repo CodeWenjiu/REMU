@@ -1,27 +1,28 @@
 use super::{CsrRead, FpContext, MiddleIo, Writeback};
-use nzea::{Decoupled, Domain, Type::Bool, Value, mux_tree, when};
+use nzea::{Domain, Type::Bool, Value, mux_tree, when};
 
+#[nzea::named]
 pub(super) fn writeback<'a>(
     domain: Domain<'a>,
     io: MiddleIo<'a>,
-    retire: Decoupled<'a>,
     wb: Writeback<'a>,
     read_code: Value<'a>,
     fp: Option<FpContext<'a>>,
     has_c: bool,
 ) -> CsrRead<'a> {
     let c = domain.circuit();
+    let retire = io.backend.retire;
     let bits = wb.bits;
-    let code = bits.field("csr_type");
-    let data = bits.field("csr_data");
+    let code = bits.csr_type;
+    let data = bits.csr_data;
     let w = data.width();
     let zero = c.uint(0, w);
-    let mstatus = domain.reg_init("mstatus", c.uint(0x1800, w));
-    let mtvec = domain.reg_init("mtvec", zero);
-    let mepc = domain.reg_init("mepc", zero);
-    let mcause = domain.reg_init("mcause", zero);
-    let mscratch = domain.reg_init("mscratch", zero);
-    let mie = domain.reg_init("mie", zero);
+    let mstatus = domain.reg_init(c.uint(0x1800, w));
+    let mtvec = domain.reg_init(zero);
+    let mepc = domain.reg_init(zero);
+    let mcause = domain.reg_init(zero);
+    let mscratch = domain.reg_init(zero);
+    let mie = domain.reg_init(zero);
     let mip = io.irq.pad(w);
     let stored = mux_tree(
         read_code,
@@ -44,8 +45,8 @@ pub(super) fn writeback<'a>(
     mscratch.connect(writing(c.uint(5, 3)).mux(data, mscratch));
     mie.connect(next_mie);
 
-    let enabled = domain.reg("timerEnabled", Bool);
-    let is_mret = bits.field("is_mret");
+    let enabled = domain.reg(Bool);
+    let is_mret = bits.is_mret;
     let returning = wb.valid & is_mret;
     let take_irq = wb.valid & enabled & io.irq.bit(7) & !is_mret;
     let fault = fp.map_or(c.uint(0, 1), |fp| fp.fault);
@@ -60,17 +61,17 @@ pub(super) fn writeback<'a>(
     mstatus.connect(next_status);
 
     // EX/WB captures both commits' enables, but samples the device line only at commit.
-    let incoming_code = retire.bits.field("csr_type");
-    let incoming_data = retire.bits.field("csr_data");
+    let incoming_code = retire.bits.csr_type;
+    let incoming_data = retire.bits.csr_data;
     let global = incoming_code
         .eq(status_code)
         .mux(incoming_data.bit(3), next_status.bit(3));
     let timer = incoming_code
         .eq(mie_code)
         .mux(incoming_data.bit(7), next_mie.bit(7));
-    when(retire.valid, || enabled.connect(global & timer));
+    when!(retire.valid => enabled.connect(global & timer));
 
-    let next_pc = bits.field("next_pc");
+    let next_pc = bits.next_pc;
     let epc_mask = !c.uint(if has_c { 1 } else { 3 }, w);
     let trap_epc = fault.mux(fault_epc, next_pc) & epc_mask;
     let mtip_cause = c.uint((1u64 << (w - 1)) | 7, w);
@@ -85,34 +86,28 @@ pub(super) fn writeback<'a>(
     let trap_target = writing_mtvec.mux(target(data), target(mtvec));
     let restart = take_irq.mux(trap_target, mepc);
     let flush_next = fault.mux(trap_target, restart);
-    io.flush.field("valid").connect(flush_valid);
-    io.flush.field("next_pc").connect(flush_next);
+    io.backend.flush.valid.connect(flush_valid);
+    io.backend.flush.next_pc.connect(flush_next);
 
-    io.trap_report
-        .field("valid")
-        .connect(trap_valid | returning);
-    let report = io.trap_report.field("bits");
-    report.field("mepc").connect(trap_valid.mux(trap_epc, mepc));
+    io.trap_report.valid.connect(trap_valid | returning);
+    let report = io.trap_report.bits;
+    report.mepc.connect(trap_valid.mux(trap_epc, mepc));
+    report.mcause.connect(trap_valid.mux(trap_cause, mcause));
     report
-        .field("mcause")
-        .connect(trap_valid.mux(trap_cause, mcause));
-    report
-        .field("mstatus")
+        .mstatus
         .connect(trap_valid.mux(trap_status, returning.mux(return_status, mstatus)));
-    report.field("is_mret").connect(returning);
+    report.is_mret.connect(returning);
 
-    io.commit.field("valid").connect(wb.valid);
-    let trace = io.commit.field("bits");
+    io.commit.valid.connect(wb.valid);
+    let trace = io.commit.bits;
     let addresses = [0, 0x300, 0x305, 0x341, 0x342, 0x340, 0x304, 0x344].map(|a| c.uint(a, 12));
-    trace
-        .field("next_pc")
-        .connect(redirect.mux(restart, next_pc));
-    trace.field("rd_index").connect(bits.field("rd_index"));
-    trace.field("rd_value").connect(bits.field("data"));
-    trace.field("is_mmio").connect(bits.field("is_mmio"));
-    trace.field("csr_valid").connect(code.or_reduce());
-    trace.field("csr_addr").connect(mux_tree(code, &addresses));
-    trace.field("csr_data").connect(data);
+    trace.next_pc.connect(redirect.mux(restart, next_pc));
+    trace.rd_index.connect(bits.rd_index);
+    trace.rd_value.connect(bits.data);
+    trace.is_mmio.connect(bits.is_mmio);
+    trace.csr_valid.connect(code.or_reduce());
+    trace.csr_addr.connect(mux_tree(code, &addresses));
+    trace.csr_data.connect(data);
 
     CsrRead {
         data: commit_hit.mux(data, stored),

@@ -1,5 +1,6 @@
 use nzea::{Type::UInt, when};
 
+#[nzea::named]
 pub(super) fn predecode<'a>(
     domain: nzea::Domain<'a>,
     mode: crate::Predecode,
@@ -29,20 +30,20 @@ pub(super) fn predecode<'a>(
         .cat(c.uint(0, 1));
     let direct = op.eq_uint(0x6f) & jal_offset.neq_uint(4);
     let (paired, pair_base) = if use_pair {
-        let pending = domain.reg_init("pending", c.uint(0, 1));
-        let rd = domain.reg("rd", UInt(5));
-        let base = domain.reg("base", UInt(width));
+        let pending = domain.reg_init(c.uint(0, 1));
+        let rd = domain.reg(UInt(5));
+        let base = domain.reg(UInt(width));
         let dest = inst.bits(11, 7);
         let upper = inst.bits(31, 12).as_sint().pad(width - 12).as_uint();
         let high_width = width - 12;
         let high = (pc.bits(width - 1, 12) + upper).bits(high_width - 1, 0);
         let auipc = high.cat(pc.bits(11, 0));
-        when(accept, || {
+        when!(accept => {
             pending.connect(op.eq_uint(0x17) & dest.neq_uint(0));
             rd.connect(dest);
             base.connect(auipc);
         });
-        when(flush, || pending.connect(pending.zero()));
+        when!(flush => pending.connect(pending.zero()));
         let match_pair =
             pending & op.eq_uint(0x67) & inst.bits(14, 12).eq_uint(0) & inst.bits(19, 15).eq(rd);
         (match_pair, base)

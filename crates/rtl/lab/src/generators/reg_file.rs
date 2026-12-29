@@ -51,15 +51,15 @@ impl Generator for RegFileGen {
         let depth = 1u32 << addr_width;
         let mut registers = Vec::with_capacity((depth - 1) as usize);
         for index in 1..depth {
-            registers.push(c.reg(&format!("xregs{index}"), UInt(width), io.clk));
+            registers.push(c.reg_with_clock_named(&format!("xregs{index}"), UInt(width), io.clk));
         }
         let mut read_values = Vec::with_capacity(depth as usize);
         read_values.push(c.uint(0, width));
         read_values.extend(registers.iter().copied());
-        when(io.wen & io.waddr.neq_uint(0), || {
+        when!(io.wen & io.waddr.neq_uint(0) => {
             for (index, register) in registers.iter().enumerate() {
                 let target = c.uint(u64::from(index as u32 + 1), addr_width);
-                when(io.waddr.eq(target), || (*register).connect(io.wdata));
+                when!(io.waddr.eq(target) => (*register).connect(io.wdata));
             }
         });
         io.rdata1.connect(mux_tree(io.raddr1, &read_values));

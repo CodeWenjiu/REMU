@@ -9,7 +9,6 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::Path;
 
 use crate::SerdeRange;
 use crate::WaveError;
@@ -70,17 +69,25 @@ fn map_tick_ranges(win: &[(usize, u64)], ranges: &[SerdeRange<u64>]) -> Vec<Serd
 }
 
 impl crate::Pulse {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn plot(
+    pub fn plot(
         &mut self,
-        scope_path: &str,
-        signal_names: &[String],
-        cycles: Option<SerdeRange<u64>>,
-        at: Option<SerdeRange<u64>>,
-        marks: &[String],
-        out: Option<&Path>,
-        px_per_sample: f64,
+        args: crate::command::PlotArgs,
+        module: Option<&str>,
     ) -> Result<(), WaveError> {
+        let scope_path = &args.scope;
+        let signal_names = &args.signals;
+        let marks = &args.mark;
+        let out = args.out.as_deref();
+        let px_per_sample = args.px_per_sample;
+        let cycles = args.cycles;
+        let at = args.at;
+        let mut bindings = super::property::event::Bindings::default();
+        bindings.bind(
+            self.wav.hierarchy(),
+            scope_path,
+            self.resolver.as_deref(),
+            module,
+        )?;
         if !(px_per_sample.is_finite() && px_per_sample > 0.0) {
             return Err(WaveError::Parse(format!(
                 "--px-per-sample must be positive, got {px_per_sample}"
@@ -88,29 +95,16 @@ impl crate::Pulse {
         }
 
         let mut names = signal_names.to_vec();
-        let mut refs = Vec::new();
         let expressions = marks
             .iter()
             .map(|expr| {
-                let ast = super::engine::compile(expr, &Default::default(), "")?;
-                super::property::event::collect_signal_refs(&ast, &mut refs);
+                let ast = super::engine::compile(expr, &bindings, "")?;
+                super::property::event::collect_signal_refs(&ast, &mut names);
                 Ok(ast)
             })
             .collect::<Result<Vec<_>, WaveError>>()?;
-        for (ns, name) in refs {
-            if ns.is_some() {
-                return Err(WaveError::Parse("plot marks require local signals".into()));
-            }
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
         let prepared = PreparedWave {
-            name_to_sref: crate::cmd::hierarchy::resolve_and_load(
-                &mut self.wav,
-                scope_path,
-                &names,
-            )?,
+            name_to_sref: bindings.resolve(&mut self.wav, scope_path, names)?,
             cycles: if at.is_none() || !marks.is_empty() {
                 self.time_base(scope_path, "clock", false)?
             } else {

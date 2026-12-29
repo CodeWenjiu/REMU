@@ -107,12 +107,14 @@ unsafe extern "C" {
         count: isize,
         values: *const Attribute,
     ) -> Attribute;
+    pub(super) fn mlirArrayAttrGetElement(attr: Attribute, index: isize) -> Attribute;
     pub(super) fn mlirDictionaryAttrGet(
         context: Context,
         count: isize,
         entries: *const NamedAttribute,
     ) -> Attribute;
     pub(super) fn mlirStringAttrGet(context: Context, value: StringRef) -> Attribute;
+    pub(super) fn mlirStringAttrGetValue(attr: Attribute) -> StringRef;
     pub(super) fn mlirTypeAttrGet(ty: Type) -> Attribute;
     pub(super) fn mlirFlatSymbolRefAttrGet(context: Context, name: StringRef) -> Attribute;
     pub(super) fn mlirIdentifierStr(name: Identifier) -> StringRef;
@@ -153,6 +155,9 @@ unsafe extern "C" {
     );
     pub(super) fn mlirOperationStateEnableResultTypeInference(state: *mut OperationState);
     pub(super) fn mlirOperationCreate(state: *mut OperationState) -> Operation;
+    pub(super) fn mlirOperationGetName(op: Operation) -> Identifier;
+    pub(super) fn mlirOperationGetAttributeByName(op: Operation, name: StringRef) -> Attribute;
+    pub(super) fn mlirOperationGetOperand(op: Operation, index: isize) -> Value;
     pub(super) fn mlirOperationGetResult(op: Operation, index: isize) -> Value;
     pub(super) fn mlirOperationGetRegion(op: Operation, index: isize) -> Region;
     pub(super) fn mlirOperationGetNextInBlock(op: Operation) -> Operation;
@@ -163,6 +168,10 @@ unsafe extern "C" {
     pub(super) fn mlirOperationWriteBytecode(op: Operation, callback: Callback, data: *mut c_void);
     pub(super) fn mlirOperationPrint(op: Operation, callback: Callback, data: *mut c_void);
     pub(super) fn mlirValueGetType(value: Value) -> Type;
+    pub(super) fn mlirValueIsABlockArgument(value: Value) -> bool;
+    pub(super) fn mlirBlockArgumentGetArgNumber(value: Value) -> isize;
+    pub(super) fn mlirOpResultGetOwner(value: Value) -> Operation;
+    pub(super) fn mlirOpResultGetResultNumber(value: Value) -> isize;
     pub(super) fn firrtlTypeGetVector(context: Context, element: Type, count: usize) -> Type;
     pub(super) fn firrtlTypeGetBundle(
         context: Context,

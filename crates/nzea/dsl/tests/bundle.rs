@@ -40,7 +40,15 @@ fn nested_payload_can_be_registered_muxed_and_rebound_as_a_whole() {
     assert_eq!(io.req.bits.data.bits.width(), 16);
     assert_eq!(io.req.bits.data.valid.width(), 1);
     assert_eq!(io.req.value().ty(), c.signal("req").ty());
-    let reg = c.reg("last", Request::ty(16), io.clock);
+    let reg = c.reg_with_clock_named("last", Request::ty(16), io.clock);
+    let trace = c.trace();
+    let module = &trace.modules["Saved"];
+    assert_eq!(
+        module.signals["req.bits.addr.baseAddr"].rtl,
+        "req_bits_addr_baseAddr"
+    );
+    assert_eq!(module.signals["last.addr.offset"].width, 4);
+    assert!(module.channels.contains_key("req.bits.data"));
     io.req.ready.connect(c.uint(1, 1));
     let next = io.req.fire().mux(io.req.bits.value(), reg);
     reg.connect(next);
@@ -115,6 +123,57 @@ module tb;
 endmodule
 "#,
     );
+}
+
+bundle! {
+    struct Link(width: Option<u32>) {
+        enable: Bool,
+        #[when(width.is_some())]
+        reply as "response": Flipped(Valid(address::Address(width.unwrap()))),
+        busy: Flipped(Bool),
+    }
+}
+
+interface! {
+    struct LinkIo(width: Option<u32>) {
+        link: Input(Link(width)),
+    }
+}
+
+#[test]
+fn conditional_fields_preserve_order_direction_and_instance_binding() {
+    for width in [None, Some(12)] {
+        let mut fields = vec![Field::aligned("enable", Bool)];
+        if let Some(w) = width {
+            fields.push(Field::flipped("response", valid(address::Address::ty(w))));
+        }
+        fields.push(Field::flipped("busy", Bool));
+        assert_eq!(Link::ty(width), Type::Bundle(fields));
+        let ports = LinkIo::ports(width);
+        let c = Circuit::with_ports("Bridge", &ports);
+        let child = c.define("Device", &ports, |m| {
+            let link = LinkIo::bind(m).link;
+            link.busy.connect(link.enable);
+            if let Some(reply) = link.reply {
+                reply.valid.connect(link.enable);
+                reply.bits.base.connect(m.uint(7, reply.bits.base.width()));
+                reply.bits.offset.connect(m.uint(0, 4));
+            }
+        });
+        let io = LinkIo::bind(&c);
+        let device = LinkIo::instance(&c.instance("device", &child));
+        device.link.connect(io.link);
+        for link in [io.link, device.link] {
+            assert_eq!(link.reply.map(|r| r.bits.base.width()), width);
+        }
+        let trace = c.trace();
+        let signals = &trace.modules["Bridge"].signals;
+        assert_eq!(
+            signals.contains_key("link.response.bits.baseAddr"),
+            width.is_some()
+        );
+        nzea_test::lower(&c, "Bridge");
+    }
 }
 
 fn dynamic(w: u32) -> Type {

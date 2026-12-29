@@ -6,6 +6,7 @@ mod decode;
 mod decoupled;
 mod fifo;
 mod hw_enum;
+mod link;
 mod mux;
 
 pub use arith::{prefix_add, prefix_lt, prefix_sub, sum_matches, sum_matches_grouped};
@@ -14,11 +15,19 @@ pub use decode::{BitPat, decode};
 pub use decoupled::{Decoupled, decoupled, skid, skid_in};
 pub use fifo::fifo;
 pub use hw_enum::{EnumValue, HwEnum};
+pub use link::{Adapter, Endpoint, Endpoints, Link, Nexus};
 pub use mux::{mux_1h, mux_case, mux_lookup, mux_tree};
 pub use nzea_circt::{
-    Circuit, Definition, Domain, Field, Instance, Memory, Port, ReadPort, Type, Value, When,
-    WritePort, when,
+    Circuit, Definition, Domain, DomainGuard, Field, Instance, Memory, NameScope, Port, ReadPort,
+    ResetPolarity, Type, Value, When, WritePort, when,
 };
+pub use nzea_syntax::named;
+
+pub struct DomainPorts<'a> {
+    pub clock: Value<'a>,
+    pub reset: Value<'a>,
+    pub polarity: ResetPolarity,
+}
 
 pub trait Interface<'a>: Sized {
     type Parameters;
@@ -26,6 +35,35 @@ pub trait Interface<'a>: Sized {
     fn ports(parameters: Self::Parameters) -> Vec<Port<'static>>;
     fn bind(c: &'a Circuit) -> Self;
     fn instance(instance: &Instance<'a>) -> Self;
+
+    fn domain_ports(&self) -> Option<DomainPorts<'a>> {
+        None
+    }
+
+    fn domain(&self) -> Option<Domain<'a>> {
+        let ports = self.domain_ports()?;
+        Some(
+            ports
+                .clock
+                .circuit()
+                .domain_with_polarity(ports.clock, ports.reset, ports.polarity),
+        )
+    }
+
+    #[track_caller]
+    fn connect_domain(&self, parent: &'a Circuit) {
+        if let Some(ports) = self.domain_ports() {
+            parent
+                .current_domain()
+                .connect(ports.clock, ports.reset, ports.polarity);
+        }
+    }
+}
+
+fn build_in_domain<'a, I: Interface<'a>>(c: &'a Circuit, build: impl FnOnce(&'a Circuit, I)) {
+    let io = I::bind(c);
+    let _guard = io.domain().map(|domain| c.enter_domain(domain));
+    build(c, io);
 }
 
 pub trait Generator {
@@ -54,7 +92,7 @@ pub trait Generator {
 
     fn elaborate(&self) -> Circuit {
         let c = Circuit::with_ports(&self.definition_name(), &self.ports());
-        self.architecture(&c, Self::Io::bind(&c));
+        build_in_domain(&c, |c, io| self.architecture(c, io));
         c
     }
 
@@ -68,13 +106,48 @@ pub trait Generator {
         build: impl for<'b> FnOnce(&'b Circuit, Self::Io<'b>),
     ) -> Definition<'a> {
         parent.define(&self.definition_name(), &self.ports(), |c| {
-            build(c, Self::Io::bind(c))
+            build_in_domain(c, build)
         })
     }
 
-    fn instantiate<'a>(&self, parent: &'a Circuit, name: &str) -> Self::Io<'a> {
-        Self::Io::instance(&parent.instance(name, &self.define(parent)))
+    #[track_caller]
+    fn instantiate<'a>(&self, parent: &'a Circuit) -> Self::Io<'a> {
+        let name = parent.unique_instance_name(&Self::NAME.to_ascii_lowercase());
+        self.instantiate_named(parent, &name)
     }
+
+    #[track_caller]
+    fn instantiate_named<'a>(&self, parent: &'a Circuit, name: &str) -> Self::Io<'a> {
+        let io = Self::Io::instance(&parent.instance(name, &self.define(parent)));
+        io.connect_domain(parent);
+        io
+    }
+}
+
+#[macro_export]
+macro_rules! when {
+    (_ => $($rest:tt)*) => {
+        compile_error!("when! requires a condition before the fallback")
+    };
+    ($cond:expr => $($rest:tt)+) => {{
+        $crate::when!(@arm [$crate::when] $cond => $($rest)+);
+    }};
+    (@arm [$($call:tt)+] $cond:expr => $body:block $($rest:tt)*) => {
+        $crate::when!(@next [$($call)+($cond, || $body)] $($rest)*)
+    };
+    (@arm [$($call:tt)+] $cond:expr => $body:expr $(, $($rest:tt)*)?) => {
+        $crate::when!(@next [$($call)+($cond, || $body)] $(, $($rest)*)?)
+    };
+    (@next [$chain:expr] $(,)?) => { $chain };
+    (@next [$chain:expr] $(,)? _ => $body:expr $(,)?) => {
+        $chain.otherwise(|| $body)
+    };
+    (@next [$chain:expr] $(,)? _ => $($rest:tt)*) => {
+        compile_error!("the fallback must be the last arm of when!")
+    };
+    (@next [$chain:expr] $(,)? $cond:expr => $($rest:tt)+) => {
+        $crate::when!(@arm [$chain.elsewhen] $cond => $($rest)+)
+    };
 }
 
 #[macro_export]
@@ -85,7 +158,14 @@ macro_rules! one_hot {
 }
 
 #[doc(hidden)]
-pub use nzea_syntax::__declare;
+pub use nzea_syntax::{__declare, __link};
+
+#[macro_export]
+macro_rules! link {
+    ($($links:tt)*) => {
+        $crate::__link! { $crate $($links)* }
+    };
+}
 
 #[macro_export]
 macro_rules! bundle {

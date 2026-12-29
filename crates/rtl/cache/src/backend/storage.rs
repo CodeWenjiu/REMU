@@ -5,13 +5,12 @@ use crate::config::{CacheConfig, CacheParameter};
 use crate::lookup::addr_view;
 use crate::replace::WaySelect;
 
+#[nzea::named]
 fn delay_write<'a>(domain: Domain<'a>, name: &str, write: WaySelect<'a>) -> WaySelect<'a> {
-    let valid = domain.reg_init(&format!("{name}En"), write.valid.zero());
-    let set = domain.reg(&format!("{name}Set"), write.set.ty());
-    let way = domain.reg(&format!("{name}Way"), write.way.ty());
-    valid.connect(write.valid);
-    set.connect(write.set);
-    way.connect(write.way);
+    let _scope = domain.circuit().name_scope(name);
+    let valid = domain.reg_next_init(write.valid.zero(), write.valid);
+    let set = domain.reg_next(write.set);
+    let way = domain.reg_next(write.way);
     WaySelect { valid, set, way }
 }
 
@@ -25,7 +24,7 @@ struct WayBitArray<'a> {
 impl<'a> WayBitArray<'a> {
     fn new(domain: Domain<'a>, cfg: &CacheConfig, name: &str) -> Self {
         Self {
-            bits: domain.reg(name, UInt(cfg.ways).vector(cfg.sets)),
+            bits: domain.reg_named(name, UInt(cfg.ways).vector(cfg.sets)),
             domain,
             sets: cfg.sets,
             ways: cfg.ways,
@@ -37,22 +36,23 @@ impl<'a> WayBitArray<'a> {
         (0..self.ways).map(|way| row.bit(way)).collect()
     }
 
+    #[nzea::named]
     fn write(&self, name: &str, select: WaySelect<'a>, value: Value<'a>, masks: &[Value<'a>]) {
         let c = self.domain.circuit();
         let cmd = delay_write(self.domain, name, select);
-        let data = self.domain.reg_init(&format!("{name}Val"), value.zero());
-        data.connect(value);
+        let _scope = c.name_scope(name);
+        let data = self.domain.reg_next_init(value.zero(), value);
         let mask = mux_tree(cmd.way, masks);
-        when(cmd.valid, || {
+        when!(cmd.valid => {
             for s in 0..self.sets {
-                when(cmd.set.eq_uint(s as u64), || {
+                when!(cmd.set.eq_uint(s as u64) => {
                     let bits = self.bits.index(s);
                     bits.connect(data.mux(bits | mask, bits & !mask));
                 });
             }
         });
         let zero = c.uint(0, self.ways);
-        when(self.domain.reset(), || {
+        when!(self.domain.reset() => {
             for s in 0..self.sets {
                 self.bits.index(s).connect(zero);
             }
@@ -67,6 +67,7 @@ pub(super) struct CacheStorage<'a> {
 }
 
 impl<'a> CacheStorage<'a> {
+    #[nzea::named]
     pub(super) fn new(
         domain: Domain<'a>,
         parameter: &CacheParameter,
@@ -84,7 +85,7 @@ impl<'a> CacheStorage<'a> {
         };
         let data = install.valid.mux(installed_row, inp.wr_data);
         let cmd = delay_write(domain, "wrCmd", write);
-        let row = domain.reg_enable("wrRow", data, write.valid);
+        let row = domain.reg_enable(data, write.valid);
         let row_width = cfg.row_width(parameter.addr_width);
         let mut rows = Vec::with_capacity(cfg.ways as usize);
         for w in 0..cfg.ways {

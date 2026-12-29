@@ -66,14 +66,15 @@ pub struct FpTrace<'a> {
 impl<'a> FpTrace<'a> {
     #[track_caller]
     pub fn bind(value: Value<'a>) -> Self {
-        let bits = value.field("bits");
+        let trace = nzea::Valid::bind(value);
+        let bits = crate::signals::FpTrace::bind(trace.bits);
         Self {
-            valid: value.field("valid"),
-            write: bits.field("write"),
-            rd: bits.field("rd"),
-            data: bits.field("data"),
-            fcsr: bits.field("fcsr"),
-            dirty: bits.field("dirty"),
+            valid: trace.valid,
+            write: bits.write,
+            rd: bits.rd,
+            data: bits.data,
+            fcsr: bits.fcsr,
+            dirty: bits.dirty,
         }
     }
 }

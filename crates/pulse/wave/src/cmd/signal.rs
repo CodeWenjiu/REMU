@@ -28,7 +28,7 @@ impl std::fmt::Display for SignalOut {
 }
 
 impl crate::Pulse {
-    pub(crate) fn signal(&self, scope_path: &str) -> Result<(), WaveError> {
+    pub fn signal(&self, scope_path: &str) -> Result<(), WaveError> {
         let h = self.wav.hierarchy();
 
         let target = super::hierarchy::find_scope_unique(h, scope_path)?;

@@ -5,6 +5,7 @@ use nzea::{
     Type::{Bool, Clock, UInt},
     interface,
 };
+use rtl_common::fabric::{LiteBus, LiteBusShape};
 
 use controller::build;
 
@@ -43,7 +44,7 @@ interface! {
         device_reset_n as "DDR3_RESET_N": Output(Bool),
         dq_in as "DDR3_DQ_IN": Input(UInt(DQ_WORD_WIDTH)),
         delay_tap: Output(UInt(TAP_BITS)),
-        bus: Input(rtl_common::signals::lite_bus_with_data(32, 128, 1, 1, true)),
+        bus: Input(LiteBus(LiteBusShape::with_data(32, 128, 1, 1, true))),
         calibrated: Output(Bool),
     }
 }

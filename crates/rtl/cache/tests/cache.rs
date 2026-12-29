@@ -82,6 +82,22 @@ fn bus_width_constrains_valid_geometry() {
 }
 
 #[test]
+fn cache_ports_keep_wide_data_and_optional_write_fields() {
+    let mut params = parameter(ReadOnly);
+    params.addr_width = 128;
+    params.data_width = 128;
+    params.config.line_bytes = 32;
+    let ports = ICache(params).ports();
+    let c = nzea::Circuit::with_ports("WideCache", &ports);
+    let io = rtl_cache::CacheIo::bind(&c);
+    assert_eq!(io.top.req.bits.addr.width(), 128);
+    assert!(io.top.req.bits.wdata.is_none());
+    assert_eq!(io.top.resp.bits.data.width(), 128);
+    assert_eq!(io.bottom.req.bits.wdata().width(), 128);
+    assert_eq!(io.bottom.req.bits.wstrb().width(), 16);
+}
+
+#[test]
 fn cache_parameter_validation_reports_invalid_connections_and_windows() {
     let mut params = parameter(ReadOnly);
     params.validate().unwrap();
@@ -193,6 +209,16 @@ module tb;
   integer mi, mj, midx;
 
   always #5 clock = ~clock;
+
+`ifdef NZEA_TRACE
+  // Sample the handshake before the rising edge replaces the current response.
+  reg sample_clock = 0;
+  always begin
+    #4 sample_clock = 1;
+    #1 sample_clock = 0;
+    #5;
+  end
+`endif
 
   always @(posedge clock) begin
     if (!reset_n) begin
@@ -342,6 +368,50 @@ module tb;
   end
 endmodule
 "#;
+
+#[test]
+fn pulse_observes_refills_hits_and_write_through_on_the_cache_ports()
+-> Result<(), nzea_test::WaveError> {
+    let reads = r#"
+    read_word(32'h8000_0004, 4'h5, 2'h2, 32'h5a00_0004, "miss");
+    read_word(32'h8000_0000, 4'h3, 2'h1, 32'h5a00_0000, "hit");
+"#;
+    let writes = r#"
+    store_word(32'h8000_0004, 32'hdead_beef, 4'hf, 4'h6, 2'h1, "store hit");
+    read_word(32'h8000_0004, 4'h1, 2'h0, 32'hdead_beef, "store hit cached");
+"#;
+    let icache = ICache(parameter(ReadOnly)).elaborate();
+    let (dcache, _) =
+        rtl_common::stat::with_stats(|| DCache(parameter(ReadWrite(WriteThrough))).elaborate());
+    for (name, design, body, requests) in [
+        (ICache::NAME, icache, reads.to_owned(), 2),
+        (DCache::NAME, dcache, format!("{reads}{writes}"), 4),
+    ] {
+        let tb = testbench(name, "pulse", &body);
+        let mut sim = nzea_test::simulate_with_trace(&design, name, &tb)?;
+        let mut cache = sim
+            .dut("tb.dut")?
+            .clocked_by("tb", "sample_clock")?
+            .events(include_str!("../src/cache.pulse"))?;
+        assert_eq!(cache.count("accept")?, requests);
+        assert_eq!(cache.count("resp")?, requests);
+        assert_eq!(cache.count("top.req.fire && top.req.blocked")?, 0);
+        assert_eq!(cache.count("refillState == RefillState.Finish")?, 1);
+        assert!(cache.count("refilling")? > 0);
+        let beats = cache.rows("sample(beat && !bottom.req.bits.wen, bottom.req.bits.addr)")?;
+        let addresses: Vec<_> = beats.iter().map(|beat| beat.values[0]).collect();
+        assert_eq!(addresses, [Some(0x8000_0000), Some(0x8000_0004)]);
+        if name == DCache::NAME {
+            assert_eq!(cache.count("beat && bottom.req.bits.wen")?, 1);
+            assert!(cache.count("store_held")? > 0);
+            assert!(cache.count("load_wait")? > 0);
+        } else {
+            assert!(cache.count("refill_wait")? > 0);
+            assert!(cache.count("top.req.bits.wen").is_err());
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn icache_read_miss_hit_uncached_and_backpressure() {

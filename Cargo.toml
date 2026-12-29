@@ -19,9 +19,11 @@ nzea_circt = { path = "crates/nzea/circt" }
 nzea_macro = { path = "crates/nzea_macro" }
 nzea_syntax = { path = "crates/nzea/syntax" }
 nzea_test = { path = "crates/nzea/test" }
+nzea_trace = { path = "crates/nzea/trace" }
 object = { version = "0.40", default-features = false, features = ["read", "std"] }
 proc-macro2 = "1.0.107"
 proptest = "1"
+pulse_nzea = { path = "crates/pulse/nzea" }
 pulse_wave = { path = "crates/pulse/wave" }
 quote = "1.0.47"
 rtl_cache = { path = "crates/rtl/cache" }

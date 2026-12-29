@@ -27,7 +27,7 @@ impl MulStyle {
 }
 
 bundle! {
-    pub(super) struct MulInput(width: u32, op_width: u32) {
+    pub struct MulInput(width: u32, op_width: u32) {
         a: UInt(width),
         b: UInt(width),
         op: UInt(op_width),
@@ -36,11 +36,13 @@ bundle! {
 
 interface! {
     pub struct MulIo(width: u32, op_width: u32) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
         start: Input(Bool),
         kill: Input(Bool),
-        input: Input(MulInput::ty(width, op_width)),
+        input: Input(MulInput(width, op_width)),
         done: Output(Bool),
         data: Output(UInt(width)),
     }
@@ -55,12 +57,6 @@ impl Mul {
             Xlen::Rv64 => 5,
         }
     }
-}
-
-fn delay<'a>(d: Domain<'a>, name: &str, data: Value<'a>) -> Value<'a> {
-    let reg = d.reg(name, data.ty());
-    reg.connect(data);
-    reg
 }
 
 fn booth_term<'a>(a: Value<'a>, digit: Value<'a>) -> (Value<'a>, Value<'a>) {
@@ -93,6 +89,7 @@ fn wallace_step<'a>(rows: &[Value<'a>], zero: Value<'a>) -> Vec<Value<'a>> {
     next
 }
 
+#[nzea::named]
 fn booth_product<'a>(
     d: Domain<'a>,
     style: MulStyle,
@@ -116,17 +113,18 @@ fn booth_product<'a>(
     if style == MulStyle::Balanced {
         rows = wallace_step(&wallace_step(&rows, zero), zero);
     }
-    for (i, row) in rows.iter_mut().enumerate() {
-        *row = delay(d, &format!("row{i}"), *row);
+    for row in &mut rows {
+        *row = d.reg_next(*row);
     }
     while rows.len() > 2 {
         rows = wallace_step(&rows, zero);
     }
-    let sum = d.reg_enable("sumReg", rows[0], pp_valid);
-    let carry = d.reg_enable("carryReg", rows[1], pp_valid);
+    let sum = d.reg_enable(rows[0], pp_valid);
+    let carry = d.reg_enable(rows[1], pp_valid);
     prefix_add("product", sum, carry, c.uint(0, 1)).0
 }
 
+#[nzea::named]
 fn dsp_product<'a>(
     d: Domain<'a>,
     a: Value<'a>,
@@ -138,20 +136,21 @@ fn dsp_product<'a>(
     let half = width / 2;
     let zero = a.zero();
     let adjust = (neg_a.mux(b, zero) + neg_b.mux(a, zero)).bits(width - 1, 0);
-    let adjustment = delay(d, "adjustment", adjust);
-    let correction = delay(d, "correction", (zero - adjustment).bits(width - 1, 0));
-    let a = delay(d, "aReg", a).dont_touch("heldA");
-    let b = delay(d, "bReg", b).dont_touch("heldB");
+    let adjustment = d.reg_next(adjust);
+    let correction = d.reg_next((zero - adjustment).bits(width - 1, 0));
+    let a = d.reg_next(a).dont_touch("heldA");
+    let b = d.reg_next(b).dont_touch("heldB");
     let (al, ah) = (a.bits(half - 1, 0), a.bits(width - 1, half));
     let (bl, bh) = (b.bits(half - 1, 0), b.bits(width - 1, half));
-    let diagonal = delay(d, "hh", ah * bh).cat(delay(d, "ll", al * bl));
-    let hl = (delay(d, "hl", ah * bl) << half).pad(2 * width);
-    let lh = (delay(d, "lh", al * bh) << half).pad(2 * width);
+    let diagonal = d.reg_next(ah * bh).cat(d.reg_next(al * bl));
+    let hl = (d.reg_next(ah * bl) << half).pad(2 * width);
+    let lh = (d.reg_next(al * bh) << half).pad(2 * width);
     let [s, c] = compressor(diagonal, hl, lh);
     let [sum, carry] = compressor(s, c, correction.cat(zero));
     (sum + carry).bits(2 * width - 1, 0)
 }
 
+#[nzea::named]
 fn iterative<'a>(
     d: Domain<'a>,
     io: MulIo<'a>,
@@ -166,34 +165,34 @@ fn iterative<'a>(
     let idle = c.uint(0, 2);
     let calc = c.uint(1, 2);
     let done = c.uint(2, 2);
-    let state = d.reg_init("state", idle);
-    let count = d.reg("count", UInt(count_width));
-    let acc = d.reg("acc", UInt(width));
-    let m = d.reg("multiplicand", a.ty());
-    let shift = d.reg("boothShift", booth.ty());
+    let state = d.reg_init(idle);
+    let count = d.reg(UInt(count_width));
+    let acc = d.reg(UInt(width));
+    let m = d.reg(a.ty());
+    let shift = d.reg(booth.ty());
     let issue = state.eq(idle) & io.start & !io.kill;
-    let op_reg = d.reg_enable("opReg", op, issue);
+    let op_reg = d.reg_enable(op, issue);
     let running = state.eq(calc);
     let valid = state.eq(done);
-    when(io.kill, || state.connect(idle))
-        .elsewhen(issue, || {
+    when! {
+        io.kill => state.connect(idle),
+        issue => {
             acc.connect(acc.zero());
             m.connect(a);
             shift.connect(booth);
             count.connect(count.zero());
             state.connect(calc);
-        })
-        .elsewhen(running, || {
+        }
+        running => {
             let (term, neg) = booth_term(m, shift.bits(2, 0));
             acc.connect(prefix_add("accumulate", acc, term, neg).0);
             m.connect((m << 2).bits(width - 1, 0));
             shift.connect((shift >> 2).pad(booth.width()));
             count.connect((count + c.uint(1, 1)).bits(count_width - 1, 0));
-            when(count.eq_uint(u64::from(digits - 1)), || {
-                state.connect(done);
-            });
-        })
-        .elsewhen(valid, || state.connect(idle));
+            when!(count.eq_uint(u64::from(digits - 1)) => state.connect(done));
+        }
+        valid => state.connect(idle),
+    }
     (valid, acc, op_reg)
 }
 
@@ -205,10 +204,11 @@ impl Generator for Mul {
         (self.0.width(), self.op_width())
     }
 
+    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.0.width();
-        let d = c.domain(io.clock, !io.reset_n);
-        let MulInput { a, b, op } = MulInput::bind(io.input);
+        let d = c.current_domain();
+        let MulInput { a, b, op } = *io.input;
         let is = |bit: u32| op.eq_uint(1 << bit);
         let zero = c.uint(0, 1);
         let word = if width == 64 { is(4) } else { zero };
@@ -226,22 +226,22 @@ impl Generator for Mul {
                 iterative(d, io, m, booth, op)
             }
             MulStyle::Balanced | MulStyle::DeepPipe | MulStyle::Dsp => {
-                let pp_valid = d.reg_init("ppValid", zero);
-                let sc_valid = d.reg_init("scValid", zero);
-                let done = d.reg_init("doneReg", zero);
+                let pp_valid = d.reg_init(zero);
+                let sc_valid = d.reg_init(zero);
+                let done = d.reg_init(zero);
                 pp_valid.connect(!io.kill & io.start);
                 sc_valid.connect(!io.kill & pp_valid);
                 done.connect(!io.kill & sc_valid);
-                let pp_op = delay(d, "ppOp", op);
-                let sc_op = d.reg_enable("scOp", pp_op, pp_valid);
+                let pp_op = d.reg_next(op);
+                let sc_op = d.reg_enable(pp_op, pp_valid);
                 let product = if self.1 == MulStyle::Dsp {
                     dsp_product(d, a, b, neg_a, neg_b)
                 } else {
                     let (m, booth) = operands();
                     booth_product(d, self.1, m, booth, pp_valid)
                 };
-                let op_reg = d.reg_enable("opReg", sc_op, sc_valid);
-                let product_reg = d.reg_enable("productReg", product, sc_valid);
+                let op_reg = d.reg_enable(sc_op, sc_valid);
+                let product_reg = d.reg_enable(product, sc_valid);
                 (done, product_reg, op_reg)
             }
         };

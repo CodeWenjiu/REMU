@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use wellen::{Item, ItemRef};
+use wellen::ItemRef;
 
 use crate::WaveError;
 
@@ -134,24 +134,29 @@ fn find_scope_inner(
     None
 }
 
+pub(crate) fn find_signals<'a>(
+    h: &wellen::Hierarchy,
+    scope_path: &str,
+    names: impl Iterator<Item = &'a str>,
+) -> Result<BTreeMap<String, wellen::SignalRef>, WaveError> {
+    let target = find_scope_unique(h, scope_path)?;
+    let wanted: std::collections::BTreeSet<_> = names.collect();
+    let mut map = BTreeMap::new();
+    for var in h[target].vars(h) {
+        let name = h[var].name(h);
+        if wanted.contains(name) {
+            map.insert(name.to_owned(), h[var].signal_ref());
+        }
+    }
+    Ok(map)
+}
+
 pub(crate) fn resolve_signals(
     h: &wellen::Hierarchy,
     scope_path: &str,
     names: &[String],
 ) -> Result<BTreeMap<String, wellen::SignalRef>, WaveError> {
-    let target = find_scope_unique(h, scope_path)?;
-
-    let mut map = BTreeMap::new();
-    for r in h[target].items(h) {
-        let item = r.deref(h);
-        if let Item::Var(var) = item {
-            let name = var.name(h);
-            if names.iter().any(|n| n == name) {
-                map.insert(name.to_owned(), var.signal_ref());
-            }
-        }
-    }
-
+    let map = find_signals(h, scope_path, names.iter().map(String::as_str))?;
     let missing: Vec<String> = names
         .iter()
         .filter(|s| !map.contains_key(*s))
@@ -195,13 +200,13 @@ mod tests {
 
     #[test]
     fn glob() {
-        assert!(glob_match("*icache", "TOP.NzeaTile.icache"));
-        assert!(glob_match("*.core.*", "TOP.NzeaTile.core.ifu"));
-        assert!(glob_match("TOP.*", "TOP.NzeaTile"));
+        assert!(glob_match("*icache", "TOP.dut.icache"));
+        assert!(glob_match("*.core.*", "TOP.dut.core.ifu"));
+        assert!(glob_match("TOP.*", "TOP.dut"));
         assert!(glob_match("*", "TOP"));
         assert!(glob_match("a*b", "axxxb"));
-        assert!(!glob_match("*dcache", "TOP.NzeaTile.icache"));
-        assert!(!glob_match("*.core.*", "TOP.NzeaTile.icache"));
+        assert!(!glob_match("*dcache", "TOP.dut.icache"));
+        assert!(!glob_match("*.core.*", "TOP.dut.icache"));
         assert!(!glob_match("TOP.*", "TOP"));
         assert!(!glob_match("a*b", "axxxbyyy"));
     }

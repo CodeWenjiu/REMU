@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 
 pub(crate) struct Plan {
     pub(crate) queries: Vec<Query>,
-    pub(crate) refs: Vec<(Option<String>, String)>,
-    pub(crate) unused: Vec<(Option<String>, String)>,
+    pub(crate) refs: Vec<String>,
+    pub(crate) unused: Vec<String>,
     roots: Vec<Root>,
 }
 
@@ -205,8 +205,8 @@ mod tests {
         ]
         .map(String::from);
         let plan = Plan::compile(&names, &Default::default(), &mut Profile::default()).unwrap();
-        assert_eq!(plan.refs, [(None, "req".into()), (None, "x".into())]);
-        assert_eq!(plan.unused, [(None, "payload".into()), (None, "y".into())]);
+        assert_eq!(plan.refs, ["req", "x"]);
+        assert_eq!(plan.unused, ["payload", "y"]);
         assert!(plan.roots[0].steps.is_empty());
         assert_eq!(plan.roots[1].steps.len(), 1);
     }

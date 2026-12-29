@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nzea_circt::Circuit;
+pub use pulse_nzea::{CycleTick, Pulse, PulseExt, Row, Scope, WaveError};
 
 pub struct TempDir(PathBuf);
 
@@ -80,12 +81,59 @@ pub fn lower(design: &Circuit, name: &str) -> TempDir {
 
 pub fn simulate(design: &Circuit, name: &str, tb: &str) {
     let dir = lower(design, name);
-    fs::write(dir.0.join("tb.sv"), tb).unwrap();
-    run(
-        "iverilog",
-        &["-g2012", "-s", "tb", "-o", "sim.vvp", "design.sv", "tb.sv"],
-        &dir.0,
-    );
-    let out = run("vvp", &["sim.vvp"], &dir.0);
+    run_testbench(dir.path(), tb, false);
+}
+
+pub struct Simulation {
+    pub wave: Pulse,
+    module: String,
+    dir: TempDir,
+}
+
+impl Simulation {
+    pub fn dut(&mut self, path: &str) -> Result<Scope<'_>, WaveError> {
+        self.wave.scope_as(path, &self.module)
+    }
+
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+pub fn simulate_with_trace(
+    design: &Circuit,
+    name: &str,
+    tb: &str,
+) -> Result<Simulation, WaveError> {
+    let dir = lower(design, name);
+    run_testbench(dir.path(), tb, true);
+    let wave = Pulse::open(dir.path().join("wave.vcd"))?.with_trace(design.trace());
+    Ok(Simulation {
+        wave,
+        module: name.to_owned(),
+        dir,
+    })
+}
+
+fn run_testbench(dir: &Path, tb: &str, trace: bool) {
+    fs::write(dir.join("tb.sv"), tb).unwrap();
+    let mut args = vec!["-g2012", "-s", "tb", "-o", "sim.vvp"];
+    if trace {
+        fs::write(
+            dir.join("dump.sv"),
+            r#"module NzeaTestDump;
+  initial begin
+    $dumpfile("wave.vcd");
+    $dumpvars(0, tb);
+  end
+endmodule
+"#,
+        )
+        .unwrap();
+        args.extend(["-DNZEA_TRACE", "-s", "NzeaTestDump", "dump.sv"]);
+    }
+    args.extend(["design.sv", "tb.sv"]);
+    run("iverilog", &args, dir);
+    let out = run("vvp", &["sim.vvp"], dir);
     assert!(out.contains("BEHAVIOR_PASS"), "missing pass marker:\n{out}");
 }

@@ -43,6 +43,11 @@ fn match_covers_dense_sparse_and_one_hot_encodings() {
         .connect(Sparse::bind(key).select_or(default, |v| default.uint_like(v.lit() + 1)));
     c.signal("hot")
         .connect(Hot::bind(key).select_or(default, |v| default.uint_like(v.lit() + 1)));
+    let trace = c.trace();
+    let enums = &trace.modules["EnumSelect"].enums;
+    assert_eq!(enums["Dense"].variants["C"], 2);
+    assert_eq!(enums["Sparse"].variants["C"], 7);
+    assert_eq!(enums["Hot"].variants["C"], 4);
     nzea_test::simulate(
         &c,
         "EnumSelect",

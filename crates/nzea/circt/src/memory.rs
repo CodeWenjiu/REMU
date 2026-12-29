@@ -46,6 +46,7 @@ impl<'a> Domain<'a> {
         let c = self.circuit;
         c.check(self.clock);
         let mask = data.mask_type();
+        c.reserve_declaration(name);
         let [r, w] = c
             .module
             .memory(c.current(), name, depth, data, mask, synchronous);

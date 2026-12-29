@@ -73,7 +73,6 @@ test-control:
 [group('test')]
 test-issue-events:
     @just dump --target core --isa riscv32imf --flow verilator --keep-ports --outDir build/issue-events/rtl
-    @cargo build --locked -j 2 --release --quiet -p pulse_cli
     @nu -n crates/rtl/core/tests/issue/check.nu build/issue-events/rtl
 
 # 验证 RV32IMF 的寄存器、浮点状态、异常和逐条退休记录。
@@ -108,8 +107,7 @@ test-rust-control:
 [group('test')]
 test-rust-issue-events:
     @just dump-rust --target core --isa riscv32imf --flow verilator --keep-ports --out-dir build/rust/issue-events/rtl
-    @cargo build --offline --locked -j 2 --release --quiet -p pulse_cli
-    @nu -n crates/rtl/core/tests/issue/check.nu build/rust/issue-events/rtl
+    @CARGO_NET_OFFLINE=true nu -n crates/rtl/core/tests/issue/check.nu build/rust/issue-events/rtl
 
 # 在 Rust Tile 上跑 TCM、机械臂和浮点退休定向测试。
 [group('test')]

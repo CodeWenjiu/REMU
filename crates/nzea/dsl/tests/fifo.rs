@@ -36,7 +36,7 @@ fn fifo_exact_capacity_handshake_flush_and_reset() {
             ready: c.signal("out_ready"),
             bits: c.signal("out_bits"),
         };
-        fifo(domain, "queue", depth, c.signal("flush"), input, output);
+        fifo(domain, depth, c.signal("flush"), input, output);
         simulate(&c, "Fifo", &FIFO_TB.replace("DEPTH", &depth.to_string()));
     }
 }
