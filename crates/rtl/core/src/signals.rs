@@ -46,7 +46,7 @@ pub type Update<'a> = BundleView<'a, Valid<'a, BundleView<'a, BpUpdate<'a>>>>;
 
 bundle! {
     pub struct BranchFeedback(cfg: CoreConfig) {
-        bp_update: Valid(BpUpdate(cfg.width(), cfg.policy.bpu)),
+        bp_update: Valid(BpUpdate(cfg.width(), cfg.policy.frontend.bpu)),
         resolution: Valid(Bool),
     }
 }
@@ -64,11 +64,11 @@ bundle! {
         backend: Bool,
         op: UInt(cfg.op_width()),
         csr_code: UInt(3),
-        #[when(cfg.has_c)]
+        #[when(cfg.isa.has_c)]
         is_rvc: Bool,
-        #[when(cfg.has_f)]
+        #[when(cfg.isa.has_f)]
         fp_op: UInt(crate::fp::OP_WIDTH),
-        #[when(cfg.has_f)]
+        #[when(cfg.isa.has_f)]
         fp_inst: UInt(32),
     }
 }
@@ -130,11 +130,7 @@ bundle! {
 }
 
 fn offers(cfg: CoreConfig, index_width: u32) -> Type {
-    let depth = cfg.policy.lsq_depth;
-    assert!(
-        depth == 0 || (depth >= 2 && depth.is_power_of_two()),
-        "lsq depth must be zero or a power of two of at least 2"
-    );
+    let depth = cfg.policy.backend.cq_depth;
     Offer::ty(cfg.width(), index_width).vector(depth.max(1) + 1)
 }
 
@@ -148,7 +144,7 @@ bundle! {
 
 bundle! {
     pub struct BackendLink(cfg: CoreConfig) {
-        moved: Decoupled(Moved(cfg.width(), cfg.op_width(), cfg.has_c)),
+        moved: Decoupled(Moved(cfg.width(), cfg.op_width(), cfg.isa.has_c)),
         mem_offset: UInt(12),
         flush: Flush(cfg.width()),
         retire: Flipped(Decoupled(Retire(cfg.width()))),

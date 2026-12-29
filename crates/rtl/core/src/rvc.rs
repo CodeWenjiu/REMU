@@ -78,11 +78,30 @@ fn j_type<'a>(imm21: Value<'a>, dest: Value<'a>) -> Value<'a> {
         .cat(c.uint(0x6f, 7))
 }
 
+pub(crate) fn can_redirect(low: Value<'_>, xlen: crate::Xlen) -> Value<'_> {
+    let quadrant = low.bits(1, 0);
+    let f3 = low.bits(15, 13);
+    let direct = if xlen == crate::Xlen::Rv32 {
+        f3.bits(1, 0).eq_uint(1)
+    } else {
+        f3.eq_uint(5)
+    };
+    let jump_or_branch = quadrant.eq_uint(1) & (direct | f3.bits(2, 1).eq_uint(3));
+    let indirect = quadrant.eq_uint(2)
+        & f3.eq_uint(4)
+        & low.bits(6, 2).eq_uint(0)
+        & low.bits(11, 7).or_reduce();
+    let opcode = low.bits(6, 0);
+    let branch = opcode.eq_uint(0x63) & low.bits(14, 13).neq_uint(1);
+    let jalr = opcode.eq_uint(0x67) & low.bits(14, 12).eq_uint(0);
+    jump_or_branch | indirect | branch | jalr | opcode.eq_uint(0x6f)
+}
+
 pub(crate) fn expand<'a>(inst: Value<'a>, cfg: CoreConfig) -> Value<'a> {
     let c = inst.circuit();
     let hw = inst.bits(15, 0);
     let is64 = cfg.width() == 64;
-    let has_f = cfg.has_f;
+    let has_f = cfg.isa.has_f;
 
     let op = hw.bits(1, 0);
     let f3 = hw.bits(15, 13);
@@ -256,7 +275,7 @@ pub(crate) fn expand<'a>(inst: Value<'a>, cfg: CoreConfig) -> Value<'a> {
 
     let rs2_zero = rs2.eq_uint(0);
     let rd_zero = rd.eq_uint(0);
-    let c_jr = i_type(c.uint(0, 12), rd, 0, x0, 0x67);
+    let c_jr = rd_zero.mux(illegal, i_type(c.uint(0, 12), rd, 0, x0, 0x67));
     let c_mv = r_type(0x00, rs2, x0, 0, rd, 0x33);
     let c_ebreak = c.uint(0x0010_0073, 32);
     let c_jalr = i_type(c.uint(0, 12), rd, 0, x1, 0x67);
@@ -534,7 +553,11 @@ mod tests {
 
         let rs2_zero = rs2 == 0;
         let rd_zero = rd == 0;
-        let c_jr = i_type(0, rd, 0, x0, 0x67);
+        let c_jr = if rd_zero {
+            illegal
+        } else {
+            i_type(0, rd, 0, x0, 0x67)
+        };
         let c_mv = r_type(0x00, rs2, x0, 0, rd, 0x33);
         let c_ebreak = 0x0010_0073;
         let c_jalr = i_type(0, rd, 0, x1, 0x67);
@@ -572,6 +595,7 @@ mod tests {
         struct RvcExpandIo() {
             inst: Input(UInt(16)),
             out: Output(UInt(32)),
+            control: Output(UInt(1)),
         }
     }
 
@@ -579,6 +603,8 @@ mod tests {
         let c = Circuit::with_ports("RvcExpand", &RvcExpandIo::ports());
         let io = RvcExpandIo::bind(&c);
         io.out.connect(expand(io.inst, cfg));
+        io.control
+            .connect(super::can_redirect(io.inst, cfg.isa.xlen));
         c
     }
 
@@ -586,6 +612,10 @@ mod tests {
 module tb;
   reg [15:0] inst;
   wire [31:0] out;
+  wire control;
+  wire [15:0] low = inst[1:0] == 3 ? inst : out[15:0];
+  wire branch = low[6:0] == 7'h63 && low[14:13] != 1;
+  wire jump = low[6:0] == 7'h6f || (low[6:0] == 7'h67 && low[14:12] == 0);
   reg [31:0] expected [0:65535];
   RvcExpand dut(.*);
   integer i;
@@ -594,6 +624,8 @@ module tb;
     for (i = 0; i < 65536; i = i + 1) begin
       inst = i;
       #1;
+      if (control !== (branch || jump))
+        $fatal(1, "wrong control classification inst=%h expanded=%h", inst, out);
       if (out !== expected[i]) begin
         $display("inst=%h out=%h expected=%h", inst, out, expected[i]);
         $fatal(1);
@@ -614,18 +646,24 @@ endmodule
             (Xlen::Rv64, true),
         ] {
             let cfg = CoreConfig {
-                xlen,
+                isa: crate::Isa {
+                    has_f,
+                    has_c: true,
+                    ..crate::Isa::i(xlen)
+                },
                 reset_pc: 0,
-                has_m: false,
                 policy: crate::CorePolicy::BASELINE,
-                has_c: true,
-                has_f,
             };
             let design = design(cfg);
             let dir = nzea_test::lower(&design, "RvcExpand");
             let mut expected = String::with_capacity(65536 * 9);
             for inst in 0..=u16::MAX {
-                writeln!(expected, "{:08x}", reference(inst, cfg.width(), cfg.has_f)).unwrap();
+                writeln!(
+                    expected,
+                    "{:08x}",
+                    reference(inst, cfg.width(), cfg.isa.has_f)
+                )
+                .unwrap();
             }
             std::fs::write(dir.path().join("expected.hex"), expected).unwrap();
             std::fs::write(dir.path().join("tb.sv"), TB).unwrap();

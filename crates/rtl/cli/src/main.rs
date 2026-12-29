@@ -9,73 +9,11 @@ use cache::Cache;
 use clap::{Parser, ValueEnum};
 use emit::OutputArgs;
 use nzea_macro::require;
-use rtl_core::{CoreConfig, CorePolicy, Xlen};
+use rtl_core::Isa;
 use std::io;
 use target::{DesignTarget, Target};
 
 const DEFAULT_PC: u64 = 0x8000_0000;
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Isa {
-    Riscv32i,
-    Riscv64i,
-    Riscv32im,
-    Riscv64im,
-    Riscv32imf,
-    Riscv32ic,
-    Riscv64ic,
-    Riscv32imc,
-    Riscv64imc,
-    Riscv32imfc,
-}
-
-impl Isa {
-    fn xlen(self) -> Xlen {
-        match self {
-            Self::Riscv32i
-            | Self::Riscv32im
-            | Self::Riscv32imf
-            | Self::Riscv32ic
-            | Self::Riscv32imc
-            | Self::Riscv32imfc => Xlen::Rv32,
-            Self::Riscv64i | Self::Riscv64im | Self::Riscv64ic | Self::Riscv64imc => Xlen::Rv64,
-        }
-    }
-
-    fn has_m(self) -> bool {
-        matches!(
-            self,
-            Self::Riscv32im
-                | Self::Riscv64im
-                | Self::Riscv32imf
-                | Self::Riscv32imc
-                | Self::Riscv64imc
-                | Self::Riscv32imfc
-        )
-    }
-
-    fn has_c(self) -> bool {
-        matches!(
-            self,
-            Self::Riscv32ic
-                | Self::Riscv64ic
-                | Self::Riscv32imc
-                | Self::Riscv64imc
-                | Self::Riscv32imfc
-        )
-    }
-
-    fn core_config(self, policy: CorePolicy, reset_pc: u64) -> CoreConfig {
-        CoreConfig {
-            xlen: self.xlen(),
-            policy,
-            reset_pc,
-            has_m: self.has_m(),
-            has_c: self.has_c(),
-            has_f: matches!(self, Self::Riscv32imf | Self::Riscv32imfc),
-        }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Flow {
@@ -99,7 +37,11 @@ struct Args {
     platform: Option<String>,
     #[arg(long, hide = true)]
     workspace_layout: bool,
-    #[arg(long, value_enum, default_value = "riscv32i")]
+    #[arg(
+        long,
+        default_value = "riscv32i",
+        help = "riscv32i or riscv64i, optionally followed by m, f (RV32 only), c in that order"
+    )]
     isa: Isa,
     #[arg(
         long,

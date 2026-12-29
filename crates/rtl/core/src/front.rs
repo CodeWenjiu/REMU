@@ -8,6 +8,7 @@ mod predict;
 mod ras;
 mod tage;
 
+pub use buffer::InstructionBuffer;
 pub use config::{BpuConfig, Direction, TaggedTable, TargetPolicy};
 use rtl_common::fabric::{LiteBus, LiteBusShape};
 
@@ -18,6 +19,34 @@ use nzea::{
     Type::{Bool, Clock},
     Value, interface, link,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Predecode {
+    Off,
+    Jal,
+    Pair,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrontendConfig {
+    pub buffer: InstructionBuffer,
+    pub bpu: Option<BpuConfig>,
+}
+
+impl FrontendConfig {
+    pub fn validate(self, isa: crate::Isa) -> Result<(), String> {
+        self.buffer.validate()?;
+        if let Some(bpu) = self.bpu {
+            bpu.validate()?;
+            nzea_macro::require!(
+                !isa.has_c || !bpu.staged,
+                "compressed fetch requires single-stage BPU lookup"
+            );
+        }
+        Ok(())
+    }
+}
 
 fn reset_pc(c: &Circuit, cfg: CoreConfig) -> Value<'_> {
     rtl_common::arith::const_uint(c, cfg.reset_pc, cfg.width())
@@ -50,11 +79,7 @@ impl Generator for Front {
     }
 
     fn validate_parameters(&self) {
-        let depth = self.0.policy.ibuf_depth;
-        assert!(
-            depth == 0 || (!self.0.has_c && depth >= 2 && depth.is_power_of_two()),
-            "buffered fetch requires a power-of-two depth >= 2 and an ISA without C"
-        );
+        self.0.validate().expect("invalid frontend configuration");
     }
 
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
@@ -67,8 +92,12 @@ impl Generator for Front {
             io.ibus := ifu.ibus;
         }
 
-        let fetched =
-            buffer::instructions(self.0.policy.ibuf_depth, io.flush.valid, *ifu.out, *io.out);
+        let fetched = buffer::instructions(
+            self.0.policy.frontend.buffer,
+            io.flush.valid,
+            *ifu.out,
+            *io.out,
+        );
         let idu = Idu(self.0).instantiate(c);
         let out = io.out.bits;
         link! {

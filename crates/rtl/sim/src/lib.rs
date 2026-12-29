@@ -38,7 +38,7 @@ interface! {
         clock: Input(Clock),
         #[reset(active_high)]
         reset: Input(Bool),
-        #[when(cfg.has_f)]
+        #[when(cfg.isa.has_f)]
         fp_trace: Output(Valid(signals::FpTrace(cfg))),
     }
 }
@@ -49,6 +49,12 @@ impl Generator for SimCore {
 
     fn parameters(&self) -> CoreConfig {
         self.core
+    }
+
+    fn validate_parameters(&self) {
+        self.core
+            .validate()
+            .expect("invalid simulated core configuration");
     }
 
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {

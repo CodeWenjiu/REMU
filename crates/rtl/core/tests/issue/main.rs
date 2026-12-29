@@ -5,11 +5,12 @@ use std::path::Path;
 
 fn standalone(work: &Path) -> Result<Pulse, WaveError> {
     let cfg = CoreConfig {
-        xlen: Xlen::Rv32,
+        isa: rtl_core::Isa {
+            has_m: true,
+            has_f: true,
+            ..rtl_core::Isa::i(Xlen::Rv32)
+        },
         reset_pc: 0x8000_0000,
-        has_m: true,
-        has_c: false,
-        has_f: true,
         policy: CorePolicy::BASELINE,
     };
     let (design, stats) = rtl_common::stat::with_stats(|| Middle(cfg).elaborate());

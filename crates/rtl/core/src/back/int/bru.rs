@@ -2,7 +2,7 @@ use crate::Xlen;
 use nzea::{
     Circuit, Generator,
     Type::{Bool, UInt},
-    bundle, interface, one_hot, sum_matches,
+    bundle, interface, one_hot, prefix_add, sum_matches,
 };
 
 one_hot! {
@@ -58,7 +58,9 @@ impl Generator for Bru {
             jalr_sum,
         } = *io.input;
         let jalr = Jalr.is_set(op);
-        let pc_sum = (base + offset).bits(width - 1, 0).node("pcSum");
+        let pc_sum = prefix_add("pcSum", base, offset, c.uint(0, 1))
+            .0
+            .node("pcSum");
         let raw = jalr.mux(jalr_sum, pc_sum);
         let target = raw.bits(width - 1, 1).cat(c.uint(0, 1));
         let sign_diff = rs1.bit(width - 1) ^ rs2.bit(width - 1);

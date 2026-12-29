@@ -1,25 +1,32 @@
 use nzea::Generator;
 use rtl_common::fabric::AddrRange;
 use rtl_core::{
-    CoreConfig, CorePolicy, Xlen,
+    CoreConfig, CorePolicy, Isa, MemoryConfig, Xlen,
     back::{int::AluStyle, mem::MemPath},
 };
 
-fn store_buffer_config() -> CoreConfig {
+fn memory_config(xlen: Xlen, alu: AluStyle, cq_depth: u32, memory: MemoryConfig) -> CoreConfig {
+    let mut policy = CorePolicy::BASELINE;
+    policy.backend.cq_depth = cq_depth;
+    policy.memory = memory;
+    policy.implementation.alu = alu;
     CoreConfig {
-        xlen: Xlen::Rv32,
-        policy: CorePolicy {
-            alu: AluStyle::Compact,
-            store_buffer_depth: 4,
-            lsu_format_in_lsu: true,
-            lsq_depth: 4,
-            ..CorePolicy::BASELINE
-        },
+        isa: Isa::i(xlen),
+        policy,
         reset_pc: 0x8000_0000,
-        has_m: false,
-        has_c: false,
-        has_f: false,
     }
+}
+
+fn store_buffer_config() -> CoreConfig {
+    memory_config(
+        Xlen::Rv32,
+        AluStyle::Compact,
+        4,
+        MemoryConfig {
+            store_buffer_depth: 4,
+            format_in_lsu: true,
+        },
+    )
 }
 
 fn simulate_directed(body: &str) {
@@ -43,21 +50,16 @@ fn memory_path_configurations_lower() {
         (AluStyle::Carry, 4, false, 4),
     ];
     for xlen in [Xlen::Rv32, Xlen::Rv64] {
-        for (alu, store_buffer_depth, lsu_format_in_lsu, lsq_depth) in cases {
-            let cfg = CoreConfig {
+        for (alu, store_buffer_depth, format_in_lsu, cq_depth) in cases {
+            let cfg = memory_config(
                 xlen,
-                policy: CorePolicy {
-                    alu,
+                alu,
+                cq_depth,
+                MemoryConfig {
                     store_buffer_depth,
-                    lsu_format_in_lsu,
-                    lsq_depth,
-                    ..CorePolicy::BASELINE
+                    format_in_lsu,
                 },
-                reset_pc: 0x8000_0000,
-                has_m: false,
-                has_c: false,
-                has_f: false,
-            };
+            );
             let design = MemPath(cfg, &ranges).elaborate();
             assert!(design.verify());
             let _ = nzea_test::lower(&design, MemPath::NAME);
@@ -75,7 +77,7 @@ fn carry_mmio_matches_wrapping_sum_at_window_edges() {
         AddrRange::new(0x1000_0040, 0xc0),
     ];
     let mut cfg = store_buffer_config();
-    cfg.policy.alu = AluStyle::Carry;
+    cfg.policy.implementation.alu = AluStyle::Carry;
     let mut body = String::from("    queue_can_accept = 0;\n");
     for range in ranges {
         for edge in [range.base() as u32, range.end_exclusive() as u32] {

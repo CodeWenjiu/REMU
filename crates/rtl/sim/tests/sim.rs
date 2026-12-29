@@ -94,12 +94,12 @@ fn dpi_sources_match_the_imported_abi() {
 fn sim_core_lowers_the_bridge_top() {
     for xlen in [Xlen::Rv32, Xlen::Rv64] {
         let config = CoreConfig {
-            xlen,
+            isa: rtl_core::Isa {
+                has_m: true,
+                ..rtl_core::Isa::i(xlen)
+            },
             reset_pc: BASE,
-            has_m: true,
             policy: rtl_core::CorePolicy::BASELINE,
-            has_c: false,
-            has_f: false,
         };
         let design = SimCore::new(config, 100_000_000).elaborate();
         assert!(design.verify());
@@ -137,12 +137,9 @@ fn sim_core_runs_with_dpi_sources() {
         let full = xlen == Xlen::Rv32;
         let program = if full { program() } else { bus_program() };
         let config = CoreConfig {
-            xlen,
+            isa: rtl_core::Isa::i(xlen),
             reset_pc: BASE,
-            has_m: false,
             policy: rtl_core::CorePolicy::BASELINE,
-            has_c: false,
-            has_f: false,
         };
         let design = SimCore::new(config, 100_000_000).elaborate();
         assert!(design.verify());

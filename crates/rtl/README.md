@@ -6,7 +6,7 @@ Use [`interface!`](../nzea/dsl/README.md#reusable-modules) for module ports. Dec
 
 Parameterize the declaration when widths, vector lengths or payload types vary. [`CacheIo`](cache/src/lib.rs) takes a borrowed parameter and serves both caches. Its upstream LiteBus includes write fields only for a writable cache.
 
-Use `#[when(cfg.has_f)]` for a port that exists only in some configurations, as in [`CoreIo`](core/src/core.rs). Forward matching optional ports with `link!(io.fp_trace := core.fp_trace)`. A one-sided omission fails elaboration. Handle conversion or termination explicitly.
+Use `#[when(cfg.isa.has_f)]` for a port that exists only in some configurations, as in [`CoreIo`](core/src/core.rs). Forward matching optional ports with `link!(io.fp_trace := core.fp_trace)`. A one-sided omission fails elaboration. Handle conversion or termination explicitly.
 
 Pass build inputs to the generator even when they do not affect its ports. For example, [Tile](tile/src/fabric.rs) uses `Core(core_config, &map.mmio_ranges()).instantiate(c)`. Only `core_config` determines the interface. The enclosing platform selects the MMIO ranges.
 

@@ -53,7 +53,7 @@ interface! {
         clock: Input(Clock),
         #[reset(active_low)]
         reset_n: Input(Bool),
-        path: Input(IntFace(cfg.width(), cfg.op_width(), cfg.has_c, if queued { cfg.policy.lsq_depth } else { 0 })),
+        path: Input(IntFace(cfg.width(), cfg.op_width(), cfg.isa.has_c, if queued { cfg.policy.backend.cq_depth } else { 0 })),
         mem_drained: Input(Bool),
         redirect: Output(signals::Flush(cfg.width())),
         #[flatten]
@@ -73,7 +73,7 @@ struct PathIo<'a> {
 #[derive(Clone, Copy)]
 struct PathShape {
     xlen: Xlen,
-    policy: CorePolicy,
+    implementation: crate::Implementation,
     payload: u32,
     tag_width: u32,
     has_m: bool,
@@ -113,14 +113,15 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     };
     let is_sysu = tag.eq_uint(if shape.has_m { 4 } else { 2 });
     let resolved = (issue_valid & issue_first & is_bru).node("branchResolved");
-    let step = if let Some(is_rvc) = slot.is_rvc {
-        is_rvc.mux(c.uint(2, width), c.uint(4, width))
-    } else {
-        c.uint(4, width)
-    };
-    let fall = (pc + step).bits(width - 1, 0);
-    let early = shape.xlen == Xlen::Rv32 && shape.policy.alu == AluStyle::Carry;
-    let alu = Alu(shape.xlen).with_style(shape.policy.alu).instantiate(c);
+    let step = crate::pc::stride(pc, slot.is_rvc);
+    let fall = shape
+        .implementation
+        .pc_step
+        .advance("fall", pc, slot.is_rvc);
+    let early = shape.xlen == Xlen::Rv32 && shape.implementation.alu == AluStyle::Carry;
+    let alu = Alu(shape.xlen)
+        .with_style(shape.implementation.alu)
+        .instantiate(c);
     let alu_op = op.bits(payload - 1, 0);
     // Clearing the RV32 opcode suppresses data without suppressing the JALR adder.
     let alu_op = if early {
@@ -217,8 +218,8 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     let zero_bit = c.uint(0, 1);
     let one_bit = c.uint(1, 1);
     let (serial_done, mul_data, div_data) = if shape.has_m {
-        let mul = Mul(shape.xlen, shape.policy.mul).instantiate(c);
-        let div = Div(shape.xlen, shape.policy.div).instantiate(c);
+        let mul = Mul(shape.xlen, shape.implementation.mul).instantiate(c);
+        let div = Div(shape.xlen, shape.implementation.div).instantiate(c);
         for input in [*mul.input, *div.input] {
             input.connect(LongInput {
                 a,
@@ -233,7 +234,7 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
             super::long::schedule(
                 domain,
                 *io.path.long.expect("queued integer path"),
-                shape.policy.mul,
+                shape.implementation.mul,
                 mul,
                 div,
                 mul_sel,
@@ -327,7 +328,7 @@ impl IntPath {
     pub(in crate::back) fn for_backend(cfg: crate::CoreConfig) -> ConfiguredIntPath {
         ConfiguredIntPath {
             cfg,
-            queued: cfg.has_m && cfg.policy.lsq_depth != 0,
+            queued: cfg.isa.has_m && cfg.policy.backend.cq_depth != 0,
         }
     }
 }
@@ -352,7 +353,7 @@ impl Generator for IntPath {
             },
             PathShape {
                 xlen: self.0,
-                policy: CorePolicy::FPGA,
+                implementation: CorePolicy::FPGA.implementation,
                 payload: Alu(self.0).op_width(),
                 tag_width: TAG_WIDTH,
                 has_m: false,
@@ -376,8 +377,14 @@ impl Generator for ConfiguredIntPath {
         (self.cfg, self.queued)
     }
 
+    fn validate_parameters(&self) {
+        self.cfg
+            .validate()
+            .expect("invalid integer path configuration");
+    }
+
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
-        let payload = Alu(self.cfg.xlen).op_width();
+        let payload = Alu(self.cfg.isa.xlen).op_width();
         architecture(
             c,
             PathIo {
@@ -388,13 +395,13 @@ impl Generator for ConfiguredIntPath {
                 resolution: Some(*io.feedback.resolution),
             },
             PathShape {
-                xlen: self.cfg.xlen,
-                policy: self.cfg.policy,
+                xlen: self.cfg.isa.xlen,
+                implementation: self.cfg.policy.implementation,
                 payload,
                 tag_width: self.cfg.op_width() - payload,
-                has_m: self.cfg.has_m,
+                has_m: self.cfg.isa.has_m,
                 queued: self.queued,
-                has_f: self.cfg.has_f,
+                has_f: self.cfg.isa.has_f,
             },
         );
     }

@@ -4,10 +4,10 @@ use build.nu
 use run-core.nu
 use compare.nu
 
-def main [--rust, --reference: path] {
-    let root = if $rust { 'build/rust/control' } else { 'build/control' }
+def main [--rust, --reference: path, --out: path] {
+    let root = $out | default (if $rust { 'build/rust/control' } else { 'build/control' })
     let front = $env.CONTROL_FRONT? | default 'coupled'
-    if $front not-in [coupled ibuf2 ibuf4 ibuf8] { error make {msg: $'Unknown control frontend ($front)'} }
+    if $front not-in [coupled ibuf2 ibuf4 ibuf8 flow2 flow4 flow8] { error make {msg: $'Unknown control frontend ($front)'} }
     let preset = $env.CONTROL_PRESET? | default ''
     if $preset != '' {
         if $preset not-in [baseline area ppa freq ipc] { error make {msg: $'Unknown core preset ($preset)'} }
@@ -20,12 +20,6 @@ def main [--rust, --reference: path] {
     let reference = if $reference != null { $reference | path join $subdir }
     if $reference != null and ($reference | path expand) == ($out | path expand) {
         error make {msg: 'Reference and output directories must be different'}
-    }
-    build --out $out
-    mut runs = []
-    if ($env.A0_RTL? | is-not-empty) {
-        run-core $env.A0_RTL a0 rv32im --out $out
-        $runs ++= [a0]
     }
     let profiles = [[name isa bpu];
         [im rv32im 'bimodal:64:4']
@@ -85,13 +79,21 @@ def main [--rust, --reference: path] {
         [wfour rv32im 'tage:64:32:3:2:16/4/6,16/8/7,16/16/8,16/32/9+ras:2+returns:4+predecode:pair+btb:regs+targets:conditional+train:pipe+history:resolved+ways:4+lookup:staged+fill:pipe+restart:early+index:xor']
     ]
     let selected = if ($env.CONTROL_PROFILES? | is-not-empty) {
-        let all = $profiles | append $direction
+        let all = $profiles | append $direction | append {name: imc, isa: rv32imc, bpu: off}
         $env.CONTROL_PROFILES | split row ',' | each { |name|
             let found = $all | where name == $name
             if ($found | is-empty) { error make {msg: $'Unknown control profile ($name)'} }
             $found | first
         }
     } else if $env.CONTROL_DIRECTION? == '1' { $profiles | first $count | append $direction } else { $profiles | first $count }
+    let a0 = $env.A0_RTL? | is-not-empty
+    let targets = $selected | get isa | append (if $a0 { [rv32im] } else { [] }) | uniq
+    build --out $out --isa ($targets | str join ',')
+    mut runs = []
+    if $a0 {
+        run-core $env.A0_RTL a0 rv32im --out $out
+        $runs ++= [a0]
+    }
     for profile in $selected {
         let rtl = $out | path join $'rtl-($profile.name)' | path expand
         let target = $profile.isa | str replace 'rv' 'riscv'

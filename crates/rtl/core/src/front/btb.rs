@@ -5,6 +5,7 @@ use nzea::{
     Type::{Bool, Clock, UInt},
     Value, interface, mux_1h, mux_tree, when,
 };
+use rtl_common::arith::prefix_increment;
 
 interface! {
     pub(super) struct BtbIo(w: u32, index_bits: u32) {
@@ -37,36 +38,13 @@ fn stage<'a>(domain: Domain<'a>, piped_fill: bool, value: Value<'a>) -> Value<'a
     }
 }
 
-pub(super) fn index_of<'a>(pc: Value<'a>, index_bits: u32, hash: bool) -> Value<'a> {
-    let low = pc.bits(index_bits + 1, 2);
+pub(super) fn index_of<'a>(pc: Value<'a>, shift: u32, index_bits: u32, hash: bool) -> Value<'a> {
+    let low = pc.bits(index_bits + shift - 1, shift);
     if hash {
-        low ^ pc.bits(2 * index_bits + 1, index_bits + 2)
+        low ^ pc.bits(2 * index_bits + shift - 1, index_bits + shift)
     } else {
         low
     }
-}
-
-fn tag_of<'a>(pc: Value<'a>, width: u32, index_bits: u32) -> Value<'a> {
-    pc.bits(width - 1, index_bits + 2)
-}
-
-// Constant +1 as an AND-prefix: the carry into bit j is x[j-1] & ... & x[0].
-fn increment<'a>(name: &str, x: Value<'a>) -> Value<'a> {
-    let c = x.circuit();
-    let width = x.width();
-    assert!(width >= 2, "increment needs width >= 2");
-    let mut scan = x;
-    let mut distance = 1;
-    let mut level = 0;
-    while distance < width {
-        let ones = c.uint((1u64 << distance) - 1, width + distance);
-        let previous = (scan.cat(c.uint(0, distance)) | ones).bits(width - 1, 0);
-        scan = (scan & previous).dont_touch(&format!("{name}Scan{level}"));
-        distance <<= 1;
-        level += 1;
-    }
-    let shifted = scan.cat(c.uint(0, 1)).bits(width - 1, 0);
-    x ^ (shifted | c.uint(1, width))
 }
 
 fn tag_tree<'a>(mut parts: Vec<Value<'a>>) -> Value<'a> {
@@ -118,7 +96,7 @@ struct Admission {
 #[nzea::named]
 fn admit<'a>(
     domain: Domain<'a>,
-    update_pc: Value<'a>,
+    key: Value<'a>,
     write: Value<'a>,
     valid: Value<'a>,
     admission: Admission,
@@ -132,7 +110,7 @@ fn admit<'a>(
     } = admission;
     let offset_bits = 10.max(index_bits + 1);
     let budget_bits = u32::BITS - protection.leading_zeros();
-    let offset = update_pc.bits(offset_bits + 1, 2);
+    let offset = key.bits(offset_bits - 1, 0);
     let signature = offset.bits(offset_bits - 1, index_bits);
     let previous = domain.reg(UInt(offset_bits));
     let resident = domain.reg(UInt(offset_bits - index_bits).vector(entries));
@@ -171,8 +149,14 @@ impl Generator for Btb {
         let ways = cfg.ways;
         let entries = cfg.targets / ways;
         let index_bits = entries.ilog2();
-        let tag_bits = width - index_bits - 2;
-        let target_bits = if cfg.compact_target { 12 } else { width - 2 };
+        let shift = self.0.isa.instruction_shift();
+        let tag_bits = width - index_bits - shift;
+        let offset_bits = 13 - shift;
+        let target_bits = if cfg.compact_target {
+            offset_bits + 1
+        } else {
+            width - shift
+        };
         let piped_fill = cfg.piped_fill;
         let early_restart = cfg.early_restart;
         let use_regs = cfg.btb_regs;
@@ -183,27 +167,11 @@ impl Generator for Btb {
         let split = cfg.target_policy == TargetPolicy::Split;
         let conditional = cfg.target_policy == TargetPolicy::Conditional;
         // XOR is reversible while both index fields fit in the offset. Store the next set in place of the low bits.
-        let store_index = cfg.compact_target && cfg.ahead && hash && 2 * index_bits <= 11;
+        let store_index = cfg.compact_target && cfg.ahead && hash && 2 * index_bits <= offset_bits;
         assert!(
-            ways >= 1 && ways.is_power_of_two() && entries >= 2 && entries.is_power_of_two(),
-            "btb sets must be a power of two >= 2"
-        );
-        assert!(
-            !piped_fill || ways > 1,
-            "pipelined fills require a multiway BTB"
-        );
-        assert!(
-            !hash || 2 * index_bits + 2 <= width,
+            !hash || 2 * index_bits + shift <= width,
             "hashed BTB index needs at least {} pc bits",
-            2 * index_bits + 2
-        );
-        assert!(
-            !cfg.compact_target || conditional,
-            "page-relative BTB targets require conditional branches"
-        );
-        assert!(
-            protection == 0 || ways == 1,
-            "multiway BTB requires zero protection"
+            2 * index_bits + shift
         );
 
         let domain = c.current_domain();
@@ -238,32 +206,32 @@ impl Generator for Btb {
             io.update_valid
         };
 
-        let incoming = index_of(io.update_pc, index_bits, hash);
-        let incoming_tag = tag_of(io.update_pc, width, index_bits);
+        let index = |pc| index_of(pc, shift, index_bits, hash);
+        let tag = |pc: Value<'a>| pc.bits(width - 1, index_bits + shift);
+        let incoming = index(io.update_pc);
+        let incoming_tag = tag(io.update_pc);
         let write = stage(domain, piped_fill, incoming);
         let update_tag = stage(domain, piped_fill, incoming_tag);
         let update_target = if cfg.compact_target {
             // A B-immediate spans at most half an 8 KiB region. PC bit 12 gives the direction of a crossing.
             let crossing = io.update_pc.bit(13) ^ io.update_target.bit(13);
             let offset = if store_index {
-                io.update_target.bits(12, index_bits + 2).cat(index_of(
-                    io.update_target,
-                    index_bits,
-                    hash,
-                ))
+                io.update_target
+                    .bits(12, index_bits + shift)
+                    .cat(index(io.update_target))
             } else {
-                io.update_target.bits(12, 2)
+                io.update_target.bits(12, shift)
             };
             crossing.cat(offset)
         } else {
-            io.update_target.bits(target_bits + 1, 2)
+            io.update_target.bits(width - 1, shift)
         };
 
         let enables: Vec<Value<'_>> = if ways == 1 {
             let enable = if protection > 0 {
                 admit(
                     domain,
-                    io.update_pc,
+                    io.update_pc.bits(width - 1, shift),
                     write,
                     valids[0],
                     Admission {
@@ -348,15 +316,15 @@ impl Generator for Btb {
         let read_index = if cfg.ahead {
             io.ahead_index
         } else {
-            index_of(io.lookup_pc, index_bits, hash)
+            index(io.lookup_pc)
         };
         let selected_index = if cfg.ahead {
             domain.reg_next(read_index)
         } else {
-            index_of(read_pc, index_bits, hash)
+            index(read_pc)
         };
         let right_set = if cfg.ahead {
-            selected_index.eq(index_of(read_pc, index_bits, hash))
+            selected_index.eq(index(read_pc))
         } else {
             c.uint(1, 1)
         };
@@ -377,7 +345,7 @@ impl Generator for Btb {
         } else {
             None
         };
-        let lookup_tag = tag_of(read_pc, width, index_bits);
+        let lookup_tag = tag(read_pc);
         let delayed = use_regs && (ways == 1 || early_restart);
 
         let mut banks: Vec<(Value<'_>, Value<'_>)> = Vec::with_capacity(ways as usize);
@@ -469,21 +437,21 @@ impl Generator for Btb {
         };
         let stored_target = if cfg.compact_target {
             let page = read_pc.bits(width - 1, 13);
-            let next = increment("nextPage", page);
+            let next = prefix_increment("nextPage", page);
             let inverted = !page;
-            let prev = !increment("prevPage", inverted);
+            let prev = !prefix_increment("prevPage", inverted);
             let adjacent = read_pc.bit(12).mux(next, prev).dont_touch("adjacent");
-            let high = entry.bit(11).mux(adjacent, page);
+            let high = entry.bit(offset_bits).mux(adjacent, page);
             let offset = if store_index {
                 let low =
                     entry.bits(index_bits - 1, 0) ^ entry.bits(2 * index_bits - 1, index_bits);
-                entry.bits(10, index_bits).cat(low)
+                entry.bits(offset_bits - 1, index_bits).cat(low)
             } else {
-                entry.bits(10, 0)
+                entry.bits(offset_bits - 1, 0)
             };
-            high.cat(offset).cat(c.uint(0, 2))
+            high.cat(offset).cat(c.uint(0, shift))
         } else {
-            entry.bits(target_bits - 1, 0).cat(c.uint(0, 2))
+            entry.bits(target_bits - 1, 0).cat(c.uint(0, shift))
         };
         io.pred_jump.connect(if split {
             entry.bit(entry_bits - 1)
@@ -501,13 +469,13 @@ impl Generator for Btb {
                     .iter()
                     .enumerate()
                     .map(|(way, &(_, row))| {
-                        let target = row.bits(used - 1, 0).cat(c.uint(0, 2));
-                        index_of(target, index_bits, hash).dont_touch(&format!("predIndex{way}"))
+                        let target = row.bits(used - 1, 0).cat(c.uint(0, shift));
+                        index(target).dont_touch(&format!("predIndex{way}"))
                     })
                     .collect();
                 mux_1h(select, &indices)
             } else {
-                index_of(stored_target, index_bits, hash)
+                index(stored_target)
             }
         } else {
             c.uint(0, index_bits)
@@ -517,7 +485,8 @@ impl Generator for Btb {
             super::ras::return_hit(
                 domain,
                 cfg.return_entries,
-                io.lookup_pc,
+                shift,
+                read_pc,
                 io.update_pc,
                 io.update_valid & io.update_pop,
                 io.reset_n,

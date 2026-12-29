@@ -50,6 +50,12 @@ impl Generator for BoardLogic {
 
     fn parameters(&self) {}
 
+    fn validate_parameters(&self) {
+        self.core
+            .validate()
+            .expect("invalid board core configuration");
+    }
+
     fn extra_ports(&self) -> Vec<Port<'static>> {
         Ddr3Io::ports()
             .into_iter()

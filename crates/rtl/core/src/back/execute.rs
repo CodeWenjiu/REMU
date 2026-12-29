@@ -6,7 +6,7 @@ use crate::{
 use nzea::{
     Circuit, Domain, Generator,
     Type::{self, Bool, Clock, UInt},
-    Value, bundle, interface, when,
+    Value, bundle, interface, mux_1h, when,
 };
 use rtl_common::fabric::{LiteBus, LiteBusShape};
 use rtl_common::stat::stats;
@@ -36,10 +36,14 @@ impl Generator for Back<'_> {
         self.0
     }
 
+    fn validate_parameters(&self) {
+        self.0.validate().expect("invalid core configuration");
+    }
+
     #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
-        let execute_bypass = matches!(self.0.policy.bypass, crate::BypassLevel::Execute);
-        let commit_bypass = !matches!(self.0.policy.bypass, crate::BypassLevel::None);
+        let execute_bypass = matches!(self.0.policy.backend.bypass, crate::BypassLevel::Execute);
+        let commit_bypass = !matches!(self.0.policy.backend.bypass, crate::BypassLevel::None);
         let domain = c.current_domain();
         let int = IntPath::for_backend(self.0).instantiate_named(c, "int_0");
         let mem = MemPath(self.0, self.1).instantiate_named(c, "mem");
@@ -71,7 +75,7 @@ impl Generator for Back<'_> {
             .as_sint()
             .pad(self.0.width())
             .as_uint();
-        let mem_src = if self.0.policy.operand_isolation {
+        let mem_src = if self.0.policy.implementation.operand_isolation {
             let isolated = domain.reg(src.ty());
             when!(ready & moved.bits.backend => {
                 isolated.index(0).connect(src.index(0));
@@ -136,13 +140,14 @@ fn offer(out: Value<'_>, valid: Value<'_>, ready: Value<'_>, index: Value<'_>, d
 }
 
 bundle! {
-    struct Entry(width: u32, rd: Type, csr: Type, tag: Type) {
+    struct Entry(width: u32, rd: Type, csr: Type, tag: Type, execute_bypass: bool) {
         next_pc: UInt(width),
         rd_index: rd,
         data: UInt(width),
         csr_type: csr,
         is_mmio: Bool,
         is_mret: Bool,
+        #[when(execute_bypass)]
         owns_rd: Bool,
         done: Bool,
         valid: Bool,
@@ -163,8 +168,8 @@ fn completion<'a>(
 ) -> Value<'a> {
     let policy = cfg.policy;
     let c = domain.circuit();
-    let depth = policy.lsq_depth;
-    let execute_bypass = policy.bypass == crate::BypassLevel::Execute;
+    let depth = policy.backend.cq_depth;
+    let execute_bypass = policy.backend.bypass == crate::BypassLevel::Execute;
 
     let execute_gate = c.uint(u64::from(execute_bypass), 1);
     let flush = io.backend.flush.valid;
@@ -208,7 +213,13 @@ fn completion<'a>(
         return retire.fire();
     }
     let ptr_width = depth.ilog2();
-    let entry_type = Entry::ty(data.width(), rd.ty(), csr_type.ty(), tag.ty());
+    let entry_type = Entry::ty(
+        data.width(),
+        rd.ty(),
+        csr_type.ty(),
+        tag.ty(),
+        execute_bypass,
+    );
     let entries = domain.reg(entry_type.vector(depth));
     let head = domain.reg_init(c.uint(0, ptr_width));
     let tail = domain.reg_init(c.uint(0, ptr_width));
@@ -255,13 +266,13 @@ fn completion<'a>(
         push => tail.connect((tail + one).bits(ptr_width - 1, 0)),
     }
 
-    let csr_values = if policy.per_entry_csr {
+    let csr_values = if policy.backend.per_entry_csr {
         domain.reg(UInt(data.width()).vector(depth))
     } else {
         domain.reg_enable(csr_data, complete & can_accept & csr_type.or_reduce())
     };
     let csr_at = |index| {
-        if policy.per_entry_csr {
+        if policy.backend.per_entry_csr {
             csr_values.at(index)
         } else {
             csr_values
@@ -272,12 +283,29 @@ fn completion<'a>(
         commit.connect(pop & stores.at(head));
         when!(push => stores.at(tail).connect(push_store));
     }
+    let matches_load =
+        |entry: Entry<'a>| entry.valid & !entry.done & entry.memory & entry.tag.eq(answer.tag);
     let format = queue.offset.map(|offset| {
-        let op_width = if data.width() == 64 { 11 } else { 8 };
-        let offsets = domain.reg(offset.ty().vector(depth));
-        let ops = domain.reg(UInt(op_width).vector(depth));
-        (offsets, ops, offset, slot.op.bits(op_width - 1, 0))
+        let op = super::mem::operation(slot.op, data.width());
+        let payload = offset.cat(op);
+        let formats = domain.reg(payload.ty().vector(depth));
+        // The LSU keeps each load tag unique until its response is accepted.
+        let select = (0..depth)
+            .rev()
+            .map(|i| matches_load(Entry::bind(entries.index(i))))
+            .reduce(|high, low| high.cat(low))
+            .unwrap();
+        let choices: Vec<_> = (0..depth).map(|i| formats.index(i)).collect();
+        let selected = mux_1h(select, &choices);
+        let offset = selected.bits(selected.width() - 1, op.width());
+        let op = selected.bits(op.width() - 1, 0);
+        (
+            formats,
+            payload,
+            super::mem::load_word(answer.data, offset, op),
+        )
     });
+    let load_data = format.map_or(answer.data, |(_, _, value)| value);
     retire.valid.connect(retiring);
     retire.bits.next_pc.connect(front.next_pc);
     retire.bits.rd_index.connect(front.rd_index);
@@ -294,19 +322,12 @@ fn completion<'a>(
         let at_tail = tail.eq(index);
         let allocate = push & at_tail;
         let remove = pop & head.eq(index);
-        let superseded = push & entry.rd_index.eq(rd);
-        let waiting = entry.valid & !entry.done;
-        let load_hit = resp.valid & waiting & entry.memory & entry.tag.eq(answer.tag);
-        let word = answer.data;
-        let load_data = if let Some((offsets, ops, _, _)) = format {
-            super::mem::load_word(word, offsets.index(i), ops.index(i))
-        } else {
-            word
-        };
+        let load_hit = resp.valid & matches_load(entry);
         let (hit, value) = if let Some(port) = long {
             let result = port.result;
             let bits = result.bits;
-            let int_hit = result.valid & waiting & !entry.memory & bits.tag.eq(index);
+            let int_hit =
+                result.valid & entry.valid & !entry.done & !entry.memory & bits.tag.eq(index);
             (load_hit | int_hit, entry.memory.mux(load_data, bits.data))
         } else {
             (load_hit, load_data)
@@ -322,12 +343,11 @@ fn completion<'a>(
             entry.is_mret.connect(is_mret);
             entry.memory.connect(is_mem);
             entry.tag.connect(tag);
-            if policy.per_entry_csr {
+            if policy.backend.per_entry_csr {
                 csr_values.index(i).connect(csr_data);
             }
-            if let Some((offsets, ops, offset, op)) = format {
-                offsets.index(i).connect(offset);
-                ops.index(i).connect(op);
+            if let Some((formats, payload, _)) = format {
+                formats.index(i).connect(payload);
             }
         });
         when! {
@@ -340,14 +360,18 @@ fn completion<'a>(
         entry
             .valid
             .connect(keep & (allocate | (entry.valid & !remove)));
-        let retained = entry.owns_rd & !remove & !superseded;
-        entry
-            .owns_rd
-            .connect(keep & allocate.mux(rd.or_reduce(), retained));
+        let producer = if let Some(owner) = entry.owns_rd {
+            let superseded = push & entry.rd_index.eq(rd);
+            let retained = owner & !remove & !superseded;
+            owner.connect(keep & allocate.mux(rd.or_reduce(), retained));
+            owner
+        } else {
+            entry.valid & entry.rd_index.or_reduce()
+        };
 
         offer(
             io.backend.forward.arf_offers.index(i + 1),
-            entry.owns_rd,
+            producer,
             entry.done & execute_gate,
             entry.rd_index,
             entry.data,

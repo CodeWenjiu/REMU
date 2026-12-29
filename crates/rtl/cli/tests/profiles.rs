@@ -292,6 +292,7 @@ fn module_targets_reject_unrelated_design_and_execution_options() {
         ("int-path", "--front", "coupled", "--front"),
         ("int-path", "--bpu", "off", "processor target"),
         ("bru", "--alu", "carry", "--alu"),
+        ("alu", "--pc-step", "prefix", "--pc-step"),
         ("int-path", "--div", "radix4", "M-enabled"),
     ] {
         reject(&tmp, &["--target", target, option, value], message);
@@ -323,7 +324,7 @@ fn rejects_invalid_profile_policy_and_queue_combinations() {
     reject(
         &tmp,
         &["--lsqDepth", "3"],
-        "LSQ depth must be 0 or a power of two",
+        "completion queue depth must be 0 or a power of two",
     );
     reject(
         &tmp,
@@ -333,7 +334,7 @@ fn rejects_invalid_profile_policy_and_queue_combinations() {
     reject(
         &tmp,
         &["--front", "ibuf3"],
-        "ibufDepth must be 0 or a power of two",
+        "ibufDepth must be a power of two",
     );
 }
 
@@ -389,4 +390,149 @@ fn fpga_applies_top_parameter_overrides() {
         assert_eq!(config["bpu"], json!(bpu));
         assert_eq!(config["mem"], mem);
     }
+}
+
+#[test]
+fn effective_policy_explains_isa_and_target_changes() {
+    let tmp = TempDir::new("cli_resolution");
+    let dump = |args: &[&str]| {
+        let mut argv = vec!["--flow", "yosys", "--out-dir", "rtl"];
+        argv.extend_from_slice(args);
+        run(CLI, &argv, tmp.path());
+        read_config(&tmp.path().join("rtl"))
+    };
+    let cfg = dump(&[
+        "--isa",
+        "riscv32imc",
+        "--bpu",
+        "bimodal:64:4",
+        "--front",
+        "flow2",
+    ]);
+    assert_eq!(cfg["effective"]["bpu"], "bimodal:64:4");
+    assert_eq!(cfg["effective"]["front"], "flow2");
+    assert!(cfg["adjustments"]["bpu"].is_null());
+
+    let cfg = dump(&["--isa", "riscv32imc", "--profile", "ipc", "--cq-depth", "2"]);
+    assert_eq!(cfg["requested"]["profile"], "ipc");
+    assert_eq!(cfg["requested"]["overrides"], json!({"cqDepth": 2}));
+    assert_eq!(cfg["effective"]["cqDepth"], 2);
+    assert_eq!(cfg["effective"]["front"], "ibuf8");
+    assert_eq!(cfg["effective"]["pcStep"], "prefix");
+    assert_eq!(cfg["effective"]["bpu"], Value::Null);
+    assert_eq!(cfg["effective"]["fpu"], Value::Null);
+    assert!(cfg["adjustments"]["bpu"].is_string());
+
+    let cfg = dump(&[
+        "--isa",
+        "riscv32im",
+        "--target",
+        "fpga",
+        "--alu",
+        "fast",
+        "--mul",
+        "balanced",
+        "--bpu",
+        "bimodal:64:4+btb:ram",
+        "--mem",
+        "sb0:lsu",
+    ]);
+    let overrides = &cfg["requested"]["overrides"];
+    assert_eq!(cfg["effective"]["pcStep"], "native");
+    assert!(cfg["adjustments"]["pcStep"].is_string());
+    assert_eq!(overrides["alu"], "fast");
+    assert_eq!(overrides["mul"], "balanced");
+    assert_eq!(overrides["bpu"], "bimodal:64:4+btb:ram");
+    for (field, effective) in [
+        ("alu", "Carry"),
+        ("mul", "Dsp"),
+        ("bpu", "bimodal:64:4+btb:regs"),
+        ("mem", "sb0:cq"),
+    ] {
+        assert_eq!(cfg["effective"][field], effective);
+        assert_eq!(cfg[field], effective);
+        assert!(cfg["adjustments"][field].is_string());
+    }
+
+    let cfg = dump(&[
+        "--isa",
+        "riscv32im",
+        "--front",
+        "flow2",
+        "--lsq-depth",
+        "0",
+        "--div",
+        "early-out",
+        "--mul",
+        "deep-pipe",
+        "--mem",
+        "sb0:cq",
+        "--csr-path",
+        "per-entry",
+        "--fpu",
+        "pipelined",
+    ]);
+    assert_eq!(cfg["requested"]["overrides"]["div"], "early-out");
+    assert_eq!(cfg["requested"]["overrides"]["mul"], "deep-pipe");
+    assert_eq!(cfg["effective"]["front"], "flow2");
+    assert_eq!(cfg["effective"]["mem"], "sb0:lsu");
+    for key in ["csrPath", "fpu"] {
+        assert!(cfg["effective"][key].is_null());
+        assert!(cfg["adjustments"][key].is_string());
+    }
+    for (target, step, alu) in [("core", "native", "fast"), ("fpga", "prefix", "carry")] {
+        let cfg = dump(&["--target", target, "--pc-step", step, "--alu", alu]);
+        assert_eq!(cfg["requested"]["overrides"]["pcStep"], step);
+        assert_eq!(cfg["effective"]["pcStep"], step);
+        assert!(cfg["adjustments"].get("pcStep").is_none());
+    }
+}
+
+#[test]
+fn independent_float_and_compressed_extensions_remove_unused_units() {
+    let tmp = TempDir::new("cli_float_without_m");
+    run(
+        CLI,
+        &[
+            "--isa",
+            "riscv32ifc",
+            "--front",
+            "flow2",
+            "--flow",
+            "yosys",
+            "--out-dir",
+            "rtl",
+        ],
+        tmp.path(),
+    );
+    let dir = tmp.path().join("rtl");
+    let cfg = read_config(&dir);
+    let files = fs::read_to_string(dir.join("filelist.f")).unwrap();
+    assert!(files.contains("FpIssue.sv"));
+    assert_eq!(cfg["effective"]["fpu"], "serial");
+    for (field, module) in [("mul", "Mul.sv"), ("div", "Div.sv"), ("bpu", "Bpu.sv")] {
+        assert!(cfg["effective"][field].is_null());
+        assert!(!files.contains(module));
+    }
+    reject(
+        &tmp,
+        &["--isa", "riscv32if", "--cq-depth", "32"],
+        "FPU outstanding counter",
+    );
+    reject(
+        &tmp,
+        &[
+            "--isa",
+            "riscv32ic",
+            "--bpu",
+            "tage:64:8:3:2:16/8/6+lookup:staged",
+        ],
+        "single-stage BPU lookup",
+    );
+    reject(
+        &tmp,
+        &["--isa", "riscv32ic", "--bpu", "gshare:64:8:6+snapshots:2"],
+        "no per-request snapshot queue",
+    );
+    reject(&tmp, &["--front", "flow0"], "ibufDepth");
 }

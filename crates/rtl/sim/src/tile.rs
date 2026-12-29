@@ -90,11 +90,9 @@ impl SimTile {
     }
 
     pub fn validate(&self) {
-        assert!(
-            (32..=64).contains(&self.core.width()),
-            "tile width must be 32 or 64, got {}",
-            self.core.width()
-        );
+        self.core
+            .validate()
+            .expect("invalid simulated tile core configuration");
     }
 }
 

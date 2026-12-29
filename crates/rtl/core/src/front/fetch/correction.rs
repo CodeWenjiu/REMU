@@ -74,10 +74,10 @@ pub(super) fn choose<'a>(
     }
     let word = io.out.bits;
     let (valid, next_pc) = jump::predecode(
-        word.pc.circuit().current_domain(),
         cfg.predecode,
         word.inst,
         word.pc,
+        None,
         response.predicted,
         io.out.fire(),
         io.redirect.valid,

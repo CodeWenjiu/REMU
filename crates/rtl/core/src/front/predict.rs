@@ -7,7 +7,7 @@ use crate::{CoreConfig, signals};
 use nzea::{
     Circuit, Generator,
     Type::{Bool, Clock, UInt},
-    interface, link, mux_1h, when,
+    Value, interface, link, mux_1h, when,
 };
 
 interface! {
@@ -21,7 +21,7 @@ interface! {
         fall_through: Input(UInt(cfg.width())),
         pred_next_pc: Output(UInt(cfg.width())),
         pred_count: Output(UInt(2)),
-        update: Input(Valid(signals::BpUpdate(cfg.width(), cfg.policy.bpu))),
+        update: Input(Valid(signals::BpUpdate(cfg.width(), cfg.policy.frontend.bpu))),
         ras_clear: Input(Bool),
         speculative_history: Input(UInt(geometry.direction.history_bits().max(1))),
         training: Input(UInt(geometry.direction.evidence_bits().max(1))),
@@ -68,16 +68,18 @@ impl Generator for Bpu {
         } else {
             zero
         };
+        let shift = self.0.isa.instruction_shift();
+        let key = |pc: Value<'a>| pc.bits(pc.width() - 1, shift);
         let address = |pc, past| {
             if let Direction::GShare { history } = cfg.direction {
-                tage::index(pc, past, history, cfg.entries.ilog2())
-                    .cat(c.uint(0, 2))
+                tage::index(key(pc), past, history, cfg.entries.ilog2())
+                    .cat(c.uint(0, shift))
                     .pad(self.0.width())
             } else {
                 pc
             }
         };
-        let pht = Pht(self.0.width(), cfg).instantiate(c);
+        let pht = Pht(self.0, cfg).instantiate(c);
         link! {
             pht.lookup_pc := address(io.lookup_pc, history);
             pht.update_valid := train;
@@ -104,11 +106,11 @@ impl Generator for Bpu {
                     domain,
                     cfg,
                     tage::Inputs {
-                        lookup,
+                        lookup: key(lookup),
                         history,
                         base,
                         resolve: train,
-                        pc,
+                        pc: key(pc),
                         outcome: taken,
                         count,
                         training: io.training,
@@ -140,14 +142,14 @@ impl Generator for Bpu {
         let use_target = (fast | btb.pred_jump) & btb.pred_hit;
         let stack = cfg
             .ras_depth
-            .map(|depth| super::ras::stack(domain, depth, io.update, io.ras_clear));
+            .map(|depth| super::ras::stack(domain, depth, shift, io.update, io.ras_clear));
         btb.update_pop.connect(if stack.is_some() {
             bits.pop.expect("RAS requires a pop indication")
         } else {
             zero
         });
         let n = (cfg.targets / cfg.ways).ilog2();
-        let index = |addr| index_of(addr, n, cfg.hash).dont_touch("targetIndex");
+        let index = |addr| index_of(addr, shift, n, cfg.hash).dont_touch("targetIndex");
         let select = |target, indexed| {
             let transform = |addr| if indexed { index(addr) } else { addr };
             let branch = use_target.mux(target, transform(io.fall_through));
@@ -185,14 +187,14 @@ interface! {
     }
 }
 
-struct Pht(u32, BpuConfig);
+struct Pht(CoreConfig, BpuConfig);
 
 impl Generator for Pht {
     const NAME: &'static str = "Pht";
     type Io<'a> = PhtIo<'a>;
 
     fn parameters(&self) -> u32 {
-        self.0
+        self.0.width()
     }
 
     #[nzea::named]
@@ -207,9 +209,10 @@ impl Generator for Pht {
         let up = count.eq(max).mux(max, (count + one).bits(1, 0));
         let down = count.eq(zero).mux(zero, (count - one).bits(1, 0));
         let w_en = domain.reg_next_init(c.uint(0, 1), io.update_valid);
-        let w_addr = domain.reg_next(io.update_pc.bits(index_bits + 1, 2));
+        let shift = self.0.isa.instruction_shift();
+        let w_addr = domain.reg_next(io.update_pc.bits(index_bits + shift - 1, shift));
         let w_data = domain.reg_next(io.update_taken.mux(up, down));
-        let read = io.lookup_pc.bits(index_bits + 1, 2);
+        let read = io.lookup_pc.bits(index_bits + shift - 1, shift);
         let prediction = if self.1.pht_regs {
             // Delay writes alongside the registered index to preserve read-first timing.
             let lookup = domain.reg_next_init(c.uint(0, index_bits), read);

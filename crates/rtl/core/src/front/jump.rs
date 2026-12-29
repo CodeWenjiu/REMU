@@ -2,15 +2,16 @@ use nzea::{Type::UInt, when};
 
 #[nzea::named]
 pub(super) fn predecode<'a>(
-    domain: nzea::Domain<'a>,
     mode: crate::Predecode,
     inst: nzea::Value<'a>,
     pc: nzea::Value<'a>,
+    short: Option<nzea::Value<'a>>,
     predicted_taken: nzea::Value<'a>,
     accept: nzea::Value<'a>,
     flush: nzea::Value<'a>,
 ) -> (nzea::Value<'a>, nzea::Value<'a>) {
-    let c = domain.circuit();
+    let c = pc.circuit();
+    let domain = c.current_domain();
     let width = pc.width();
     let (use_jal, use_pair) = match mode {
         crate::Predecode::Off => (false, false),
@@ -28,7 +29,7 @@ pub(super) fn predecode<'a>(
         .cat(inst.bit(20))
         .cat(inst.bits(30, 21))
         .cat(c.uint(0, 1));
-    let direct = op.eq_uint(0x6f) & jal_offset.neq_uint(4);
+    let direct = op.eq_uint(0x6f) & jal_offset.neq(crate::pc::stride(pc, short));
     let (paired, pair_base) = if use_pair {
         let pending = domain.reg_init(c.uint(0, 1));
         let rd = domain.reg(UInt(5));
@@ -85,7 +86,9 @@ mod tests {
 
     interface! {
         struct PredecodeIo(width: u32) {
+            #[clock]
             clock: Input(Clock),
+            #[reset(active_low)]
             reset_n: Input(Bool),
             inst: Input(UInt(32)),
             pc: Input(UInt(width)),
@@ -111,14 +114,13 @@ mod tests {
             self.width
         }
 
-        fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
-            let domain = c.domain(io.clock, !io.reset_n);
+        fn architecture<'a>(&self, _: &'a Circuit, io: Self::Io<'a>) {
             let mode = self.mode;
             let (steer, target) = predecode(
-                domain,
                 mode,
                 io.inst,
                 io.pc,
+                None,
                 io.predicted_taken,
                 io.accept,
                 io.flush,

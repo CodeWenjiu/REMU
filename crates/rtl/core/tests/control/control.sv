@@ -19,6 +19,29 @@ module control;
     wire [31:0] data = dut.dbus_req_bits_wdata;
     wire [31:0] pc = dut.back.isex_pc;
     wire issued = dut.back.isexValid && dut.back.slotFirst && !dut.back.flush_valid;
+`ifdef COMPRESSED
+    function automatic logic [31:0] instruction_at(input logic [31:0] address);
+        logic [13:0] index;
+        logic [31:0] raw;
+        index = address[15:2];
+        raw = address[1] ? {mem[index + 14'd1][15:0], mem[index][31:16]} : mem[index];
+        return raw[1:0] == 2'b11 ? raw : {16'b0, raw[15:0]};
+    endfunction
+    wire [31:0] instruction = instruction_at(pc);
+    wire [31:0] fetch_pc = dut.front.ifu.out_bits_pc;
+    wire [31:0] fetched_inst = instruction_at(fetch_pc);
+    wire is_rvc = fetched_inst[1:0] != 2'b11;
+    wire [31:0] fetch_step = is_rvc ? 32'd2 : 32'd4;
+    always @(posedge clock) if (reset_n && dut.front.ifu.out_valid && dut.front.ifu.out_ready) begin
+        if (fetch_pc[0] || is_rvc !== dut.front.ifu.out_bits_is_rvc)
+            $fatal(1, "wrong instruction boundary at %h", fetch_pc);
+        if (!is_rvc && fetched_inst !== dut.front.ifu.out_bits_inst)
+            $fatal(1, "wrong instruction word at %h", fetch_pc);
+    end
+`else
+    wire [31:0] instruction = mem[pc[15:2]];
+    wire [31:0] fetch_step = 32'd4;
+`endif
 `ifdef BASELINE
     wire miss = dut.back.int_0.path_result_mispredict;
 `else
@@ -27,18 +50,27 @@ module control;
 `ifdef CHECK_HISTORY
     localparam E = $bits(dut.front.ifu.bpu.evidence);
     typedef struct packed {
-        logic [31:0] pc, next_pc;
+        logic [31:0] pc, next_pc, inst;
         logic [E-1:0] evidence;
         logic prediction;
+`ifdef COMPRESSED
+        logic [1:0] count;
+`endif
 `ifdef CHECK_STAGED
         logic base, late;
 `endif
     } sample_t;
-    sample_t fetched[$], decoded[$], sample, expected;
+    sample_t decoded[$], sample, expected;
+`ifdef COMPRESSED
+    bit stalled;
+    logic [31:0] lookup_pc;
+`else
+    sample_t fetched[$];
+`endif
     bit pending;
     integer trained = 0;
 `ifdef CHECK_STAGED
-    localparam G = `HISTORY_WIDTH;
+    localparam G = $bits(dut.front.ifu.bpu.speculative_history);
     bit arriving;
     integer overrides = 0, helped = 0, hurt = 0;
     logic [31:0] insn, destination;
@@ -48,6 +80,9 @@ module control;
 `ifdef CHECK_SPEC
     localparam H = $bits(dut.front.ifu.bpu.speculative_history);
     bit [H-1:0] resolved, history;
+    function automatic bit [H-1:0] append_history(input bit [H-1:0] past, input bit taken);
+        return (past << 1) | H'(taken);
+    endfunction
 `ifdef CHECK_STAGED
     bit [H-1:0] previous;
 `endif
@@ -57,23 +92,51 @@ module control;
         if (pending) begin
             if (expected.pc !== dut.front.ifu.bpu.update_bits_pc || expected.evidence !== dut.front.ifu.bpu.training)
                 $fatal(1, "wrong training snapshot for %h", expected.pc);
-            if (dut.front.ifu.bpu.update_bits_conditional !== (mem[expected.pc[15:2]][6:0] == 7'h63))
+`ifdef COMPRESSED
+            if (expected.count !== dut.front.ifu.bpu.update_bits_pht_count)
+                $fatal(1, "wrong training counter for %h", expected.pc);
+`endif
+            if (dut.front.ifu.bpu.update_bits_conditional !== (expected.inst[6:0] == 7'h63))
                 $fatal(1, "wrong branch kind for %h", expected.pc);
             if (dut.front.ifu.bpu.update_bits_conditional) trained++;
         end
         pending = 0;
         if (issued) begin
+            if (decoded.size() == 0) $fatal(1, "issue without fetch at %h", pc);
             expected = decoded.pop_front();
             if (expected.pc !== pc) $fatal(1, "unexpected issue %h", pc);
-            pending = mem[pc[15:2]][6:0] inside {7'h63, 7'h67, 7'h6f};
+            pending = expected.inst[6:0] inside {7'h63, 7'h67, 7'h6f};
 `ifdef CHECK_STAGED
-            if (pending && mem[pc[15:2]][6:0] == 7'h63 && expected.prediction != expected.late) begin
+            if (pending && expected.inst[6:0] == 7'h63 && expected.prediction != expected.late) begin
                 if (miss) hurt++;
                 else helped++;
             end
 `endif
         end
         if (dut.front.flush_valid) decoded.delete();
+`ifdef COMPRESSED
+        if (dut.front.flush_valid) stalled = 0;
+        else begin
+            if (stalled) begin
+                if (!dut.front.ifu.out_valid || sample.pc !== fetch_pc ||
+                    sample.next_pc !== dut.front.ifu.out_bits_next_pc || sample.inst !== dut.front.ifu.out_bits_inst)
+                    $fatal(1, "stalled instruction changed at %h", sample.pc);
+            end else if (dut.front.ifu.out_valid) begin
+                if (lookup_pc !== fetch_pc) $fatal(1, "wrong predictor lookup %h for %h", lookup_pc, fetch_pc);
+                sample.pc = fetch_pc;
+                sample.inst = dut.front.ifu.out_bits_inst;
+                sample.next_pc = dut.front.ifu.out_bits_next_pc;
+                sample.prediction = sample.next_pc != fetch_pc + fetch_step;
+                sample.evidence = dut.front.ifu.bpu.evidence;
+                sample.count = dut.front.ifu.bpu.pred_count;
+            end
+            if (dut.front.ifu.out_valid && sample.count !== dut.front.ifu.out_bits_pht_count)
+                $fatal(1, "wrong fetch counter for %h", sample.pc);
+            stalled = dut.front.ifu.out_valid && !dut.front.ifu.out_ready;
+            if (dut.front.ifu.out_valid && dut.front.ifu.out_ready) decoded.push_back(sample);
+        end
+        lookup_pc = dut.front.ifu.bpu.lookup_pc;
+`else
 `ifdef CHECK_STAGED
         if (arriving) begin
             result = fetched.pop_back();
@@ -89,8 +152,9 @@ module control;
         if (dut.front.ifu.out_valid && dut.front.ifu.out_ready) begin
             sample = fetched.pop_front();
             if (sample.pc !== dut.front.ifu.out_bits_pc) $fatal(1, "unexpected response %h", sample.pc);
+            sample.inst = mem[sample.pc[15:2]];
 `ifdef CHECK_STAGED
-            insn = mem[sample.pc[15:2]];
+            insn = sample.inst;
             if (insn[6:0] == 7'h63) begin
                 destination = sample.pc + (sample.late ? {{20{insn[31]}},insn[7],insn[30:25],insn[11:8],1'b0} : 32'd4);
                 if (destination !== dut.front.ifu.out_bits_next_pc) $fatal(1, "late target mismatch at %h", sample.pc);
@@ -100,7 +164,7 @@ module control;
 `endif
             decoded.push_back(sample);
         end
-`ifdef CHECK_EARLY
+`ifndef CHECK_REGISTERED
         if (dut.front.flush_valid || (dut.front.ifu.out_valid && dut.front.ifu.out_ready &&
             dut.front.ifu.out_bits_next_pc != sample.next_pc)) fetched.delete();
 `else
@@ -118,6 +182,7 @@ module control;
 `endif
             fetched.push_back(sample);
         end
+`endif
 `ifdef CHECK_SPEC
 `ifdef CHECK_STAGED
         if (previous !== dut.front.ifu.bpu.evidence[H-1:0]) $fatal(1, "wrong staged history at cycle %0d", cycle);
@@ -125,14 +190,14 @@ module control;
 `else
         if (history !== dut.front.ifu.bpu.evidence[H-1:0]) $fatal(1, "wrong history at cycle %0d", cycle);
 `endif
-        if (pending && mem[pc[15:2]][6:0] == 7'h63)
-            resolved = {resolved[H-2:0], dut.back.int_0.bru.taken};
+        if (pending && expected.inst[6:0] == 7'h63)
+            resolved = append_history(resolved, dut.back.int_0.bru.taken);
         history = resolved;
-        foreach (decoded[i]) if (mem[decoded[i].pc[15:2]][6:0] == 7'h63)
+        foreach (decoded[i]) if (decoded[i].inst[6:0] == 7'h63)
 `ifdef CHECK_STAGED
-            history = {history[H-2:0], decoded[i].late};
+            history = append_history(history, decoded[i].late);
 `else
-            history = {history[H-2:0], decoded[i].prediction};
+            history = append_history(history, decoded[i].prediction);
 `endif
 `endif
     end
@@ -150,11 +215,11 @@ module control;
         cycle++;
 `ifndef BASELINE
         if (dut.front.ifu.out_valid && dut.front.ifu.out_ready &&
-            dut.front.ifu.out_bits_next_pc != (dut.front.ifu.out_bits_pc + 32'd4)) corrections++;
+            dut.front.ifu.out_bits_next_pc != (dut.front.ifu.out_bits_pc + fetch_step)) corrections++;
 `endif
         if (cycle > 250000 || dut.trap_report_valid) $fatal(1, "timeout or trap at %h", pc);
         if (issued)
-            $fdisplay(issue, "%0d %08h %b %08h", cycle, pc, miss, mem[pc[15:2]]);
+            $fdisplay(issue, "%0d %08h %b %08h", cycle, pc, miss, instruction);
         if (dut.commit_msg_valid) begin
             commits++;
             $fdisplay(trace, "%08h %02h %08h %b %b %03h %08h", dut.commit_msg_bits_next_pc,

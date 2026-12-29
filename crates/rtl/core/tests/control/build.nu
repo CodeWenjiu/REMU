@@ -12,7 +12,11 @@ def builtins [] {
     $libs
 }
 
-export def main [--out: path = 'build/control'] {
+export def main [--out: path = 'build/control', --isa: string = 'rv32im,rv32imf'] {
+    let targets = $isa | split row ',' | uniq
+    for target in $targets {
+        if $target not-in [rv32im rv32imc rv32imf] { error make {msg: $'Unsupported control ISA ($target)'} }
+    }
     let out = $out | path expand
     mkdir $out
     open --raw ($foc | path join foc.cpp) | lines | take while { |line| not ($line starts-with 'static inline void uart_putc') }
@@ -23,9 +27,9 @@ export def main [--out: path = 'build/control'] {
     cd $out
     ^g++ ...$flags $source -o reference
     ^./reference out> expected.txt
-    for isa in [rv32im rv32imf] {
-        let abi = if $isa == 'rv32im' { 'ilp32' } else { 'ilp32f' }
-        let libs = if $isa == 'rv32im' { builtins } else { [] }
+    for isa in $targets {
+        let abi = if $isa == 'rv32imf' { 'ilp32f' } else { 'ilp32' }
+        let libs = if $abi == 'ilp32' { builtins } else { [] }
         mkdir $isa
         do {
             cd $isa

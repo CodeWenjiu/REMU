@@ -7,12 +7,13 @@ const BASE: u64 = 0x8000_0000;
 
 fn config(has_f: bool) -> CoreConfig {
     CoreConfig {
-        xlen: Xlen::Rv32,
+        isa: rtl_core::Isa {
+            has_m: true,
+            has_f,
+            ..rtl_core::Isa::i(Xlen::Rv32)
+        },
         reset_pc: BASE,
-        has_m: true,
         policy: rtl_core::CorePolicy::BASELINE,
-        has_c: false,
-        has_f,
     }
 }
 
@@ -86,9 +87,19 @@ fn core_executes_fp_and_reports_trace() {
 }
 
 #[test]
+fn floating_point_and_traps_work_without_the_integer_multiplier() {
+    for has_c in [false, true] {
+        let mut cfg = config(true);
+        cfg.isa.has_m = false;
+        cfg.isa.has_c = has_c;
+        check_fp_trace(cfg);
+    }
+}
+
+#[test]
 fn pipelined_fp_preserves_retirement_and_exceptions() {
     let mut cfg = config(true);
-    cfg.policy.pipelined_fpu = true;
+    cfg.policy.implementation.pipelined_fpu = true;
     check_fp_trace(cfg);
 }
 

@@ -13,6 +13,10 @@ use rtl_common::stat::stats;
 struct Gpr<'a> {
     data: Value<'a>,
     ready: Value<'a>,
+    bypass: Option<Bypass<'a>>,
+}
+
+struct Bypass<'a> {
     slot_hit: Value<'a>,
     slot_data: Value<'a>,
     queued_hit: Value<'a>,
@@ -21,8 +25,11 @@ struct Gpr<'a> {
 
 impl<'a> Gpr<'a> {
     fn place(&self, reads: Value<'a>, local: Value<'a>) -> Value<'a> {
-        let fallback = (reads & self.queued_hit).mux(self.queued_data, local);
-        (reads & self.slot_hit).mux(self.slot_data, fallback)
+        let Some(bypass) = &self.bypass else {
+            return local;
+        };
+        let fallback = (reads & bypass.queued_hit).mux(bypass.queued_data, local);
+        (reads & bypass.slot_hit).mux(bypass.slot_data, fallback)
     }
 }
 
@@ -34,6 +41,7 @@ fn registers<'a>(
     idis: Decoded<'a>,
     advance: Value<'a>,
     offer_count: u32,
+    execute_bypass: bool,
 ) -> [Gpr<'a>; 2] {
     let c = domain.circuit();
     let rd = wb.bits.rd_index;
@@ -77,6 +85,17 @@ fn registers<'a>(
         let slot_hit = hit(slot);
         let matches: Vec<_> = queued.iter().map(|offer| hit(*offer)).collect();
         let mut blocked = commit_hit & !commit_armed;
+        let data = commit_hit.mux(data, file);
+        if !execute_bypass {
+            let busy = matches
+                .into_iter()
+                .fold(slot_hit | blocked, |busy, hit| busy | hit);
+            return Gpr {
+                data,
+                ready: !busy,
+                bypass: None,
+            };
+        }
         for (offer, matched) in queued.iter().zip(matches.iter()) {
             blocked = blocked | (*matched & !offer.armed);
         }
@@ -89,12 +108,14 @@ fn registers<'a>(
             .unwrap();
         let values: Vec<_> = queued.iter().map(|offer| offer.data).collect();
         Gpr {
-            data: commit_hit.mux(data, file),
+            data,
             ready: slot_hit.mux(slot.armed, !blocked),
-            slot_hit,
-            slot_data: slot.data,
-            queued_hit: select.or_reduce(),
-            queued_data: mux_1h(select, &values).dont_touch(&format!("{field}Queued")),
+            bypass: Some(Bypass {
+                slot_hit,
+                slot_data: slot.data,
+                queued_hit: select.or_reduce(),
+                queued_data: mux_1h(select, &values).dont_touch(&format!("{field}Queued")),
+            }),
         }
     })
 }
@@ -115,7 +136,8 @@ pub(super) fn assemble<'a>(
     };
     let moved = io.backend.moved.bits;
     let moved_ready = io.backend.moved.ready;
-    let [rs1, rs2] = registers(domain, io, wb, idis, advance, offer_count);
+    let execute_bypass = policy.backend.bypass == crate::BypassLevel::Execute;
+    let [rs1, rs2] = registers(domain, io, wb, idis, advance, offer_count, execute_bypass);
     moved.pc.connect(idis.pc);
     moved.next_pc.connect(idis.next_pc);
     moved.pht_count.connect(idis.pht_count);
@@ -138,7 +160,7 @@ pub(super) fn assemble<'a>(
         rs1_a.mux(rs1.data, zero) | (imm_zero | imm_csr).mux(imm, zero) | pc_imm.mux(idis.pc, zero);
     let offers = io.backend.forward.csr_offers;
     let matches_csr = |offer: Offer<'a>| offer.index.eq(idis.csr_code);
-    let csr_value = if policy.lsq_depth == 0 {
+    let csr_value = if policy.backend.cq_depth == 0 {
         let slot = Offer::bind(offers.index(0));
         (slot.armed & matches_csr(slot)).mux(slot.data, csr.data)
     } else {
@@ -157,9 +179,9 @@ pub(super) fn assemble<'a>(
     let commit_blocks = csr.commit_hit & !io.backend.forward.commit_armed;
     let csr_busy = (0..offer_count).fold(commit_blocks, |busy, i| {
         let offer = Offer::bind(offers.index(i));
-        let blocks = if policy.lsq_depth == 0 {
+        let blocks = if policy.backend.cq_depth == 0 {
             matches_csr(offer) & !offer.armed
-        } else if policy.per_entry_csr {
+        } else if policy.backend.per_entry_csr {
             matches_csr(offer)
         } else {
             c.uint(1, 1)
@@ -174,11 +196,16 @@ pub(super) fn assemble<'a>(
     };
 
     let (permitted, sources) = if let Some(fp_ctx) = csr.fp {
-        let fp_inst = FpIssueIo::instantiate_named(c, "fp", &fp::define(c, policy.pipelined_fpu));
+        let fp_inst = FpIssueIo::instantiate_named(
+            c,
+            "fp",
+            &fp::define(c, policy.implementation.pipelined_fpu),
+        );
         let commit = wb.valid;
-        let outstanding = domain.reg_init(c.uint(0, 5));
-        let zero5 = c.uint(0, 5);
-        let one5 = c.uint(1, 5);
+        let width = fp::OUTSTANDING_BITS;
+        let outstanding = domain.reg_init(c.uint(0, width));
+        let zero_count = c.uint(0, width);
+        let one = c.uint(1, width);
         let drained = !outstanding.or_reduce();
         let offer_busy = (0..offer_count).fold(c.uint(0, 1), |busy, i| {
             busy | Offer::bind(offers.index(i)).valid
@@ -201,9 +228,9 @@ pub(super) fn assemble<'a>(
         let issued = valid & ready;
         fp_inst.issue.connect(issued);
         when! {
-            csr.flush_valid => outstanding.connect(zero5),
-            issued & !commit => outstanding.connect((outstanding + one5).bits(4, 0)),
-            commit & !issued => outstanding.connect((outstanding - one5).bits(4, 0)),
+            csr.flush_valid => outstanding.connect(zero_count),
+            issued & !commit => outstanding.connect((outstanding + one).bits(width - 1, 0)),
+            commit & !issued => outstanding.connect((outstanding - one).bits(width - 1, 0)),
         }
         fp_ctx.dirty.connect(fp_inst.dirty);
         fp_ctx.fault.connect(fp_inst.illegal);

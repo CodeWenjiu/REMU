@@ -51,12 +51,9 @@ fn boot() -> BootDdr {
 fn board() -> BoardLogic {
     BoardLogic {
         core: CoreConfig {
-            xlen: Xlen::Rv32,
+            isa: rtl_core::Isa::i(Xlen::Rv32),
             reset_pc: 0x8000_0000,
-            has_m: false,
             policy: rtl_core::CorePolicy::FPGA,
-            has_c: false,
-            has_f: false,
         },
         clock_hz: 100_000_000,
         boot_baud: rtl_platform::LINE_HZ,

@@ -9,7 +9,7 @@ use clap::ValueEnum;
 use nzea::Generator;
 use nzea_macro::require;
 use rtl_cache::{CacheAccess, CacheConfig};
-use rtl_core::{NzeaCore, Xlen};
+use rtl_core::{CoreConfig, NzeaCore, Xlen};
 use rtl_fpga::ila::with_probes;
 use rtl_sim::{
     SimCore, SimTile, dpi_sources, subject_designs, subject_dpi_sources, tile_dpi_sources,
@@ -79,8 +79,7 @@ fn clock_hz(args: &Args, board: bool) -> io::Result<u32> {
 }
 
 pub(super) fn generate(target: DesignTarget, args: Args) -> io::Result<()> {
-    let isa = args.isa.to_possible_value().unwrap();
-    let name = isa.get_name();
+    let name = args.isa.to_string();
     let target_value = target.to_possible_value().unwrap();
     let target_name = target_value.get_name();
     let board = target == DesignTarget::Fpga;
@@ -114,7 +113,7 @@ pub(super) fn generate(target: DesignTarget, args: Args) -> io::Result<()> {
                 PathBuf::from("build")
                     .join(target_name)
                     .join(platform)
-                    .join(name)
+                    .join(&name)
             } else if target == DesignTarget::Subject {
                 PathBuf::from("build/rust/subject-rtl")
             } else {
@@ -126,25 +125,28 @@ pub(super) fn generate(target: DesignTarget, args: Args) -> io::Result<()> {
                     ""
                 };
                 PathBuf::from("build/rust")
-                    .join(name)
+                    .join(&name)
                     .join(format!("{target_name}{suffix}"))
             },
         );
     }
     if target == DesignTarget::Subject {
-        args.policy.integer_only()?.validate(false, false)?;
+        args.policy.integer_only()?.validate(false, None)?;
         require!(
-            matches!(args.isa, Isa::Riscv32i) && args.flow != Some(Flow::Yosys),
+            args.isa == Isa::i(Xlen::Rv32) && args.flow != Some(Flow::Yosys),
             invalid("subject is a split RV32I Verilator boundary")
         );
         return subject(&output, clock_hz);
     }
 
-    let policy = args.policy.resolve(target, args.isa)?;
-    let core = args
-        .isa
-        .core_config(policy, args.default_pc.unwrap_or(DEFAULT_PC));
-    if board || core.has_f {
+    let resolution = args.policy.resolve(target, args.isa)?;
+    let core = CoreConfig {
+        isa: args.isa,
+        policy: resolution.effective,
+        reset_pc: args.default_pc.unwrap_or(DEFAULT_PC),
+    };
+    core.validate().map_err(invalid)?;
+    if board || core.isa.has_f {
         require!(
             output.out_dir.is_some(),
             invalid("FPGA and HardFloat output require --out-dir for companion files")
@@ -152,16 +154,10 @@ pub(super) fn generate(target: DesignTarget, args: Args) -> io::Result<()> {
     }
     if !sim && (board || target == DesignTarget::Tile) {
         require!(
-            core.xlen == Xlen::Rv32,
+            core.isa.xlen == Xlen::Rv32,
             invalid("hardware tile requires RV32 for UART")
         );
     }
-    let alignment = if core.has_c { 2 } else { 4 };
-    require!(
-        core.reset_pc.is_multiple_of(alignment)
-            && core.reset_pc <= (u64::MAX >> (64 - core.width())),
-        invalid("reset PC must fit XLEN and respect instruction alignment")
-    );
     let (icache, dcache) = if target == DesignTarget::Tile {
         let resolve = |flag: &str, cache: Cache| {
             cache
@@ -227,7 +223,7 @@ pub(super) fn generate(target: DesignTarget, args: Args) -> io::Result<()> {
         return Ok(());
     }
     if let Some(dir) = &output.out_dir {
-        if core.has_f {
+        if core.isa.has_f {
             append_hardfloat(dir)?;
         }
         if board {
@@ -288,21 +284,9 @@ pub(super) fn generate(target: DesignTarget, args: Args) -> io::Result<()> {
             "isa": name, "defaultPc": core.reset_pc,
             "clockHz": clock_hz, "flow": if sim { "verilator" } else { "yosys" },
             "keepPorts": output.keep_ports,
-            "alu": format!("{:?}", policy.alu),
-            "mul": core.has_m.then(|| format!("{:?}", policy.mul)),
-            "div": core.has_m.then(|| format!("{:?}", policy.div)),
-            "bypass": format!("{:?}", policy.bypass),
-            "lsqDepth": policy.lsq_depth,
             "platform": platform,
-            "profile": args.policy.profile_name(),
-            "power": if policy.operand_isolation { "isolate" } else { "none" },
-            "csrPath": if policy.per_entry_csr { "per-entry" } else { "sideband" },
-            "mem": format!("sb{}:{}", policy.store_buffer_depth, if policy.lsu_format_in_lsu { "lsu" } else { "cq" }),
-            "fpu": if policy.pipelined_fpu { "pipelined" } else { "serial" },
-            "issue": "single",
-            "front": if policy.ibuf_depth == 0 { "coupled".to_owned() } else { format!("ibuf{}", policy.ibuf_depth) },
-            "bpu": args.policy.resolved_bpu(policy.bpu),
         });
+        resolution.report(&args.policy, args.isa, &mut resolved);
         if target == DesignTarget::Tile || board {
             resolved["icache"] = json!(icache.map(cache));
             resolved["dcache"] = json!(dcache.map(cache));

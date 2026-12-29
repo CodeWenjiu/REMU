@@ -2,8 +2,10 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use nzea::Generator;
+use rtl_core::InstructionBuffer::{Coupled, FallThrough, Registered};
 use rtl_core::{
-    BpuConfig, BypassLevel, CoreConfig, CorePolicy, NzeaCore, Xlen,
+    BackendConfig, BpuConfig, BypassLevel, CoreConfig, CorePolicy, FrontendConfig, Isa,
+    MemoryConfig, NzeaCore, Predecode, Xlen,
     back::int::{AluStyle, DivStyle, MulStyle},
 };
 
@@ -22,11 +24,11 @@ fn programs_commit_expected_trace() {
         let (words, expected) = program(xlen, has_m);
         let tb = testbench(xlen, has_m, &words, &expected);
         let cfg = CoreConfig {
-            xlen,
-            has_m,
-            policy: rtl_core::CorePolicy::BASELINE,
-            has_c: false,
-            has_f: false,
+            isa: Isa {
+                has_m,
+                ..Isa::i(xlen)
+            },
+            policy: CorePolicy::BASELINE,
             reset_pc: 0x8000_0000,
         };
         nzea_test::simulate(&NzeaCore(cfg).elaborate(), NzeaCore::NAME, &tb);
@@ -49,18 +51,17 @@ fn pipelined_multiply_overlaps_division_without_losing_a_result() {
     a.ebreak();
     let words = a.finish();
     for mul in [MulStyle::Balanced, MulStyle::Dsp, MulStyle::DeepPipe] {
+        let mut policy = CorePolicy::BASELINE;
+        policy.implementation.mul = mul;
         let cfg = CoreConfig {
-            xlen: Xlen::Rv32,
-            policy: CorePolicy {
-                mul,
-                ..CorePolicy::BASELINE
+            isa: Isa {
+                has_m: true,
+                ..Isa::i(Xlen::Rv32)
             },
+            policy,
             reset_pc: BASE,
-            has_m: true,
-            has_c: false,
-            has_f: false,
         };
-        let tb = testbench(cfg.xlen, true, &words, &reference(&words, cfg.xlen))
+        let tb = testbench(cfg.isa.xlen, true, &words, &reference(&words, cfg.isa.xlen))
             .replace(
                 "!reset && !ibus_resp_valid",
                 "!reset && (!ibus_resp_valid || ibus_resp_ready)",
@@ -81,62 +82,125 @@ endmodule"#,
 }
 
 #[test]
+fn youngest_writer_wins_across_stalls_and_redirects() {
+    let mut a = Asm::new();
+    a.addi(1, 0, 63);
+    a.addi(2, 0, 7);
+    a.div(3, 1, 2);
+    a.addi(4, 0, 123);
+    a.mul(4, 1, 2);
+    a.add(5, 4, 2);
+    a.addi(6, 0, 42);
+    a.div(6, 1, 2);
+    a.sub(7, 5, 6);
+    a.div(8, 1, 2);
+    a.addi(8, 0, 19);
+    a.addi(9, 0, 4);
+    a.sub(10, 8, 9);
+    a.addi(0, 1, 100);
+    a.add(11, 0, 10);
+    a.beq(11, 10, "redirect");
+    a.addi(11, 0, -1);
+    a.label("redirect");
+    a.add(12, 11, 8);
+    a.ebreak();
+    let words = a.finish();
+    for xlen in [Xlen::Rv32, Xlen::Rv64] {
+        let tb = testbench(xlen, true, &words, &reference(&words, xlen)).replace(
+            "!reset && !ibus_resp_valid",
+            "!reset && (!ibus_resp_valid || ibus_resp_ready)",
+        );
+        for cq_depth in [2, 4] {
+            for bypass in [BypassLevel::Execute, BypassLevel::Commit, BypassLevel::None] {
+                let mut policy = CorePolicy::BASELINE;
+                policy.backend.cq_depth = cq_depth;
+                policy.backend.bypass = bypass;
+                let cfg = CoreConfig {
+                    isa: Isa {
+                        has_m: true,
+                        ..Isa::i(xlen)
+                    },
+                    policy,
+                    reset_pc: BASE,
+                };
+                nzea_test::simulate(&NzeaCore(cfg).elaborate(), NzeaCore::NAME, &tb);
+            }
+        }
+    }
+}
+
+fn blocking_policy() -> CorePolicy {
+    let mut policy = CorePolicy::BASELINE;
+    policy.frontend.bpu = None;
+    policy.backend.cq_depth = 0;
+    policy.implementation.mul = MulStyle::Iterative;
+    policy
+}
+
+fn buffered_stores() -> CorePolicy {
+    let mut policy = CorePolicy::BASELINE;
+    policy.memory.store_buffer_depth = 2;
+    policy
+}
+
+fn queued_memory() -> CorePolicy {
+    let mut policy = CorePolicy::BASELINE;
+    policy.backend = BackendConfig {
+        bypass: BypassLevel::Commit,
+        cq_depth: 8,
+        per_entry_csr: true,
+    };
+    policy.memory = MemoryConfig {
+        store_buffer_depth: 4,
+        format_in_lsu: false,
+    };
+    policy.implementation.mul = MulStyle::DeepPipe;
+    policy.implementation.div = DivStyle::Radix4;
+    policy
+}
+
+#[test]
 fn execution_policies_preserve_retirement() {
+    let mut no_bypass = blocking_policy();
+    no_bypass.backend.bypass = BypassLevel::None;
+    no_bypass.backend.cq_depth = 2;
+
+    let mut pipelined = queued_memory();
+    pipelined.frontend = FrontendConfig {
+        buffer: Registered(4),
+        bpu: Some(BpuConfig {
+            entries: 16,
+            targets: 8,
+            ras_depth: Some(3),
+            return_entries: 4,
+            predecode: Predecode::Both,
+            btb_regs: true,
+            protection: 0,
+            ..BpuConfig::BASELINE
+        }),
+    };
+    pipelined.implementation.alu = AluStyle::Fast;
+    pipelined.implementation.operand_isolation = false;
+
+    let mut fpga = CorePolicy::FPGA;
+    fpga.implementation.div = DivStyle::EarlyOut;
+
     for policy in [
-        CorePolicy {
-            bypass: BypassLevel::None,
-            bpu: None,
-            lsq_depth: 2,
-            mul: MulStyle::Iterative,
-            ..CorePolicy::BASELINE
-        },
-        CorePolicy {
-            bypass: BypassLevel::Commit,
-            bpu: Some(BpuConfig {
-                entries: 16,
-                targets: 8,
-                ras_depth: Some(3),
-                return_entries: 4,
-                predecode: rtl_core::Predecode::Both,
-                btb_regs: true,
-                protection: 0,
-                ..BpuConfig::BASELINE
-            }),
-            lsq_depth: 8,
-            ibuf_depth: 4,
-            alu: AluStyle::Fast,
-            mul: MulStyle::DeepPipe,
-            div: DivStyle::Radix4,
-            store_buffer_depth: 4,
-            lsu_format_in_lsu: false,
-            per_entry_csr: true,
-            operand_isolation: false,
-            pipelined_fpu: false,
-        },
-        CorePolicy {
-            lsq_depth: 0,
-            mul: MulStyle::Iterative,
-            bpu: None,
-            ..CorePolicy::BASELINE
-        },
-        CorePolicy {
-            store_buffer_depth: 2,
-            ..CorePolicy::BASELINE
-        },
-        CorePolicy {
-            div: DivStyle::EarlyOut,
-            ..CorePolicy::FPGA
-        },
+        no_bypass,
+        pipelined,
+        blocking_policy(),
+        buffered_stores(),
+        fpga,
     ] {
         for xlen in [Xlen::Rv32, Xlen::Rv64] {
             let (words, expected) = program(xlen, true);
             let tb = testbench(xlen, true, &words, &expected);
             let cfg = CoreConfig {
-                xlen,
+                isa: Isa {
+                    has_m: true,
+                    ..Isa::i(xlen)
+                },
                 policy,
-                has_m: true,
-                has_c: false,
-                has_f: false,
                 reset_pc: BASE,
             };
             nzea_test::simulate(&NzeaCore(cfg).elaborate(), NzeaCore::NAME, &tb);
@@ -146,39 +210,26 @@ fn execution_policies_preserve_retirement() {
 
 #[test]
 fn store_buffer_and_blocking_loads_preserve_conflicts_and_dependencies() {
+    let mut short_queue = CorePolicy::BASELINE;
+    short_queue.backend.cq_depth = 2;
+    short_queue.memory.format_in_lsu = false;
     let policies = [
-        CorePolicy {
-            store_buffer_depth: 2,
-            ..CorePolicy::BASELINE
-        },
-        CorePolicy {
-            bypass: BypassLevel::Commit,
-            lsq_depth: 8,
-            mul: MulStyle::DeepPipe,
-            div: DivStyle::Radix4,
-            store_buffer_depth: 4,
-            lsu_format_in_lsu: false,
-            per_entry_csr: true,
-            ..CorePolicy::BASELINE
-        },
-        CorePolicy {
-            lsq_depth: 0,
-            mul: MulStyle::Iterative,
-            bpu: None,
-            ..CorePolicy::BASELINE
-        },
+        buffered_stores(),
+        queued_memory(),
+        short_queue,
+        blocking_policy(),
     ];
     for xlen in [Xlen::Rv32, Xlen::Rv64] {
         let words = store_buffer_program(xlen);
         let expected = reference(&words, xlen);
         for policy in policies {
             let cfg = CoreConfig {
-                xlen,
+                isa: Isa {
+                    has_m: true,
+                    ..Isa::i(xlen)
+                },
                 policy,
                 reset_pc: BASE,
-                has_m: true,
-                has_c: false,
-                has_f: false,
             };
             let tb = testbench(xlen, true, &words, &expected)
                 .replace("(lfsr[0] | lfsr[4] | lfsr[8])", "(lfsr[0] & lfsr[4])");
@@ -249,18 +300,25 @@ fn history_predictors_survive_backpressure_and_cross_page_redirects() {
             ..base
         },
     ] {
-        for xlen in [Xlen::Rv32, Xlen::Rv64] {
+        for (xlen, buffer) in [
+            (Xlen::Rv32, Coupled),
+            (Xlen::Rv64, Registered(2)),
+            (Xlen::Rv32, FallThrough(2)),
+            (Xlen::Rv64, FallThrough(4)),
+        ] {
             let cfg = CoreConfig {
-                xlen,
+                isa: Isa {
+                    has_m: true,
+                    ..Isa::i(xlen)
+                },
                 policy: CorePolicy {
-                    ibuf_depth: if xlen == Xlen::Rv64 { 2 } else { 0 },
-                    bpu: Some(bpu),
+                    frontend: FrontendConfig {
+                        buffer,
+                        bpu: Some(bpu),
+                    },
                     ..CorePolicy::BASELINE
                 },
                 reset_pc: BASE,
-                has_m: true,
-                has_c: false,
-                has_f: false,
             };
             let tb = testbench(xlen, true, &words, &reference(&words, xlen)).replace(
                 "!reset && !ibus_resp_valid",
@@ -307,14 +365,14 @@ fn interrupt_cancels_the_divide_before_reusing_its_queue_slot() {
         value,
     });
     let cfg = CoreConfig {
-        xlen: Xlen::Rv32,
+        isa: Isa {
+            has_m: true,
+            ..Isa::i(Xlen::Rv32)
+        },
         policy: CorePolicy::BASELINE,
-        has_m: true,
-        has_c: false,
-        has_f: false,
         reset_pc: BASE,
     };
-    let tb = testbench(cfg.xlen, true, &words, &expected)
+    let tb = testbench(cfg.isa.xlen, true, &words, &expected)
         .replace(
             "!reset && !ibus_resp_valid",
             "!reset && (!ibus_resp_valid || ibus_resp_ready)",
@@ -329,6 +387,80 @@ fn interrupt_cancels_the_divide_before_reusing_its_queue_slot() {
 endmodule"#,
         );
     nzea_test::simulate(&NzeaCore(cfg).elaborate(), NzeaCore::NAME, &tb);
+}
+
+fn simulate_compressed(xlen: Xlen, has_m: bool, tb: &str) {
+    for (buffer, bpu) in [
+        (Coupled, None),
+        (Registered(2), None),
+        (Registered(8), None),
+        (FallThrough(2), None),
+        (FallThrough(8), None),
+        (Coupled, Some(BpuConfig::BASELINE)),
+        (Registered(2), Some(BpuConfig::BASELINE)),
+    ] {
+        let cfg = CoreConfig {
+            isa: Isa {
+                has_m,
+                has_c: true,
+                ..Isa::i(xlen)
+            },
+            policy: CorePolicy {
+                frontend: FrontendConfig { buffer, bpu },
+                ..CorePolicy::BASELINE
+            },
+            reset_pc: BASE + 2,
+        };
+        let tb = tb.replace("BPU_ENABLED", if bpu.is_some() { "1'b1" } else { "1'b0" });
+        nzea_test::simulate(&NzeaCore(cfg).elaborate(), NzeaCore::NAME, &tb);
+    }
+}
+
+#[test]
+fn compressed_loop_predicts_upper_halfword_and_recovers_on_exit() {
+    let init = i_type(8, 0, 0, 8, 0x13);
+    let decrement = i_type(-1, 8, 0, 8, 0x13);
+    let c_bnez_x8_back_four = 0xfc75;
+    let words = [
+        init << 16,
+        (decrement << 16) | (init >> 16),
+        (c_bnez_x8_back_four << 16) | (decrement >> 16),
+        0x4495,
+    ];
+    let mut expected = Vec::new();
+    let mut commit = |pc: u64, rd, value| {
+        expected.push(Expected {
+            next_pc: BASE + pc,
+            rd,
+            value,
+        });
+    };
+    commit(6, 8, 8);
+    for remaining in (0..8).rev() {
+        commit(10, 8, remaining);
+        commit(if remaining == 0 { 12 } else { 6 }, 0, 0);
+    }
+    commit(14, 9, 5);
+    for xlen in [Xlen::Rv32, Xlen::Rv64] {
+        let tb = testbench(xlen, false, &words, &expected).replace(
+            "endmodule",
+            r#"
+  bit predicted, recovered;
+  always @(posedge clock) if (!reset) begin
+    if (dut.core.front.ifu.out_valid && dut.core.front.ifu.out_ready &&
+        dut.core.front.ifu.out_bits_pc == 32'h8000000a &&
+        dut.core.front.ifu.out_bits_next_pc == 32'h80000006)
+      predicted <= 1;
+    if (predicted && dut.core.front.flush_valid && dut.core.front.flush_next_pc == 32'h8000000c)
+      recovered <= 1;
+    if (commit_msg_valid && commit_msg_bits_next_pc == 32'h8000000e &&
+        (predicted != BPU_ENABLED || recovered != BPU_ENABLED))
+      $fatal(1, "BPU=%b predicted=%b recovered=%b", BPU_ENABLED, predicted, recovered);
+  end
+endmodule"#,
+        );
+        simulate_compressed(xlen, false, &tb);
+    }
 }
 
 #[test]
@@ -366,21 +498,13 @@ fn compressed_interrupt_returns_to_upper_halfword() {
         value,
     });
     for xlen in [Xlen::Rv32, Xlen::Rv64] {
-        let cfg = CoreConfig {
-            xlen,
-            policy: CorePolicy::BASELINE,
-            has_m: false,
-            has_c: true,
-            has_f: false,
-            reset_pc: BASE + 2,
-        };
         let tb = testbench(xlen, false, &words, &expected)
             .replace("irq = 32'h0;", "irq = 32'h80;")
             .replace(
                 "  always #5 clock",
                 "  always @(negedge clock) if (commit_count >= 6) irq = 0;\n  always #5 clock",
             );
-        nzea_test::simulate(&NzeaCore(cfg).elaborate(), NzeaCore::NAME, &tb);
+        simulate_compressed(xlen, false, &tb);
     }
 }
 
@@ -420,16 +544,8 @@ fn compressed_fetch_crosses_words_and_redirects_to_halfwords() {
         value,
     });
     for xlen in [Xlen::Rv32, Xlen::Rv64] {
-        let cfg = CoreConfig {
-            policy: rtl_core::CorePolicy::BASELINE,
-            xlen,
-            has_m: true,
-            has_c: true,
-            has_f: false,
-            reset_pc: BASE + 2,
-        };
         let tb = testbench(xlen, true, &words, &expected);
-        nzea_test::simulate(&NzeaCore(cfg).elaborate(), NzeaCore::NAME, &tb);
+        simulate_compressed(xlen, true, &tb);
     }
 }
 

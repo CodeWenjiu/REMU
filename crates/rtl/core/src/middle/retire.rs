@@ -1,5 +1,5 @@
 use super::{CsrRead, FpContext, MiddleIo, Writeback};
-use nzea::{Domain, Type::Bool, Value, mux_tree, when};
+use nzea::{Domain, Type::Bool, Value, mux_tree, prefix_add, when};
 
 #[nzea::named]
 pub(super) fn writeback<'a>(
@@ -78,12 +78,13 @@ pub(super) fn writeback<'a>(
     let trap_cause = fault.mux(c.uint(2, w), mtip_cause);
     mepc.connect(trap_valid.mux(trap_epc, writing(c.uint(3, 3)).mux(data, mepc)));
     mcause.connect(trap_valid.mux(trap_cause, writing(c.uint(4, 3)).mux(data, mcause)));
-    let target = |value: Value<'a>| {
+    let target = |name: &str, value: Value<'a>| {
         let base = value & !c.uint(3, w);
-        let vector = (base + c.uint(4 * 7, w)).bits(w - 1, 0);
+        let offset = c.uint(4 * 7, w);
+        let vector = prefix_add(name, base, offset, c.uint(0, 1)).0;
         (value.bits(1, 0).eq_uint(1) & !fault).mux(vector, base)
     };
-    let trap_target = writing_mtvec.mux(target(data), target(mtvec));
+    let trap_target = writing_mtvec.mux(target("writeVector", data), target("trapVector", mtvec));
     let restart = take_irq.mux(trap_target, mepc);
     let flush_next = fault.mux(trap_target, restart);
     io.backend.flush.valid.connect(flush_valid);

@@ -3,100 +3,135 @@ mod core;
 pub mod fp;
 pub mod front;
 pub mod idu;
+mod isa;
 pub mod middle;
+mod pc;
 mod rvc;
 pub mod signals;
 
 use back::int::{AluStyle, DivStyle, MulStyle};
+use nzea_macro::require;
+
+pub use back::{BackendConfig, BypassLevel, mem::MemoryConfig};
+pub use core::{Core, CoreIo, NzeaCore, NzeaCoreIo};
+pub use front::{
+    BpuConfig, Direction, FrontendConfig, InstructionBuffer, Predecode, TaggedTable, TargetPolicy,
+};
+pub use isa::{Isa, Xlen};
+pub use pc::PcStep;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BypassLevel {
-    None,
-    Commit,
-    Execute,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Predecode {
-    Off,
-    Jal,
-    Pair,
-    Both,
-}
-
-pub use front::{BpuConfig, Direction, TaggedTable, TargetPolicy};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CorePolicy {
+pub struct Implementation {
+    pub pc_step: PcStep,
     pub alu: AluStyle,
     pub mul: MulStyle,
     pub div: DivStyle,
-    pub bypass: BypassLevel,
-    pub lsq_depth: u32,
-    pub store_buffer_depth: u32,
-    pub lsu_format_in_lsu: bool,
-    pub per_entry_csr: bool,
     pub operand_isolation: bool,
     pub pipelined_fpu: bool,
-    pub ibuf_depth: u32,
-    pub bpu: Option<BpuConfig>,
+}
+
+impl Implementation {
+    const fn for_fpga(mut self) -> Self {
+        self.pc_step = PcStep::Native;
+        self.alu = AluStyle::Carry;
+        if matches!(self.mul, MulStyle::Balanced) {
+            self.mul = MulStyle::Dsp;
+        }
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CorePolicy {
+    pub frontend: FrontendConfig,
+    pub backend: BackendConfig,
+    pub memory: MemoryConfig,
+    pub implementation: Implementation,
 }
 
 impl CorePolicy {
     pub const BASELINE: Self = Self {
-        alu: AluStyle::Compact,
-        mul: MulStyle::Balanced,
-        div: DivStyle::Restoring1b,
-        bypass: BypassLevel::Execute,
-        lsq_depth: 4,
-        store_buffer_depth: 0,
-        lsu_format_in_lsu: true,
-        per_entry_csr: false,
-        operand_isolation: true,
-        pipelined_fpu: false,
-        ibuf_depth: 0,
-        bpu: Some(BpuConfig::BASELINE),
+        frontend: FrontendConfig {
+            buffer: InstructionBuffer::Coupled,
+            bpu: Some(BpuConfig::BASELINE),
+        },
+        backend: BackendConfig {
+            bypass: BypassLevel::Execute,
+            cq_depth: 4,
+            per_entry_csr: false,
+        },
+        memory: MemoryConfig {
+            store_buffer_depth: 0,
+            format_in_lsu: true,
+        },
+        implementation: Implementation {
+            pc_step: PcStep::Prefix,
+            alu: AluStyle::Compact,
+            mul: MulStyle::Balanced,
+            div: DivStyle::Restoring1b,
+            operand_isolation: true,
+            pipelined_fpu: false,
+        },
     };
 
     pub const FPGA: Self = Self {
-        alu: AluStyle::Carry,
-        mul: MulStyle::Dsp,
+        implementation: Self::BASELINE.implementation.for_fpga(),
         ..Self::BASELINE
     };
+
+    #[must_use]
+    pub const fn for_fpga(mut self) -> Self {
+        self.implementation = self.implementation.for_fpga();
+        if let Some(bpu) = &mut self.frontend.bpu
+            && bpu.targets <= 4
+        {
+            bpu.btb_regs = true;
+        }
+        if self.backend.cq_depth > 0 && self.memory.store_buffer_depth == 0 {
+            self.memory.format_in_lsu = false;
+        }
+        self
+    }
+
+    pub fn validate(self, isa: Isa) -> Result<(), String> {
+        self.frontend.validate(isa)?;
+        self.backend.validate(isa)?;
+        self.memory.validate(self.backend.cq_depth)
+    }
 }
 
-pub use core::{Core, CoreIo, NzeaCore, NzeaCoreIo};
+fn validate_depth(name: &str, depth: u32) -> Result<(), String> {
+    require!(
+        depth == 0 || (depth >= 2 && depth.is_power_of_two()),
+        "{name} must be 0 or a power of two of at least 2, got {depth}"
+    );
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CoreConfig {
-    pub xlen: Xlen,
+    pub isa: Isa,
     pub policy: CorePolicy,
     pub reset_pc: u64,
-    pub has_m: bool,
-    pub has_c: bool,
-    pub has_f: bool,
 }
 
 impl CoreConfig {
     pub const fn width(self) -> u32 {
-        self.xlen.width()
+        self.isa.xlen.width()
     }
+
     pub fn op_width(self) -> u32 {
-        back::int::Alu(self.xlen).op_width() + if self.has_m { 3 } else { 2 }
+        back::int::Alu(self.isa.xlen).op_width() + if self.isa.has_m { 3 } else { 2 }
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Xlen {
-    Rv32,
-    Rv64,
-}
-
-impl Xlen {
-    pub const fn width(self) -> u32 {
-        match self {
-            Self::Rv32 => 32,
-            Self::Rv64 => 64,
-        }
+    pub fn validate(self) -> Result<(), String> {
+        self.isa.validate()?;
+        let alignment = 1 << self.isa.instruction_shift();
+        require!(
+            self.reset_pc.is_multiple_of(alignment)
+                && self.reset_pc <= (u64::MAX >> (64 - self.width())),
+            "reset PC must fit XLEN and respect instruction alignment"
+        );
+        self.policy.validate(self.isa)
     }
 }

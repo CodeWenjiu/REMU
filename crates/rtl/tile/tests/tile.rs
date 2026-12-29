@@ -15,12 +15,12 @@ fn tile(memory: Memory, cached: bool) -> NzeaTile {
     };
     NzeaTile {
         core: CoreConfig {
-            xlen: Xlen::Rv32,
+            isa: rtl_core::Isa {
+                has_m: true,
+                ..rtl_core::Isa::i(Xlen::Rv32)
+            },
             reset_pc: 0x8000_0000,
-            has_m: true,
             policy: rtl_core::CorePolicy::BASELINE,
-            has_c: false,
-            has_f: false,
         },
         clock_hz: 50_000_000,
         icache: cache(CacheAccess::ReadOnly),

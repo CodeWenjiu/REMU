@@ -6,6 +6,23 @@ use nzea::{
 };
 use rtl_common::fabric::{AddrRange, LiteBus, LiteBusShape};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryConfig {
+    pub store_buffer_depth: u32,
+    pub format_in_lsu: bool,
+}
+
+impl MemoryConfig {
+    pub fn validate(self, cq_depth: u32) -> Result<(), String> {
+        crate::validate_depth("storeBufferDepth", self.store_buffer_depth)?;
+        nzea_macro::require!(
+            self.store_buffer_depth == 0 || cq_depth > 0,
+            "store buffer requires a completion queue"
+        );
+        Ok(())
+    }
+}
+
 const LOAD_BITS: u32 = 5;
 const LOAD_TAGS: u32 = 1 << LOAD_BITS;
 const TAG_WIDTH: u32 = LOAD_BITS + 1;
@@ -18,9 +35,13 @@ fn offset_width(width: u32) -> u32 {
     (width / 8).ilog2()
 }
 
+pub(super) fn operation(op: Value<'_>, width: u32) -> Value<'_> {
+    op.bits(if width == 64 { 10 } else { 7 }, 0)
+}
+
 bundle! {
     pub struct MemFace(cfg: CoreConfig) {
-        issue: signals::Issue(cfg.width(), cfg.op_width(), cfg.has_c),
+        issue: signals::Issue(cfg.width(), cfg.op_width(), cfg.isa.has_c),
         done: Flipped(Bool),
         result: Flipped(signals::ExecResult(cfg.width())),
         slot_release: Flipped(Bool),
@@ -37,15 +58,15 @@ bundle! {
 bundle! {
     pub struct QueueFace(cfg: CoreConfig) {
         req_tag: UInt(TAG_WIDTH),
-        #[when(!cfg.policy.lsu_format_in_lsu && cfg.policy.lsq_depth > 0)]
+        #[when(!cfg.policy.memory.format_in_lsu && cfg.policy.backend.cq_depth > 0)]
         offset: UInt(offset_width(cfg.width())),
         resp: Valid(LoadResponse(cfg.width())),
         can_accept: Flipped(Bool),
         flush_risk: Flipped(Bool),
         irrevocable: Flipped(Bool),
-        #[when(cfg.policy.store_buffer_depth > 0)]
+        #[when(cfg.policy.memory.store_buffer_depth > 0)]
         store_push: Bool,
-        #[when(cfg.policy.store_buffer_depth > 0)]
+        #[when(cfg.policy.memory.store_buffer_depth > 0)]
         commit_store: Flipped(Bool),
         flush: Flipped(Bool),
     }
@@ -244,6 +265,10 @@ impl Generator for MemPath<'_> {
         self.0
     }
 
+    fn validate_parameters(&self) {
+        self.0.validate().expect("invalid core configuration");
+    }
+
     #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let cfg = self.0;
@@ -251,23 +276,9 @@ impl Generator for MemPath<'_> {
         let width = cfg.width();
         let offset_bits = offset_width(width);
         let lanes = width / 8;
-        let op_width = if width == 64 { 11 } else { 8 };
-        let sb_depth = policy.store_buffer_depth;
-        let lsq_depth = policy.lsq_depth;
-        let lsu_format_in_lsu = policy.lsu_format_in_lsu;
-        assert!(
-            sb_depth == 0 || (sb_depth >= 2 && sb_depth.is_power_of_two()),
-            "store buffer depth must be 0 or a power of two of at least 2"
-        );
-        assert!(
-            sb_depth == 0 || lsq_depth > 0,
-            "store buffer requires a completion queue"
-        );
-        assert!(
-            lsq_depth == 0 || (lsq_depth >= 2 && lsq_depth.is_power_of_two()),
-            "lsq depth must be zero or a power of two of at least 2"
-        );
-
+        let sb_depth = policy.memory.store_buffer_depth;
+        let cq_depth = policy.backend.cq_depth;
+        let format_in_lsu = policy.memory.format_in_lsu;
         let domain = c.current_domain();
         let zero = c.uint(0, 1);
         let one = c.uint(1, 1);
@@ -279,7 +290,7 @@ impl Generator for MemPath<'_> {
         let src = slot.src;
         let base = src.index(0);
         let displacement = src.index(1);
-        let addr = if policy.alu == AluStyle::Carry {
+        let addr = if policy.implementation.alu == AluStyle::Carry {
             (base + displacement).bits(width - 1, 0).node("addr")
         } else {
             prefix_add("memAddr", base, displacement, zero)
@@ -290,8 +301,10 @@ impl Generator for MemPath<'_> {
         let word_addr = addr
             .bits(width - 1, offset_bits)
             .cat(c.uint(0, offset_bits));
-        let mmio = super::mmio::decode(base, displacement, addr, self.1, policy.alu).node("isMmio");
-        let op = slot.op.bits(op_width - 1, 0);
+        let mmio = super::mmio::decode(base, displacement, addr, self.1, policy.implementation.alu)
+            .node("isMmio");
+        let op = operation(slot.op, width);
+        let op_width = op.width();
         let stores = if width == 64 {
             op.bit(9).cat(op.bits(7, 5))
         } else {
@@ -553,10 +566,10 @@ impl Generator for MemPath<'_> {
             .tag
             .connect(fwd_valid.mux(fwd.tag, response_tag));
         let resp_word = fwd_valid.mux(fwd.data, bus_data);
-        let answer_data = if lsu_format_in_lsu && lsq_depth > 0 {
+        let answer_data = if format_in_lsu && cq_depth > 0 {
             let meta = load_metadata(
                 domain,
-                lsq_depth as usize,
+                cq_depth as usize,
                 flush_in,
                 bus_load_allocate,
                 load_tag,
@@ -576,7 +589,7 @@ impl Generator for MemPath<'_> {
         let zero_word = c.uint(0, width);
         let (done, result_data) = if sb_depth > 0 {
             ((uop_bus_fire & is_store) | sb_push, zero_word)
-        } else if lsq_depth > 0 {
+        } else if cq_depth > 0 {
             (bus_store_fire, zero_word)
         } else {
             let hit = load_response & issue_valid & waiting & response_tag.eq(req_tag);

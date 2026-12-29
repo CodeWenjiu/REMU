@@ -46,7 +46,7 @@ fn fold<'a>(value: Value<'a>, length: u32, bits: u32) -> Value<'a> {
 }
 
 pub(super) fn index<'a>(pc: Value<'a>, history: Value<'a>, length: u32, bits: u32) -> Value<'a> {
-    pc.bits(bits + 1, 2) ^ fold(history, length, bits)
+    pc.bits(bits - 1, 0) ^ fold(history, length, bits)
 }
 
 fn stage<'a>(domain: Domain<'a>, pipelined: bool, value: Value<'a>) -> Value<'a> {
@@ -128,7 +128,7 @@ pub(super) fn predict<'a>(
         let n = bank.entries.ilog2();
         let t = bank.tag;
         let tag = |address: Value<'a>, past: Value<'a>| -> Value<'a> {
-            let key = fold(address.bits(width - 1, 2), width - 2, t);
+            let key = fold(address, width, t);
             let mix = fold(past, bank.history, t);
             let rotate = mix.bits(t - 2, 0).cat(mix.bit(t - 1));
             key ^ rotate

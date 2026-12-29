@@ -1,19 +1,43 @@
 use nzea::{Decoupled, Value, when};
 use rtl_common::arith::{add_wrap, sub_wrap};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstructionBuffer {
+    Coupled,
+    Registered(u32),
+    FallThrough(u32),
+}
+
+impl InstructionBuffer {
+    pub const fn depth(self) -> u32 {
+        match self {
+            Self::Coupled => 0,
+            Self::Registered(depth) | Self::FallThrough(depth) => depth,
+        }
+    }
+
+    pub fn validate(self) -> Result<(), String> {
+        if self != Self::Coupled {
+            nzea_macro::require_power_of_two!("ibufDepth", self.depth(), 2);
+        }
+        Ok(())
+    }
+}
+
 #[nzea::named]
 pub(super) fn instructions<'a, T: Copy + Into<Value<'a>> + From<Value<'a>>>(
-    depth: u32,
+    buffer: InstructionBuffer,
     flush: Value<'a>,
     input: Decoupled<'a, T>,
     output: Decoupled<'a, impl Copy>,
 ) -> T {
-    if depth == 0 {
+    if buffer == InstructionBuffer::Coupled {
         input.ready.connect(output.ready);
         output.valid.connect(input.valid);
         return input.bits;
     }
 
+    let depth = buffer.depth();
     let c = flush.circuit();
     let bits = depth.ilog2() + 1;
     let zero = c.uint(0, bits);
@@ -21,15 +45,29 @@ pub(super) fn instructions<'a, T: Copy + Into<Value<'a>> + From<Value<'a>>>(
     let count = c.reg_init(zero);
     // A full IBuf must keep ready low on a pop to break the decode-to-fetch ready path.
     input.ready.connect(!count.bit(bits - 1));
-    output.valid.connect(count.or_reduce());
-    let push = input.fire();
-    let pop = output.fire();
+    let occupied = count.or_reduce();
+    let flow = matches!(buffer, InstructionBuffer::FallThrough(_));
+    let (push, pop) = if flow {
+        output.valid.connect(occupied | input.valid);
+        (
+            input.fire() & (occupied | !output.ready),
+            occupied & output.ready,
+        )
+    } else {
+        output.valid.connect(occupied);
+        (input.fire(), output.fire())
+    };
     when! {
         flush => count.connect(zero),
         push & !pop => count.connect(add_wrap(count, one, bits)),
         pop & !push => count.connect(sub_wrap(count, one, bits)),
     }
-    ring("ibuf", depth, flush, input.bits.into(), push, pop).into()
+    let head = ring("ibuf", depth, flush, input.bits.into(), push, pop);
+    if flow {
+        occupied.mux(head, input.bits.into()).into()
+    } else {
+        head.into()
+    }
 }
 
 #[nzea::named]

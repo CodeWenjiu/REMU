@@ -95,7 +95,14 @@ impl Generator for NzeaTile {
     fn parameters(&self) {}
 
     fn validate_parameters(&self) {
-        assert_eq!(self.core.xlen, Xlen::Rv32, "the hardware UART uses RV32");
+        self.core
+            .validate()
+            .expect("invalid tile core configuration");
+        assert_eq!(
+            self.core.isa.xlen,
+            Xlen::Rv32,
+            "the hardware UART uses RV32"
+        );
     }
 
     fn extra_ports(&self) -> Vec<Port<'static>> {

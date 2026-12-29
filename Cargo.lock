@@ -722,6 +722,7 @@ name = "rtl_core"
 version = "0.1.0"
 dependencies = [
  "nzea",
+ "nzea_macro",
  "nzea_test",
  "rtl_common",
  "rtl_platform",

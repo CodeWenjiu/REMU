@@ -2,7 +2,7 @@ use super::{BpuConfig, fetch::FetchIo, predict::BpuIo};
 use nzea::{
     Domain,
     Type::{Bool, UInt},
-    Value, prefix_add, when,
+    Value, prefix_add, sum_matches, when,
 };
 
 pub(super) struct Response<'a> {
@@ -31,15 +31,17 @@ pub(super) fn track<'a>(
     let fall = (pc + c.uint(4, width)).bits(width - 1, 0);
     let mut response = Response {
         space: one,
-        predicted: saved.neq(fall),
+        predicted: if cfg.predecode != super::Predecode::Off {
+            !sum_matches("predictedFall", pc, c.uint(4, width), saved, 0)
+        } else {
+            saved.neq(fall)
+        },
         change: zero,
         target: fall,
     };
-    let h = cfg.direction.history_bits();
     let size = cfg.direction.evidence_bits();
     if size == 0 {
-        bpu.training.connect(zero);
-        bpu.speculative_history.connect(zero);
+        train(cfg, ibuf_depth, io, bpu, zero, zero);
         return response;
     }
     let request = io.ibus.req.fire();
@@ -115,6 +117,30 @@ pub(super) fn track<'a>(
         when!(request => snapshots.at(tail).connect(bpu.evidence));
         (snapshots.at(head), response.predicted)
     };
+    train(cfg, ibuf_depth, io, bpu, snapshot, prediction);
+    response
+}
+
+#[nzea::named]
+pub(super) fn train<'a>(
+    cfg: BpuConfig,
+    ibuf_depth: u32,
+    io: FetchIo<'a>,
+    bpu: BpuIo<'a>,
+    snapshot: Value<'a>,
+    prediction: Value<'a>,
+) {
+    let c = io.clock.circuit();
+    let domain = c.current_domain();
+    let zero = c.uint(0, 1);
+    let h = cfg.direction.history_bits();
+    if h == 0 {
+        bpu.training.connect(zero);
+        bpu.speculative_history.connect(zero);
+        return;
+    }
+    let accept = io.out.fire();
+    let branch = io.out.bits.inst.bits(6, 0).eq_uint(0x63);
     let flush = io.redirect.valid;
     let decoded = if ibuf_depth == 0 {
         domain.reg_enable(snapshot, accept)
@@ -146,7 +172,7 @@ pub(super) fn track<'a>(
             speculative.connect(next);
             bpu.speculative_history
                 .connect(if cfg.staged { speculative } else { next });
-            return response;
+            return;
         }
         let held = domain.reg_init(zero);
         let taken = domain.reg(Bool);
@@ -172,5 +198,4 @@ pub(super) fn track<'a>(
     } else {
         bpu.speculative_history.connect(c.uint(0, h));
     }
-    response
 }

@@ -187,12 +187,12 @@ fn rows(cfg: CoreConfig) -> Vec<(BitPat, u64)> {
     use Srcs::*;
     use SysuOp::*;
 
-    let rv64 = cfg.xlen == Xlen::Rv64;
-    let payload = Alu(cfg.xlen).op_width();
+    let rv64 = cfg.isa.xlen == Xlen::Rv64;
+    let payload = Alu(cfg.isa.xlen).op_width();
     let int = |tag: u64, op: u64| (tag << payload) | op;
     let alu = |op: AluOp| int(0, 1 << op as u32);
     let bru = |op: BruOp| int(1, op.lit());
-    let sys = |op: SysuOp| int(if cfg.has_m { 4 } else { 2 }, op as u64);
+    let sys = |op: SysuOp| int(if cfg.isa.has_m { 4 } else { 2 }, op as u64);
     let mut rows = Vec::new();
     let mut add = |pat, srcs, imm, op| rows.push((pat, control(srcs, imm, false, op)));
 
@@ -242,7 +242,7 @@ fn rows(cfg: CoreConfig) -> Vec<(BitPat, u64)> {
         add(i(0x73, f3 + 4), ImmCsr, Z, sys(imm));
     }
 
-    if cfg.has_m {
+    if cfg.isa.has_m {
         for bit in 0..4 {
             add(r(0x33, bit, 1), Rs1Rs2, I, int(2, 1 << bit));
             add(r(0x33, bit + 4, 1), Rs1Rs2, I, int(3, 1 << bit));
@@ -255,7 +255,7 @@ fn rows(cfg: CoreConfig) -> Vec<(BitPat, u64)> {
         }
     }
 
-    if cfg.has_f {
+    if cfg.isa.has_f {
         for row in fp_rows() {
             let op = match row.lsu {
                 Some(lsu) => 1 << lsu as u32,
@@ -317,6 +317,10 @@ impl Generator for Idu {
 
     fn parameters(&self) -> CoreConfig {
         self.0
+    }
+
+    fn validate_parameters(&self) {
+        self.0.validate().expect("invalid core configuration");
     }
 
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {

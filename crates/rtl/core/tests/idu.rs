@@ -6,12 +6,12 @@ fn decode_i_and_m() {
     for xlen in [Xlen::Rv32, Xlen::Rv64] {
         for has_m in [false, true] {
             let cfg = CoreConfig {
-                xlen,
+                isa: rtl_core::Isa {
+                    has_m,
+                    ..rtl_core::Isa::i(xlen)
+                },
                 reset_pc: 0x8000_0000,
-                has_m,
                 policy: rtl_core::CorePolicy::BASELINE,
-                has_c: false,
-                has_f: false,
             };
             let tb = TB
                 .replace("XLEN_VALUE", &xlen.width().to_string())

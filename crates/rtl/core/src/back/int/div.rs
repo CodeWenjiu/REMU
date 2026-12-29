@@ -4,6 +4,7 @@ use nzea::{
     Circuit, Domain, Generator, Type::UInt, Value, mux_1h, mux_case, prefix_add, prefix_lt,
     prefix_sub, when,
 };
+use rtl_common::arith::prefix_increment;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DivStyle {
@@ -21,10 +22,6 @@ impl Div {
             Xlen::Rv64 => 8,
         }
     }
-}
-
-fn negate(x: Value<'_>) -> Value<'_> {
-    (-x).bits(x.width() - 1, 0)
 }
 
 fn leading_zeros<'a>(x: Value<'a>) -> Value<'a> {
@@ -114,19 +111,20 @@ impl Generator for Div {
         });
         let neg_a = signed & a.bit(width - 1);
         let neg_b = signed & b.bit(width - 1);
-        let dividend = neg_a.mux(negate(a), a);
-        let divisor = neg_b.mux(negate(b), b);
+        let dividend = neg_a.mux(prefix_increment("dividend", !a), a);
+        let divisor = neg_b.mux(prefix_increment("divisor", !b), b);
         let zero = c.uint(0, width);
         let ones = !zero;
         let div_zero = b.eq(zero);
         // Scala tests XLEN overflow after extension; RV64 INT32_MIN / -1 uses the loop.
         let overflow = signed & a.eq_uint(1 << (width - 1)) & b.eq(ones);
         let special = div_zero | overflow;
-        let rem_op = if width == 64 {
-            op.bits(7, 6).or_reduce() | op.bits(3, 2).or_reduce()
+        let result_op = if width == 64 {
+            op.bits(3, 0) | op.bits(7, 4)
         } else {
-            op.bits(3, 2).or_reduce()
+            op
         };
+        let rem_op = result_op.bits(3, 2).or_reduce();
         let special_value = div_zero.mux(rem_op.mux(a, ones), rem_op.mux(zero, a));
 
         let idle = c.uint(0, 2);
@@ -139,9 +137,10 @@ impl Generator for Div {
         let running = state.eq(calc) & !io.kill;
         let valid = state.eq(done);
         let div_reg = d.reg_enable(divisor, issue);
-        let op_reg = d.reg_enable(op, issue);
-        let quo_neg = d.reg_enable(neg_a ^ neg_b, issue);
-        let rem_neg = d.reg_enable(neg_a, issue);
+        let take_quotient = d.reg_enable(result_op.bits(1, 0).or_reduce(), issue);
+        let take_remainder = d.reg_enable(rem_op, issue);
+        let negative = d.reg_enable(neg_a ^ (!rem_op & neg_b), issue);
+        let word_result = d.reg_enable(word, issue);
         let special_reg = d.reg_enable(special, issue);
         let special_data = d.reg_enable(special_value, issue);
         let count_width = width.ilog2() + 1;
@@ -187,16 +186,11 @@ impl Generator for Div {
 
         let q = rq.bits(width - 1, 0);
         let r = rq.bits(2 * width - 1, width);
-        let results = [quo_neg.mux(negate(q), q), q, rem_neg.mux(negate(r), r), r];
-        let select = if width == 64 {
-            op_reg.bits(3, 0) | op_reg.bits(7, 4)
-        } else {
-            op_reg
-        };
-        let result = special_reg.mux(special_data, mux_1h(select, &results));
+        let magnitude = mux_1h(take_remainder.cat(take_quotient), &[q, r]);
+        let corrected = negative.mux(prefix_increment("negate", !magnitude), magnitude);
+        let result = special_reg.mux(special_data, corrected);
         let data = if width == 64 {
-            let word_result = result.bits(31, 0).as_sint().pad(width).as_uint();
-            op_reg.bits(7, 4).or_reduce().mux(word_result, result)
+            word_result.mux(result.bits(31, 0).as_sint().pad(width).as_uint(), result)
         } else {
             result
         };

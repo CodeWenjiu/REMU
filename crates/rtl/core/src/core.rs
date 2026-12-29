@@ -18,7 +18,7 @@ interface! {
         commit_msg: Output(Valid(signals::Commit(cfg.width()))),
         trap_report: Output(Valid(signals::Trap(cfg.width()))),
         irq: Input(UInt(32)),
-        #[when(cfg.has_f)]
+        #[when(cfg.isa.has_f)]
         fp_trace: Output(Valid(signals::FpTrace(cfg))),
     }
 }
@@ -31,6 +31,10 @@ impl Generator for Core<'_> {
 
     fn parameters(&self) -> CoreConfig {
         self.0
+    }
+
+    fn validate_parameters(&self) {
+        self.0.validate().expect("invalid core configuration");
     }
 
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
@@ -82,7 +86,7 @@ interface! {
         dbus: Output(LiteBus(LiteBusShape::dbus(cfg.width()))),
         commit_msg: Output(Valid(signals::Commit(cfg.width()))),
         irq: Input(UInt(32)),
-        #[when(cfg.has_f)]
+        #[when(cfg.isa.has_f)]
         fp_trace: Output(Valid(signals::FpTrace(cfg))),
     }
 }
@@ -95,6 +99,10 @@ impl Generator for NzeaCore {
 
     fn parameters(&self) -> CoreConfig {
         self.0
+    }
+
+    fn validate_parameters(&self) {
+        self.0.validate().expect("invalid core configuration");
     }
 
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {

@@ -22,7 +22,7 @@ interface! {
         commit: Output(Valid(signals::Commit(cfg.width()))),
         redirect: Input(signals::Flush(cfg.width())),
         trap_report: Output(Valid(signals::Trap(cfg.width()))),
-        #[when(cfg.has_f)]
+        #[when(cfg.isa.has_f)]
         fp_trace: Output(Valid(signals::FpTrace(cfg))),
     }
 }
@@ -59,6 +59,10 @@ impl Generator for Middle {
         self.0
     }
 
+    fn validate_parameters(&self) {
+        self.0.validate().expect("invalid core configuration");
+    }
+
     #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let domain = c.current_domain();
@@ -78,7 +82,7 @@ impl Generator for Middle {
             bits: signals::Retire::bind(domain.reg_enable(retire.bits.value(), retire.valid)),
         };
         wb.valid.connect(retire.valid);
-        let fp_ctx = if self.0.has_f {
+        let fp_ctx = if self.0.isa.has_f {
             Some(FpContext {
                 dirty: c.wire(Bool),
                 fault: domain.reg_init(c.uint(0, 1)),
@@ -90,7 +94,7 @@ impl Generator for Middle {
         if let Some(is_rvc) = moved.bits.is_rvc {
             is_rvc.connect(idis.is_rvc.expect("compressed instruction flag"));
         }
-        let csr = retire::writeback(domain, io, wb, idis.csr_code, fp_ctx, self.0.has_c);
+        let csr = retire::writeback(domain, io, wb, idis.csr_code, fp_ctx, self.0.isa.has_c);
         let ready = issue::assemble(
             domain,
             io,

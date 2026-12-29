@@ -4,6 +4,9 @@ use nzea::{
     Value, interface,
 };
 
+// FpIssue.sv uses this width for both outstanding and fpCountdown.
+pub(crate) const OUTSTANDING_BITS: u32 = 5;
+
 pub const OP_WIDTH: u32 = 5;
 pub const OP_NONE: u32 = 31;
 pub const OP_FLW: u32 = 24;
@@ -22,7 +25,7 @@ interface! {
         issue: Input(Bool),
         commit: Input(Bool),
         enabled: Input(Bool),
-        outstanding: Input(UInt(5)),
+        outstanding: Input(UInt(OUTSTANDING_BITS)),
         op: Input(UInt(OP_WIDTH)),
         inst: Input(UInt(32)),
         rs1: Input(UInt(32)),

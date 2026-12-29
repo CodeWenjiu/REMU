@@ -50,6 +50,12 @@ sta *ARGS:
     @nu synth/flow/synth.nu {{ ARGS }}
     @nu synth/flow/sta.nu {{ ARGS }}
 
+# 对比同一 ISA 下多个 Core 配置的控制负载、综合面积和布局前时序。
+[group('build')]
+[positional-arguments]
+compare-core *ARGS:
+    @nu -n synth/flow/compare-profiles.nu --control "$@"
+
 # 综合 Rust 生成的核心或 Tile 并对网表跑 STA。
 [group('build')]
 sta-rust target='core' isa='riscv32i':

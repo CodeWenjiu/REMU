@@ -2,22 +2,27 @@
 
 const src = path self .
 
+def checks [rtl: path, isa: string] {
+    let flags = if $isa == 'rv32imc' { ['-DCOMPRESSED'] } else { [] }
+    let config = open ($rtl | path join resolved-config.json)
+    let bpu = $config.effective.bpu | default ''
+    if $bpu !~ '^(gshare|tage):' { return $flags }
+    let staged = $bpu | str contains '+lookup:staged'
+    let registered = ($staged or ($bpu | str contains '+predecode:')) and not ($bpu | str contains '+restart:early')
+    [
+        ...$flags
+        '-DCHECK_HISTORY'
+        (if ($bpu | str contains '+history:spec') { '-DCHECK_SPEC' })
+        (if $staged { '-DCHECK_STAGED' })
+        (if $registered { '-DCHECK_REGISTERED' })
+    ] | compact
+}
+
 export def main [rtl: path, name: string, isa: string, --out: path = 'build/control'] {
     let dir = $out | path join $name | path expand
     mkdir $dir
     cp ($out | path join $isa step.hex) $dir
-    let flags = match $name {
-        'a0' => ['-DBASELINE']
-        'gshare' | 'wideg' | 'tage' | 'direct' | 'inline8' | 'pipe' => ['-DCHECK_HISTORY']
-        'spec' | 'full' | 'both' | 'gspec' => ['-DCHECK_HISTORY' '-DCHECK_SPEC']
-        'wfour' => ['-DCHECK_HISTORY' '-DCHECK_STAGED' '-DHISTORY_WIDTH=32' '-DCHECK_EARLY']
-        'vxor' | 'vshort' | 'earlytage' | 'ahead' | 'cpage' | 'apage' => ['-DCHECK_HISTORY' '-DCHECK_SPEC' '-DCHECK_STAGED' '-DHISTORY_WIDTH=32' '-DCHECK_EARLY']
-        'v16' | 'v32' | 'vboth' | 'early8' => ['-DCHECK_HISTORY' '-DCHECK_STAGED' '-DHISTORY_WIDTH=8' '-DCHECK_EARLY']
-        'filltage' | 'staged' | 'stage8' => ['-DCHECK_HISTORY' '-DCHECK_SPEC' '-DCHECK_STAGED' '-DHISTORY_WIDTH=32']
-        'fast8' => ['-DCHECK_HISTORY' '-DCHECK_STAGED' '-DHISTORY_WIDTH=4']
-        'base16t' | 'pair32t' | 'midtage' | 'compact' | 'compact2' => ['-DCHECK_HISTORY' '-DCHECK_STAGED' '-DHISTORY_WIDTH=8']
-        _ => []
-    }
+    let flags = if $name == 'a0' { ['-DBASELINE'] } else { checks $rtl $isa }
 
     let log = $dir | path join compile.log
     cd $rtl
@@ -34,4 +39,5 @@ export def main [rtl: path, name: string, isa: string, --out: path = 'build/cont
         error make {msg: $'Incomplete control run ($name)'}
     }
     ^diff -u ../expected.txt outputs.txt
+    $isa | save --force isa
 }

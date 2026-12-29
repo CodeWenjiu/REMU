@@ -40,5 +40,5 @@ def main [
   }
 
   let sta_log = $synth_dir | path join "sta.log"
-  ^sh -c $"iEDA -script ($sta_dir)/sta.tcl ($sdc_file) ($netlist_v) ($design) ($pdk) 2>&1 | tee ($sta_log)"
+  ^iEDA -script ($sta_dir | path join sta.tcl) $sdc_file $netlist_v $design $pdk out+err>| tee { save --raw --force $sta_log }
 }

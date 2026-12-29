@@ -21,12 +21,12 @@ fn cache(access: CacheAccess) -> CacheConfig {
 fn tile(cached: bool, tcm: bool) -> SimTile {
     SimTile {
         core: CoreConfig {
-            xlen: Xlen::Rv32,
+            isa: rtl_core::Isa {
+                has_m: true,
+                ..rtl_core::Isa::i(Xlen::Rv32)
+            },
             reset_pc: BASE,
-            has_m: true,
             policy: rtl_core::CorePolicy::BASELINE,
-            has_c: false,
-            has_f: false,
         },
         clock_hz: 50_000_000,
         icache: cached.then(|| cache(CacheAccess::ReadOnly)),
@@ -120,12 +120,12 @@ fn sim_tile_lowers_platform_devices_and_shares_dpi_symbols() {
 fn sim_tile_lowers_rv64_without_cache() {
     let sim = SimTile {
         core: CoreConfig {
-            xlen: Xlen::Rv64,
+            isa: rtl_core::Isa {
+                has_m: true,
+                ..rtl_core::Isa::i(Xlen::Rv64)
+            },
             reset_pc: BASE,
-            has_m: true,
             policy: rtl_core::CorePolicy::BASELINE,
-            has_c: false,
-            has_f: false,
         },
         clock_hz: 50_000_000,
         icache: None,
