@@ -23,9 +23,9 @@ interface! {
     }
 }
 
-pub struct Core(pub CoreConfig);
+pub struct Core<'a>(pub CoreConfig, pub &'a [AddrRange]);
 
-impl Generator for Core {
+impl Generator for Core<'_> {
     const NAME: &'static str = "Core";
     type Io<'a> = CoreIo<'a>;
 
@@ -34,23 +34,10 @@ impl Generator for Core {
     }
 
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
-        self.build(c, io, &rtl_platform::mmio_ranges(false));
-    }
-}
-
-impl Core {
-    pub fn define_with_mmio<'a>(
-        &self,
-        c: &'a Circuit,
-        ranges: &[AddrRange],
-    ) -> nzea::Definition<'a> {
-        self.define_with(c, |child, io| self.build(child, io, ranges))
-    }
-
-    fn build<'a>(&self, c: &'a Circuit, io: CoreIo<'a>, ranges: &[AddrRange]) {
-        let front = Front(self.0).instantiate(c);
-        let middle = Middle(self.0).instantiate(c);
-        let back = Back(self.0, ranges).instantiate(c);
+        let Self(cfg, ranges) = *self;
+        let front = Front(cfg).instantiate(c);
+        let middle = Middle(cfg).instantiate(c);
+        let back = Back(cfg, ranges).instantiate(c);
         let flush = middle.backend.flush;
         let redirect = signals::Flush {
             valid: flush.valid | back.redirect.valid,
@@ -71,6 +58,7 @@ impl Core {
             io.dbus := Buffer::rw(Skid) := back.dbus;
             io.commit_msg := middle.commit;
             io.trap_report := middle.trap_report;
+            io.fp_trace := middle.fp_trace;
         }
         stats! {
             core.fetch("Instruction fetch") {
@@ -80,11 +68,6 @@ impl Core {
                 ibus_req_idle("cycles without a fetch request") => io.ibus.req.idle(),
                 fetch_fire("instructions delivered to the middle") => front.out.fire(),
             }
-        }
-        match (io.fp_trace, middle.fp_trace) {
-            (Some(dst), Some(src)) => dst.connect(src),
-            (None, None) => {}
-            _ => unreachable!(),
         }
     }
 }
@@ -115,15 +98,13 @@ impl Generator for NzeaCore {
     }
 
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
-        let core = Core(self.0).instantiate(c);
-        core.irq.connect(io.irq);
-        io.ibus.connect(core.ibus);
-        io.dbus.connect(core.dbus);
-        io.commit_msg.connect(core.commit_msg);
-        match (io.fp_trace, core.fp_trace) {
-            (Some(dst), Some(src)) => dst.connect(src),
-            (None, None) => {}
-            _ => unreachable!(),
+        let core = Core(self.0, &rtl_platform::mmio_ranges(false)).instantiate(c);
+        link! {
+            core.irq := io.irq;
+            io.ibus := core.ibus;
+            io.dbus := core.dbus;
+            io.commit_msg := core.commit_msg;
+            io.fp_trace := core.fp_trace;
         }
     }
 }

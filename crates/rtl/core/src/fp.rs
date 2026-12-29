@@ -11,7 +11,9 @@ pub const OP_FSW: u32 = 25;
 
 interface! {
     pub struct FpIssueIo() {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n as "resetN": Input(Bool),
         flush: Input(Bool),
         valid: Input(Bool),

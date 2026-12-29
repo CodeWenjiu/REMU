@@ -4,9 +4,9 @@ use crate::{
     signals::{Decoded, Offer},
 };
 use nzea::{
-    Domain,
+    Domain, Interface,
     Type::{Bool, UInt},
-    Value, mux_1h, mux_tree, when,
+    Value, link, mux_1h, mux_tree, when,
 };
 use rtl_common::stat::stats;
 
@@ -174,7 +174,7 @@ pub(super) fn assemble<'a>(
     };
 
     let (permitted, sources) = if let Some(fp_ctx) = csr.fp {
-        let fp_inst = FpIssueIo::instance(&c.instance("fp", &fp::define(c, policy.pipelined_fpu)));
+        let fp_inst = FpIssueIo::instantiate_named(c, "fp", &fp::define(c, policy.pipelined_fpu));
         let commit = wb.valid;
         let outstanding = domain.reg_init(c.uint(0, 5));
         let zero5 = c.uint(0, 5);
@@ -183,24 +183,20 @@ pub(super) fn assemble<'a>(
         let offer_busy = (0..offer_count).fold(c.uint(0, 1), |busy, i| {
             busy | Offer::bind(offers.index(i)).valid
         });
-        fp_inst.clock.connect(io.clock);
-        fp_inst.reset_n.connect(io.reset_n);
-        fp_inst.flush.connect(csr.flush_valid);
-        fp_inst.valid.connect(valid);
-        fp_inst.drained.connect(drained);
-        fp_inst.csr_busy.connect(offer_busy);
-        fp_inst.commit.connect(commit);
-        fp_inst.enabled.connect(csr.fp_enabled.unwrap());
-        fp_inst.outstanding.connect(outstanding);
-        fp_inst
-            .op
-            .connect(idis.fp_op.expect("floating-point operation"));
-        fp_inst
-            .inst
-            .connect(idis.fp_inst.expect("floating-point instruction"));
-        fp_inst.rs1.connect(rs1.data);
-        fp_inst.csr_source.connect(src_a);
-        fp_inst.wb.connect(wb.bits.data);
+        link! {
+            fp_inst.flush := csr.flush_valid;
+            fp_inst.valid := valid;
+            fp_inst.drained := drained;
+            fp_inst.csr_busy := offer_busy;
+            fp_inst.commit := commit;
+            fp_inst.enabled := csr.fp_enabled.expect("floating-point status");
+            fp_inst.outstanding := outstanding;
+            fp_inst.op := idis.fp_op.expect("floating-point operation");
+            fp_inst.inst := idis.fp_inst.expect("floating-point instruction");
+            fp_inst.rs1 := rs1.data;
+            fp_inst.csr_source := src_a;
+            fp_inst.wb := wb.bits.data;
+        }
         let ready = moved_ready & operands_ready & fp_inst.ready;
         let issued = valid & ready;
         fp_inst.issue.connect(issued);

@@ -119,8 +119,7 @@ pub(super) fn track<'a>(
     let decoded = if ibuf_depth == 0 {
         domain.reg_enable(snapshot, accept)
     } else {
-        super::ring(
-            domain,
+        super::buffer::ring(
             "decodedEvidence",
             (ibuf_depth + 2).next_power_of_two(),
             flush,

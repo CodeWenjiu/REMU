@@ -48,7 +48,7 @@ fn decode_fp_instructions() {
 #[test]
 fn non_f_core_omits_fp_trace() {
     let cfg = config(false);
-    let design = Core(cfg).elaborate();
+    let design = Core(cfg, &rtl_platform::mmio_ranges(false)).elaborate();
     assert!(design.verify());
     let dir = nzea_test::lower(&design, Core::NAME);
     let rtl = std::fs::read_to_string(dir.path().join("design.sv")).unwrap();
@@ -93,7 +93,7 @@ fn pipelined_fp_preserves_retirement_and_exceptions() {
 }
 
 fn check_fp_trace(cfg: CoreConfig) {
-    let design = Core(cfg).elaborate();
+    let design = Core(cfg, &rtl_platform::mmio_ranges(false)).elaborate();
     assert!(design.verify());
     let dir = nzea_test::lower(&design, Core::NAME);
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/fp/hardfloat.nu");

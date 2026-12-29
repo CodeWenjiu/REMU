@@ -26,6 +26,17 @@ impl<T: Copy> Endpoint for BundleView<'_, T> {
     }
 }
 
+impl<E: Endpoint> Endpoint for Option<E> {
+    fn to(self, target: Self) {
+        match (self, target) {
+            (Some(source), Some(target)) => source.to(target),
+            (None, None) => {}
+            (None, Some(_)) => panic!("optional link is missing its source"),
+            (Some(_), None) => panic!("optional link is missing its target"),
+        }
+    }
+}
+
 pub struct Endpoints<E> {
     pub source: E,
     pub target: E,

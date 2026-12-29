@@ -321,6 +321,8 @@ Each circuit owns its domain stack. Keep the guard in a named binding such as `_
 
 `c.domain(clock, reset)` takes an active-high reset. For an active-low input use `c.domain_with_polarity(clock, reset_n, ResetPolarity::ActiveLow)`. `domain.reset()` always returns the active-high signal. Automatic polarity conversion requires a synchronous `Bool` or `UInt(1)`. Active-high `AsyncReset` and `Reset` inputs require the same reset type in both domains. Clock-domain crossings still need explicit logic.
 
+Import `nzea::Interface` to use the same domain rules inside a custom `c.define` builder. Bind its ports with `let (io, _guard) = Io::bind_in_domain(child);` and keep the guard alive while building the body. In the parent, `Io::instantiate_named(c, name, &definition)` connects the marked ports to the current domain.
+
 For manual wiring use `Io::instance(&c.instance(name, &definition))`. For an explicit clock use `c.reg_with_clock(ty, clock)`. For an explicit reset use `c.domain(clock, reset).reg_init(initial)`. Memory contents have no reset initialization.
 
 ```rust
@@ -402,8 +404,8 @@ assert!(ForwardIo::bind(&circuit).trace.is_none());
 - `generator.ports()` calls `validate_parameters()` before constructing the interface. `elaborate()` builds a standalone circuit and passes its bound IO to `architecture`.
 - `generator.instantiate(parent)` defines a child and returns its typed IO. The instance name comes from `Generator::NAME` in ASCII lowercase. Within one parent, repeated instances of `Forward` get the first available names `forward`, `forward_1`, `forward_2` and so on.
 - Use `generator.instantiate_named(parent, "child")` when a testbench or a constraint needs a particular hierarchy path. Both forms connect marked clock and reset inputs. Choose a unique SystemVerilog identifier within the parent. CIRCT can rename a reserved word during lowering, leaving the trace metadata with the original spelling.
-- Each call builds a fresh definition. Repeated definition names get numeric suffixes across the design, so generators with different parameters can share a base name. For external modules the suffix applies only to the FIRRTL symbol. The Verilog `defname` stays unchanged. To reuse one definition, call `let def = generator.define(parent)` once and use `ForwardIo::instance(&parent.instance("child", &def))` for each name, wiring the clock and reset manually.
-- `define_with(parent, |child, io| ...)` lets a child use additional build context with the same validated ports. Override `definition_name` when parameters determine the module name. See [Core](../../rtl/core/src/core.rs) and [LocalRam](../../rtl/device/src/local_ram.rs).
+- Each call builds a fresh definition. Repeated definition names get numeric suffixes across the design, so generators with different parameters can share a base name. For external modules the suffix applies only to the FIRRTL symbol. The Verilog `defname` stays unchanged. To reuse one definition, import `nzea::Interface`, call `let def = generator.define(parent);` once and use `ForwardIo::instantiate_named(parent, "child", &def)` for each instance.
+- `define_with(parent, |child, io| ...)` lets a child use additional build context with the same validated ports. Override `definition_name` when parameters determine the module name, as in [LocalRam](../../rtl/device/src/local_ram.rs).
 
 The macro rejects ports without a direction.
 
@@ -508,6 +510,8 @@ fn inspect(io: FetchIo<'_>) {
 ### Chaining connections
 
 Read `link!` from the source on the right to the target on the left. Each statement evaluates the source, the adapter expressions in traversal order, and the target once. Statements run in source order. A direct link uses the same connection as `target.connect(source)`, including the reverse paths of a bundle.
+
+A direct link also accepts two optional endpoints of the same type. For example, `link!(io.fp_trace := core.fp_trace)` connects the protocol when both ports exist and emits nothing when both are absent. A missing endpoint on just one side fails elaboration. Handle intentional differences explicitly.
 
 ```rust
 use nzea::{Adapter, Circuit, Endpoint, Endpoints, Port::{Input, Output}, Type::UInt, Value, link};

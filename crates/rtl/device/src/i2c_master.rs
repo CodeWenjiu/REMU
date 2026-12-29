@@ -72,7 +72,9 @@ bundle! {
 
 interface! {
     pub struct I2cMasterIo(p: I2cMasterParameter) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
         bus: Input(LiteBus(LiteBusShape::new(p.width, p.user_width, p.id_width, true))),
         boundary: Output(I2cPins()),
@@ -124,7 +126,7 @@ impl Generator for I2cMaster {
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
         let LiteBus { req, resp } = *io.bus;
-        let domain = c.domain(io.clock, !io.reset_n);
+        let domain = c.current_domain();
         let width = p.width;
         let bit_period = p.clock_hz / p.bit_hz;
         let period_bits = ceil_log2(bit_period);

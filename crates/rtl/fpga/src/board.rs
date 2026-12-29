@@ -7,9 +7,8 @@ use super::{
 use nzea::{
     Circuit, Generator, Port,
     Type::{Bool, Clock, UInt},
-    Value,
+    Value, link,
 };
-use rtl_common::fabric::connect_master_to_slave;
 use rtl_core::CoreConfig;
 use rtl_tile::{Memory, NzeaTile, NzeaTileIo, TileExternalRamIo};
 
@@ -133,13 +132,11 @@ impl Generator for BoardLogic {
         path.far_clock.connect(ddr_clock);
         path.far_reset_n.connect(ddr_n);
         path.core_held.connect(!core_n);
-        connect_master_to_slave(
-            TileExternalRamIo::instance(&tile_instance).ram,
-            path.core,
-            true,
-        );
-        connect_master_to_slave(boot.load, path.load, true);
-        connect_master_to_slave(path.ddr, ddr.bus, true);
+        link! {
+            path.core := TileExternalRamIo::instance(&tile_instance).ram;
+            path.load := boot.load;
+            ddr.bus := path.ddr;
+        }
         let blink = Blinkers.instantiate(c);
         blink.clock50.connect(io.clk50);
         let board50_n = sync("board50Sync", io.clk50, button);

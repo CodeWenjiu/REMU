@@ -36,6 +36,20 @@ pub trait Interface<'a>: Sized {
     fn bind(c: &'a Circuit) -> Self;
     fn instance(instance: &Instance<'a>) -> Self;
 
+    #[must_use = "keep the returned guard alive while building the module"]
+    fn bind_in_domain(c: &'a Circuit) -> (Self, Option<DomainGuard<'a>>) {
+        let io = Self::bind(c);
+        let guard = io.domain().map(|domain| c.enter_domain(domain));
+        (io, guard)
+    }
+
+    #[track_caller]
+    fn instantiate_named(parent: &'a Circuit, name: &str, definition: &Definition<'_>) -> Self {
+        let io = Self::instance(&parent.instance(name, definition));
+        io.connect_domain(parent);
+        io
+    }
+
     fn domain_ports(&self) -> Option<DomainPorts<'a>> {
         None
     }
@@ -58,12 +72,6 @@ pub trait Interface<'a>: Sized {
                 .connect(ports.clock, ports.reset, ports.polarity);
         }
     }
-}
-
-fn build_in_domain<'a, I: Interface<'a>>(c: &'a Circuit, build: impl FnOnce(&'a Circuit, I)) {
-    let io = I::bind(c);
-    let _guard = io.domain().map(|domain| c.enter_domain(domain));
-    build(c, io);
 }
 
 pub trait Generator {
@@ -92,7 +100,10 @@ pub trait Generator {
 
     fn elaborate(&self) -> Circuit {
         let c = Circuit::with_ports(&self.definition_name(), &self.ports());
-        build_in_domain(&c, |c, io| self.architecture(c, io));
+        {
+            let (io, _guard) = Self::Io::bind_in_domain(&c);
+            self.architecture(&c, io);
+        }
         c
     }
 
@@ -106,7 +117,8 @@ pub trait Generator {
         build: impl for<'b> FnOnce(&'b Circuit, Self::Io<'b>),
     ) -> Definition<'a> {
         parent.define(&self.definition_name(), &self.ports(), |c| {
-            build_in_domain(c, build)
+            let (io, _guard) = Self::Io::bind_in_domain(c);
+            build(c, io);
         })
     }
 
@@ -118,9 +130,7 @@ pub trait Generator {
 
     #[track_caller]
     fn instantiate_named<'a>(&self, parent: &'a Circuit, name: &str) -> Self::Io<'a> {
-        let io = Self::Io::instance(&parent.instance(name, &self.define(parent)));
-        io.connect_domain(parent);
-        io
+        Self::Io::instantiate_named(parent, name, &self.define(parent))
     }
 }
 

@@ -1,10 +1,32 @@
-use super::{MulStyle, div::DivIo, mul::MulIo};
+use super::MulStyle;
 use nzea::{
     Domain,
-    Type::{Bool, UInt},
-    Value, bundle,
+    Type::{Bool, Clock, UInt},
+    Value, bundle, interface, link,
 };
 use rtl_common::stat::stats;
+
+bundle! {
+    pub struct LongInput(width: u32, op_width: u32) {
+        a: UInt(width),
+        b: UInt(width),
+        op: UInt(op_width),
+    }
+}
+
+interface! {
+    pub struct LongUnitIo(width: u32, op_width: u32) {
+        #[clock]
+        clock: Input(Clock),
+        #[reset(active_low)]
+        reset_n: Input(Bool),
+        start: Input(Bool),
+        kill: Input(Bool),
+        input: Input(LongInput(width, op_width)),
+        done: Output(Bool),
+        data: Output(UInt(width)),
+    }
+}
 
 bundle! {
     pub struct LongResult(width: u32, depth: u32) {
@@ -28,8 +50,8 @@ pub(super) fn schedule<'a>(
     domain: Domain<'a>,
     port: LongPort<'a>,
     style: MulStyle,
-    mul: MulIo<'a>,
-    div: DivIo<'a>,
+    mul: LongUnitIo<'a>,
+    div: LongUnitIo<'a>,
     mul_sel: Value<'a>,
     div_sel: Value<'a>,
 ) {
@@ -51,11 +73,13 @@ pub(super) fn schedule<'a>(
     let pending = domain.reg_init(zero);
     let start_div = div_sel & launch & !div_busy;
     let div_tag = domain.reg_enable(tag, start_div);
-    mul.start.connect(start_mul);
-    div.start.connect(start_div);
-    mul.kill.connect(kill);
-    div.kill.connect(kill);
-    port.accepted.connect(start_mul | start_div);
+    link! {
+        mul.start := start_mul;
+        div.start := start_div;
+        mul.kill := kill;
+        div.kill := kill;
+        port.accepted := start_mul | start_div;
+    }
 
     // The multiplier cannot stall; Div retains its result until the next start.
     let div_ready = div.done | pending;

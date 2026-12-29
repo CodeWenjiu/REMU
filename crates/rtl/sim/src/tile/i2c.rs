@@ -1,5 +1,5 @@
 use crate::dpi_write_instance;
-use nzea::{Circuit, Definition, Type::Bool, Value, when};
+use nzea::{Circuit, Definition, Interface, Type::Bool, Value, when};
 use rtl_common::fabric::LiteBus;
 use rtl_device::{I2cMasterIo, I2cMasterParameter};
 
@@ -28,8 +28,8 @@ fn architecture(
     read_def: &Definition<'_>,
     write_def: &Definition<'_>,
 ) {
-    let io = I2cMasterIo::bind(c);
-    let domain = c.domain(io.clock, !io.reset_n);
+    let (io, _domain) = I2cMasterIo::bind_in_domain(c);
+    let domain = c.current_domain();
     let LiteBus { req, resp } = *io.bus;
 
     let bit_period = parameter.clock_hz / parameter.bit_hz;
@@ -199,9 +199,7 @@ fn architecture(
             ("frames", fire, "frames started (one access each)"),
             ("busy", busy, "cycles the wire is held by a frame"),
         ] {
-            stats
-                .stat(c, io.clock, io.reset_n, name, &region, doc)
-                .inc(event);
+            stats.count(name, event, &region, doc);
         }
     }
     when!(fire => {

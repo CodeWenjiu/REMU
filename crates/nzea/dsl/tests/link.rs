@@ -4,11 +4,53 @@ use nzea::{
     Adapter, Circuit, Endpoint, Endpoints,
     Port::{Input, Output},
     Type::UInt,
-    Value, link,
+    Value, interface, link,
 };
 
 struct Invert;
 struct Mask(u64);
+
+interface! {
+    struct OptionalIo(has_source: bool, has_target: bool) {
+        #[when(has_source)]
+        source: Input(Decoupled(UInt(8))),
+        #[when(has_target)]
+        target: Output(Decoupled(UInt(8))),
+    }
+}
+
+fn optional_link(has_source: bool, has_target: bool) -> Circuit {
+    let c = Circuit::with_ports("Optional", &OptionalIo::ports(has_source, has_target));
+    let io = OptionalIo::bind(&c);
+    link!(io.target := io.source);
+    c
+}
+
+#[test]
+fn optional_link_connects_both_directions_or_omits_the_protocol() {
+    for present in [false, true] {
+        let expected = Circuit::with_ports("Optional", &OptionalIo::ports(present, present));
+        let io = OptionalIo::bind(&expected);
+        if present {
+            io.target.unwrap().connect(io.source.unwrap());
+        }
+        let c = optional_link(present, present);
+        assert_eq!(c.mlir(), expected.mlir());
+        nzea_test::lower(&c, "Optional");
+    }
+}
+
+#[test]
+#[should_panic(expected = "optional link is missing its source")]
+fn optional_link_requires_a_matching_source() {
+    optional_link(false, true);
+}
+
+#[test]
+#[should_panic(expected = "optional link is missing its target")]
+fn optional_link_requires_a_matching_target() {
+    optional_link(true, false);
+}
 
 impl<'a> Adapter<Value<'a>> for Invert {
     fn adapt(self, input: Value<'a>, _: &Endpoints<Value<'a>>) -> Value<'a> {

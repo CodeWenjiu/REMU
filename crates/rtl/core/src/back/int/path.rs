@@ -1,8 +1,11 @@
 use super::{
     Alu, AluStyle, Bru, BruOp, Sysu, SysuOp,
+    alu::AluInput,
+    bru::BruInput,
     div::Div,
+    long::LongInput,
     mul::Mul,
-    sysu::{CSR_WIDTH, SysuIo},
+    sysu::{CSR_WIDTH, SysuInput, SysuIo},
 };
 use crate::{CoreConfig, CorePolicy, Xlen, signals};
 use nzea::{
@@ -117,36 +120,33 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     };
     let fall = (pc + step).bits(width - 1, 0);
     let early = shape.xlen == Xlen::Rv32 && shape.policy.alu == AluStyle::Carry;
-    let unit = Alu(shape.xlen).with_style(shape.policy.alu);
-    let alu = unit.instantiate(c);
-    let alu_in = alu.input;
+    let alu = Alu(shape.xlen).with_style(shape.policy.alu).instantiate(c);
     let alu_op = op.bits(payload - 1, 0);
     // Clearing the RV32 opcode suppresses data without suppressing the JALR adder.
-    alu_in.op.connect(if early {
+    let alu_op = if early {
         is_alu.mux(alu_op, c.uint(0, payload))
     } else {
         alu_op
-    });
-    alu_in.a.connect(a);
-    alu_in.b.connect(b);
+    };
+    (*alu.input).connect(AluInput { op: alu_op, a, b });
 
     let bru = Bru(shape.xlen).instantiate(c);
-    let bru_in = bru.input;
-    bru_in.op.connect(op.bits(BruOp::WIDTH - 1, 0));
-    bru_in.base.connect(pc);
-    bru_in.offset.connect(b);
-    bru_in.rs1.connect(a);
-    bru_in.rs2.connect(src.index(2));
-    bru_in.predicted.connect(predicted);
-    bru_in.fall_through.connect(fall);
-    bru_in
-        .fall_mismatch
-        .connect(!sum_matches("fallMatch", pc, step, predicted, 0));
-    bru_in.jalr_sum.connect(alu.sum);
+    let bru_op = op.bits(BruOp::WIDTH - 1, 0);
+    (*bru.input).connect(BruInput {
+        op: bru_op,
+        base: pc,
+        offset: b,
+        rs1: a,
+        rs2: src.index(2),
+        predicted,
+        fall_through: fall,
+        fall_mismatch: !sum_matches("fallMatch", pc, step, predicted, 0),
+        jalr_sum: alu.sum,
+    });
     io.redirect.valid.connect(resolved & bru.mispredict);
     io.redirect.next_pc.connect(bru.next_pc);
-    let jal = BruOp::Jal.is_set(bru_in.op);
-    let jalr = BruOp::Jalr.is_set(bru_in.op);
+    let jal = BruOp::Jal.is_set(bru_op);
+    let jalr = BruOp::Jalr.is_set(bru_op);
     let rd = slot.rd_index;
     let push = (jal | jalr) & (rd.eq_uint(1) | rd.eq_uint(5));
     let pop = jalr & slot.jalr_pop;
@@ -205,32 +205,27 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
 
     let sysu = SysuIo::instance(&c.instance("sysu", &Sysu(shape.xlen).define_for(c, shape.has_f)));
     let sys_op = op.bits(SysuOp::WIDTH - 1, 0);
-    let sys_in = sysu.input;
-    sys_in.op.connect(sys_op);
-    sys_in.rs1.connect(a);
-    sys_in.old.connect(b);
-    sys_in.csr_type.connect(csr);
+    (*sysu.input).connect(SysuInput {
+        op: sys_op,
+        rs1: a,
+        old: b,
+        csr_type: csr,
+    });
     let fence = is_sysu & sys_op.eq_uint(SysuOp::Fence as u64);
 
     let zero = c.uint(0, width);
     let zero_bit = c.uint(0, 1);
     let one_bit = c.uint(1, 1);
     let (serial_done, mul_data, div_data) = if shape.has_m {
-        let mul_unit = Mul(shape.xlen, shape.policy.mul);
-        let mul_op_width = mul_unit.op_width();
-        let mul = mul_unit.instantiate(c);
-        let mul_in = mul.input;
-        mul_in.a.connect(a);
-        mul_in.b.connect(b);
-        mul_in.op.connect(op.bits(mul_op_width - 1, 0));
-
-        let div_unit = Div(shape.xlen, shape.policy.div);
-        let div_op_width = div_unit.op_width();
-        let div = div_unit.instantiate(c);
-        let div_in = div.input;
-        div_in.a.connect(a);
-        div_in.b.connect(b);
-        div_in.op.connect(op.bits(div_op_width - 1, 0));
+        let mul = Mul(shape.xlen, shape.policy.mul).instantiate(c);
+        let div = Div(shape.xlen, shape.policy.div).instantiate(c);
+        for input in [*mul.input, *div.input] {
+            input.connect(LongInput {
+                a,
+                b,
+                op: op.bits(input.op.width() - 1, 0),
+            });
+        }
 
         let mul_sel = issue_valid & is_mul;
         let div_sel = issue_valid & is_div;

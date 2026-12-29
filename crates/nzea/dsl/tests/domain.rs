@@ -1,7 +1,7 @@
 use nzea::{
-    Circuit, Generator, Port, ResetPolarity,
+    Circuit, Generator, Interface, Port, ResetPolarity,
     Type::{AsyncReset, Bool, Clock},
-    interface,
+    interface, link,
 };
 use nzea_test::{lower, simulate};
 
@@ -72,8 +72,35 @@ fn nested_instances_follow_the_selected_clock_and_reset_polarity() {
     let instances = &trace.modules["Pair"].instances;
     assert_eq!(instances["sample"], "Sample");
     assert_eq!(instances["sample_1"], "Sample_1");
+    check_pair(&c);
+}
+
+#[test]
+fn shared_definition_uses_the_domain_of_each_instance() {
+    let c = Circuit::with_ports("Pair", &PairIo::ports());
+    {
+        let (io, _guard) = PairIo::bind_in_domain(&c);
+        let def = Sample.define(&c);
+        let alt = c.domain_with_polarity(io.alt_clock, io.alt_reset_n, ResetPolarity::ActiveLow);
+        let secondary = c.with_domain(alt, || SampleIo::instantiate_named(&c, "second", &def));
+        let primary = SampleIo::instantiate_named(&c, "first", &def);
+        link! {
+            primary.data := io.data;
+            secondary.data := io.data;
+            io.primary := primary.out;
+            io.secondary := secondary.out;
+        }
+    }
+    let trace = c.trace();
+    let instances = &trace.modules["Pair"].instances;
+    assert_eq!(instances["first"], "Sample");
+    assert_eq!(instances["second"], "Sample");
+    check_pair(&c);
+}
+
+fn check_pair(c: &Circuit) {
     simulate(
-        &c,
+        c,
         "Pair",
         r#"
 module tb;

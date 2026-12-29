@@ -28,6 +28,21 @@ impl StatEvent for Value<'_> {
     }
 }
 
+struct Sample<'a>(Value<'a>);
+
+pub fn sample(value: Value<'_>) -> impl StatEvent {
+    Sample(value)
+}
+
+impl StatEvent for Sample<'_> {
+    fn record(self, scope: &StatScope, region: &StatRegion, name: &str, doc: &str) {
+        let c = self.0.circuit();
+        scope
+            .counter_in_domain(c, name, region, doc)
+            .set(c.uint(1, 1), self.0);
+    }
+}
+
 struct Channel<'a> {
     fire: Value<'a>,
     stall: Value<'a>,

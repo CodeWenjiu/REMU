@@ -1,14 +1,17 @@
+use bus::{BusDpiDevice, IbusDpiDevice};
 use nzea::{
     Circuit, Definition, Generator,
     Type::{Bool, Clock, UInt},
-    Value, interface, link, mux_case, when,
+    Value, interface, link, when,
 };
-use rtl_common::fabric::{LiteBus, LiteBusShape};
-use rtl_core::{Core, CoreConfig, CoreIo, signals};
+use rtl_core::{Core, CoreConfig, signals};
 use rtl_device::{BenchTimer, Clint};
 
+mod bus;
+mod delay;
 mod subject;
 mod tile;
+pub use delay::{LiteBusDelay, LiteBusDelayIo};
 pub use subject::{subject_designs, subject_dpi_sources};
 pub use tile::SimTile;
 
@@ -48,37 +51,18 @@ impl Generator for SimCore {
         self.core
     }
 
-    #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.core.width();
-        let reset_n = c.current_domain().reset_n();
-
-        let core = CoreIo::instance(&c.instance(
-            "core",
-            &Core(self.core).define_with_mmio(c, &rtl_platform::mmio_ranges(true)),
-        ));
-        match (io.fp_trace, core.fp_trace) {
-            (Some(output), Some(trace)) => output.connect(trace),
-            (None, None) => {}
-            _ => unreachable!(),
-        }
-        core.clock.connect(io.clock);
-        core.reset_n.connect(reset_n);
-
+        let core = Core(self.core, &rtl_platform::mmio_ranges(true)).instantiate(c);
         let ibus = IbusDpiDevice::new(width, IBUS_USER, BUS_ID).instantiate_named(c, "ibus");
-        ibus.clock.connect(io.clock);
-        ibus.reset_n.connect(reset_n);
-        link!(ibus.bus := core.ibus);
-
         let dbus_dev = BusDpiDevice::new(width, DBUS_USER, BUS_ID).instantiate_named(c, "dbus");
-        dbus_dev.clock.connect(io.clock);
-        dbus_dev.reset_n.connect(reset_n);
-
         let debugger = Debugger(width).instantiate(c);
-        debugger.clock.connect(io.clock);
-        debugger.reset_n.connect(reset_n);
-        debugger.trace.connect(core.commit_msg);
-        debugger.trap.connect(core.trap_report);
+        link! {
+            io.fp_trace := core.fp_trace;
+            ibus.bus := core.ibus;
+            debugger.trace := core.commit_msg;
+            debugger.trap := core.trap_report;
+        }
 
         let timer = BenchTimer::new(
             width,
@@ -107,211 +91,7 @@ impl Generator for SimCore {
         core.irq.connect(irq);
         debugger.irq.connect(irq);
 
-        let core_bus = core.dbus;
-        let dev_bus = dbus_dev.bus;
-        let timer_bus = timer.bus;
-        let clint_bus = clint.bus;
-
-        let addr = core_bus.addr();
-        let timer_local = (addr - c.uint(rtl_platform::BENCH_TIMER_BASE, width)).bits(width - 1, 0);
-        let timer_select = timer_local.lt_uint(rtl_platform::BENCH_TIMER_SIZE);
-        let clint_local = (addr - c.uint(rtl_platform::CLINT_BASE, width)).bits(width - 1, 0);
-        let clint_select = clint_local.lt_uint(rtl_platform::CLINT_SIZE);
-
-        let domain = c.current_domain();
-        let pending = domain.reg_init(c.uint(0, 2));
-
-        timer_bus
-            .req
-            .valid
-            .connect(core_bus.req.valid & timer_select);
-        clint_bus
-            .req
-            .valid
-            .connect(core_bus.req.valid & clint_select);
-        dev_bus
-            .req
-            .valid
-            .connect(core_bus.req.valid & !timer_select & !clint_select);
-        for req in [timer_bus.req, clint_bus.req, dev_bus.req] {
-            req.bits.connect(core_bus.req.bits);
-        }
-
-        let req_ready = mux_case(
-            dev_bus.req.ready,
-            &[
-                (timer_select, timer_bus.req.ready),
-                (clint_select, clint_bus.req.ready),
-            ],
-        );
-        core_bus.req.ready.connect(req_ready);
-        let req_fire = core_bus.req.valid & req_ready;
-
-        timer_bus.resp.ready.connect(core_bus.resp.ready);
-        clint_bus.resp.ready.connect(core_bus.resp.ready);
-        dev_bus.resp.ready.connect(core_bus.resp.ready);
-
-        let pending_timer = pending.eq_uint(1);
-        let pending_clint = pending.eq_uint(2);
-        let resp_valid = mux_case(
-            dev_bus.resp.valid,
-            &[
-                (pending_timer, timer_bus.resp.valid),
-                (pending_clint, clint_bus.resp.valid),
-            ],
-        );
-        core_bus.resp.valid.connect(resp_valid);
-        core_bus.resp.bits.value().connect(mux_case(
-            dev_bus.resp.bits.value(),
-            &[
-                (pending_timer, timer_bus.resp.bits.value()),
-                (pending_clint, clint_bus.resp.bits.value()),
-            ],
-        ));
-
-        when!(resp_valid & core_bus.resp.ready => pending.connect(c.uint(0, 2)));
-        when!(req_fire => {
-            pending.connect(mux_case(
-                c.uint(0, 2),
-                &[(timer_select, c.uint(1, 2)), (clint_select, c.uint(2, 2))],
-            ));
-        });
-    }
-}
-
-#[derive(Clone, Copy)]
-struct IbusDpiDevice {
-    width: u32,
-    user_width: u32,
-    id_width: u32,
-}
-
-impl IbusDpiDevice {
-    fn new(width: u32, user_width: u32, id_width: u32) -> Self {
-        Self {
-            width,
-            user_width,
-            id_width,
-        }
-    }
-}
-
-interface! {
-    struct IbusDpiDeviceIo(w: u32, user: u32, id: u32) {
-        clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
-        bus: Input(LiteBus(LiteBusShape::new(w, user, id, false))),
-    }
-}
-
-impl Generator for IbusDpiDevice {
-    const NAME: &'static str = "IbusDpiDevice";
-    type Io<'a> = IbusDpiDeviceIo<'a>;
-
-    fn parameters(&self) -> (u32, u32, u32) {
-        (self.width, self.user_width, self.id_width)
-    }
-
-    #[nzea::named]
-    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
-        let width = self.width;
-        let domain = c.domain(io.clock, !io.reset_n);
-        let resp_valid = domain.reg_init(c.uint(0, 1));
-        let resp_data = domain.reg(UInt(width));
-        let resp_user = domain.reg(UInt(self.user_width));
-        let resp_id = domain.reg(UInt(self.id_width));
-        let bus = io.bus;
-        let advance = !resp_valid | bus.resp.ready;
-        let ready = (!resp_valid | advance) & io.reset_n;
-        bus.req.ready.connect(ready);
-        let fire = bus.req.valid & ready;
-        let rdata = dpi_read(c, "NzeaDpiIbusRead", width, fire, bus.addr());
-        when! {
-            fire => {
-                resp_valid.connect(c.uint(1, 1));
-                resp_data.connect(rdata);
-                resp_user.connect(bus.req_user());
-                resp_id.connect(bus.req_id());
-            }
-            resp_valid & advance => resp_valid.connect(c.uint(0, 1)),
-        }
-        bus.resp.valid.connect(resp_valid);
-        bus.resp_data().connect(resp_data);
-        bus.resp_user().connect(resp_user);
-        bus.resp_id().connect(resp_id);
-    }
-}
-
-#[derive(Clone, Copy)]
-struct BusDpiDevice {
-    width: u32,
-    user_width: u32,
-    id_width: u32,
-}
-
-impl BusDpiDevice {
-    fn new(width: u32, user_width: u32, id_width: u32) -> Self {
-        Self {
-            width,
-            user_width,
-            id_width,
-        }
-    }
-}
-
-interface! {
-    struct BusDpiDeviceIo(w: u32, user: u32, id: u32) {
-        clock: Input(Clock),
-        reset_n as "resetN": Input(Bool),
-        bus: Input(LiteBus(LiteBusShape::new(w, user, id, true))),
-    }
-}
-
-impl Generator for BusDpiDevice {
-    const NAME: &'static str = "BusDpiDevice";
-    type Io<'a> = BusDpiDeviceIo<'a>;
-
-    fn parameters(&self) -> (u32, u32, u32) {
-        (self.width, self.user_width, self.id_width)
-    }
-
-    #[nzea::named]
-    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
-        let width = self.width;
-        let domain = c.domain(io.clock, !io.reset_n);
-        let resp_valid = domain.reg_init(c.uint(0, 1));
-        let resp_data = domain.reg(UInt(width));
-        let resp_user = domain.reg(UInt(self.user_width));
-        let resp_id = domain.reg(UInt(self.id_width));
-        let bus = io.bus;
-        let advance = !resp_valid | bus.resp.ready;
-        let ready = (!resp_valid | advance) & io.reset_n;
-        bus.req.ready.connect(ready);
-        let fire = bus.req.valid & ready;
-        let is_read = !bus.wen();
-        let rdata = dpi_read(c, "NzeaDpiBusRead", width, fire & is_read, bus.addr());
-        dpi_write(
-            c,
-            width,
-            io.clock,
-            fire & bus.wen(),
-            bus.addr(),
-            bus.wdata(),
-            bus.wstrb().pad(32),
-        );
-        when! {
-            fire => {
-                resp_valid.connect(c.uint(1, 1));
-                resp_data.connect(is_read.mux(rdata, c.uint(0, width)));
-                resp_user.connect(bus.req_user());
-                resp_id.connect(bus.req_id());
-            }
-            resp_valid & advance => resp_valid.connect(c.uint(0, 1)),
-        }
-        bus.resp.valid.connect(resp_valid);
-        bus.resp_data().connect(resp_data);
-        bus.resp_user().connect(resp_user);
-        bus.resp_id().connect(resp_id);
+        bus::route_data(core.dbus, dbus_dev.bus, timer.bus, clint.bus);
     }
 }
 
@@ -320,7 +100,9 @@ struct Debugger(u32);
 
 interface! {
     struct DebuggerIo(w: u32) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
         trace: Input(Valid(signals::Commit(w))),
         irq: Input(UInt(32)),
@@ -339,8 +121,7 @@ impl Generator for Debugger {
     #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.0;
-        let domain = c.domain(io.clock, !io.reset_n);
-        let last_irq = domain.reg_init(c.uint(0, 32));
+        let last_irq = c.reg_init(c.uint(0, 32));
         let irq_changed = io.irq.neq(last_irq);
         when!(irq_changed => last_irq.connect(io.irq));
 
@@ -375,17 +156,6 @@ fn dpi_read_instance<'a>(
     instance.rdata
 }
 
-fn dpi_read<'a>(
-    c: &'a Circuit,
-    module: &str,
-    width: u32,
-    enable: Value<'a>,
-    addr: Value<'a>,
-) -> Value<'a> {
-    let definition = dpi_read_definition(c, module, width);
-    dpi_read_instance(c, &definition, enable, addr)
-}
-
 interface! {
     struct DpiWriteIo(width: u32) {
         clock: Input(Clock),
@@ -416,19 +186,6 @@ fn dpi_write_instance<'a>(
     instance.addr.connect(addr);
     instance.wdata.connect(wdata);
     instance.wstrb.connect(wstrb);
-}
-
-fn dpi_write<'a>(
-    c: &'a Circuit,
-    width: u32,
-    clock: Value<'a>,
-    enable: Value<'a>,
-    addr: Value<'a>,
-    wdata: Value<'a>,
-    wstrb: Value<'a>,
-) {
-    let definition = dpi_write_definition(c, width);
-    dpi_write_instance(c, &definition, clock, enable, addr, wdata, wstrb);
 }
 
 interface! {

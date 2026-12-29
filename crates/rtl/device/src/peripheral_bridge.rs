@@ -71,7 +71,9 @@ impl PeripheralBridgeParameter {
 
 interface! {
     pub struct PeripheralBridgeIo(p: PeripheralBridgeParameter) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
         bus: Input(LiteBus(LiteBusShape::with_data(
             p.width, p.width, p.user_width, p.id_width, true,
@@ -115,9 +117,6 @@ impl Generator for PeripheralBridge {
 
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let bus = PeripheralBus(self.0.bus_parameter()).instantiate_named(c, "bus");
-        bus.clock.connect(io.clock);
-        bus.reset_n.connect(io.reset_n);
-
-        rtl_common::fabric::connect_master_to_slave(io.bus, bus.bus, true);
+        bus.bus.connect(io.bus);
     }
 }

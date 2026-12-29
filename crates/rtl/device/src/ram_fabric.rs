@@ -4,7 +4,7 @@ use nzea::{
     bundle, interface, when,
 };
 use rtl_common::fabric::cdc::{LiteBusCdc, LiteBusCdcParameter};
-use rtl_common::fabric::{LiteBus, LiteBusShape, connect_decoupled};
+use rtl_common::fabric::{LiteBus, LiteBusShape};
 
 const SYNC_STAGES: u32 = 2;
 
@@ -194,7 +194,7 @@ impl Generator for RamFabricSlave {
         cdc_io.far_reset_n.connect(io.reset_n);
         let bus = io.bus;
         let near = cdc_io.near;
-        connect_decoupled(near.req.untyped(), bus.req.untyped());
+        near.req.connect(bus.req);
         // The RAM port presents the response one tile clock after capturing the CDC acknowledgement.
         let present = c.current_domain().reg_init(c.uint(0, 1));
         present.connect(near.resp.valid & !bus.resp.fire());

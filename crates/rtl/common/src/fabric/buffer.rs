@@ -1,4 +1,4 @@
-use super::bus::{LiteBus, LiteBusPort, connect_decoupled};
+use super::bus::{LiteBus, LiteBusPort};
 use nzea::{Adapter, Decoupled, Domain, Endpoints, Value, when};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,7 +53,7 @@ impl<'a> Buffer<'a> {
             far.req.untyped(),
         );
         if self.writable {
-            connect_decoupled(near.resp.untyped(), far.resp.untyped());
+            near.resp.connect(far.resp);
         } else {
             buffer_response(domain, far.resp.untyped(), near.resp.untyped());
         }

@@ -1,10 +1,16 @@
-use super::{predict::Bpu, reset_pc};
+mod correction;
+mod requests;
+
+use super::{history, predict::Bpu, reset_pc};
 use crate::{CoreConfig, signals};
+use correction::Correction;
 use nzea::{
-    Circuit, Domain, Generator,
+    Circuit, Generator,
     Type::{Bool, Clock, UInt},
-    Value, bundle, interface, when,
+    Value, bundle, interface, link, when,
 };
+use requests::{DEPTH, Requests, Word};
+use rtl_common::arith::add_wrap;
 use rtl_common::fabric::{LiteBus, LiteBusShape};
 
 bundle! {
@@ -43,205 +49,123 @@ impl Generator for Fetch {
         self.0
     }
 
-    #[nzea::named]
-    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
+    fn validate_parameters(&self) {
         if let Some(geometry) = self.0.policy.bpu {
             geometry.validate();
         }
-        let w = self.0.width();
-        let domain = c.current_domain();
-        let LiteBus { req, resp } = *io.ibus;
-        let out = io.out;
-        let fetched = out.bits;
-        let redirect = io.redirect.valid;
-        let pc = domain.reg_init(reset_pc(c, self.0));
-        let epoch = domain.reg_init(c.uint(0, 4));
-        let meta_pc = domain.reg(UInt(w).vector(4));
-
-        let head = domain.reg_init(c.uint(0, 2));
-        let tail = domain.reg_init(c.uint(0, 2));
-        let full = domain.reg_init(c.uint(0, 1));
-
-        let offset_bits = (w / 8).ilog2();
-        let addr = pc.bits(w - 1, offset_bits).cat(c.uint(0, offset_bits));
-        let config = self.0.policy.bpu.filter(|_| !self.0.has_c);
-        let early = config.is_some_and(|b| b.early_restart);
-        let correction = config
-            .filter(|b| b.staged || b.predecode != crate::Predecode::Off)
-            .map(|_| {
-                if early {
-                    (c.wire(Bool), c.wire(UInt(w)))
-                } else {
-                    (
-                        domain.reg_init_named("predecodeRedirect", c.uint(0, 1)),
-                        domain.reg(UInt(w)),
-                    )
-                }
-            });
-        let correcting = correction.map_or(c.uint(0, 1), |(valid, _)| valid);
-        let restart = redirect
-            | if early {
-                correcting & out.ready
-            } else {
-                correcting
-            };
-        let space = c.wire(Bool);
-        if config.is_none() {
-            space.connect(c.uint(1, 1));
-        }
-        req.valid
-            .connect(!full & space & if self.0.has_c { !redirect } else { !correcting });
-        req.bits.addr.connect(addr);
-        req.bits.user.connect(epoch);
-        req.bits.id.connect(c.uint(0, 1));
-        let advance = req.fire().node("advance");
-        let predict_advance = if early {
-            !full & space & req.ready
-        } else {
-            advance
-        };
-
-        let current = resp.bits.user.eq(epoch);
-        let resp_pc = meta_pc.at(head);
-        let data = resp.bits.data;
-        let inst = if w == 64 {
-            resp_pc.bit(2).mux(data.bits(63, 32), data.bits(31, 0))
-        } else {
-            data
-        };
-        let next_pc = c.wire(UInt(w));
-        let available = resp.valid & current & !redirect;
-        let pop = resp.fire() & current & !restart;
-        let predicted = if self.0.has_c {
-            self.halfwords(domain, io, resp_pc, inst, pop);
-            let aligned = pc.bits(w - 1, 2).cat(c.uint(0, 2));
-            (aligned + c.uint(4, w)).bits(w - 1, 0)
-        } else {
-            resp.ready.connect(out.ready);
-            out.valid.connect(if early {
-                available
-            } else {
-                available & !correcting
-            });
-            fetched.pc.connect(resp_pc);
-            fetched.inst.connect(inst);
-            fetched.is_rvc.connect(c.uint(0, 1));
-            let fall_through = (pc + c.uint(4, w)).bits(w - 1, 0);
-            match self.0.policy.bpu {
-                Some(geometry) => {
-                    let meta_next_pc = domain.reg(UInt(w).vector(4));
-                    let meta_pht = domain.reg(UInt(2).vector(4));
-                    let saved = meta_next_pc.at(head);
-                    fetched.pht_count.connect(meta_pht.at(head));
-
-                    let bpu = Bpu(self.0, geometry).instantiate(c);
-                    bpu.lookup_pc.connect(next_pc);
-                    bpu.fall_through.connect(fall_through);
-                    bpu.update.connect(io.feedback.bp_update);
-                    bpu.ras_clear.connect(io.ras_clear);
-                    bpu.advance.connect(predict_advance);
-                    let response = super::history::track(
-                        domain,
-                        geometry,
-                        self.0.policy.ibuf_depth,
-                        io,
-                        bpu,
-                        restart,
-                        saved,
-                    );
-                    space.connect(response.space);
-                    let corrected = if let Some((valid, address)) = correction {
-                        let (steer, target) = if geometry.predecode == crate::Predecode::Off {
-                            (response.change, response.target)
-                        } else {
-                            let (jump, dest) = super::jump::predecode(
-                                domain,
-                                geometry.predecode,
-                                inst,
-                                resp_pc,
-                                response.predicted,
-                                out.fire(),
-                                redirect,
-                            );
-                            if geometry.staged {
-                                (
-                                    jump | response.change,
-                                    inst.bits(6, 0).eq_uint(0x63).mux(response.target, dest),
-                                )
-                            } else {
-                                (jump, dest)
-                            }
-                        };
-                        valid.connect(if early {
-                            resp.valid & current & steer
-                        } else {
-                            out.fire() & steer
-                        });
-                        address.connect(target);
-                        steer.mux(target, saved)
-                    } else {
-                        saved
-                    };
-                    fetched.next_pc.connect(corrected);
-                    when!(advance => {
-                        meta_next_pc.at(tail).connect(bpu.pred_next_pc);
-                        meta_pht.at(tail).connect(bpu.pred_count);
-                    });
-                    bpu.pred_next_pc
-                }
-                None => {
-                    fetched
-                        .next_pc
-                        .connect((resp_pc + c.uint(4, w)).bits(w - 1, 0));
-                    fetched.pht_count.connect(c.uint(0, 2));
-                    fall_through
-                }
-            }
-        };
-        let step = predict_advance.mux(predicted, pc);
-        let selected = correction.map_or(step, |(valid, target)| valid.mux(target, step));
-        next_pc.connect(redirect.mux(io.redirect.next_pc, selected));
-        pc.connect(next_pc.dont_touch("nextPc"));
-
-        let one = c.uint(1, 1);
-        let next_tail = (tail + one).bits(1, 0);
-        when!(advance => {
-            meta_pc.at(tail).connect(pc);
-            tail.connect(next_tail);
-        });
-        when!(pop => head.connect((head + one).bits(1, 0)));
-        when! {
-            restart | pop => full.connect(c.uint(0, 1)),
-            advance => full.connect(next_tail.eq(head)),
-        }
-        when!(restart => {
-            epoch.connect((epoch + one).bits(3, 0));
-            head.connect(c.uint(0, 2));
-            tail.connect(c.uint(0, 2));
-        });
     }
+
+    #[nzea::named]
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
+        let pc = c.reg_init(reset_pc(c, self.0));
+        let next_pc = c.wire(pc.ty());
+        let restart = c.wire(Bool);
+        let requests = requests::fetch(io.ibus, pc, restart);
+
+        let step = if self.0.has_c {
+            self.halfwords(io, requests.word);
+            link! {
+                io.ibus.req.valid := requests.space & !io.redirect.valid;
+                restart := io.redirect.valid;
+            }
+            let aligned = pc.bits(pc.width() - 1, 2).cat(c.uint(0, 2));
+            requests.advance.mux(plus_four(aligned), pc)
+        } else {
+            self.words(io, requests, pc, next_pc, restart)
+        };
+
+        next_pc.connect(io.redirect.valid.mux(io.redirect.next_pc, step));
+        pc.connect(next_pc.dont_touch("nextPc"));
+    }
+}
+
+fn plus_four(pc: Value<'_>) -> Value<'_> {
+    add_wrap(pc, pc.uint_like(4), pc.width())
 }
 
 impl Fetch {
     #[nzea::named]
-    fn halfwords<'a>(
+    fn words<'a>(
         &self,
-        domain: Domain<'a>,
         io: FetchIo<'a>,
-        resp_pc: Value<'a>,
-        word: Value<'a>,
-        push: Value<'a>,
-    ) {
+        requests: Requests<'a>,
+        pc: Value<'a>,
+        next_pc: Value<'a>,
+        restart: Value<'a>,
+    ) -> Value<'a> {
+        let c = pc.circuit();
+        let word = requests.word;
+        let available = word.valid & !io.redirect.valid;
+        let fall_through = plus_four(pc);
+        link! {
+            io.ibus.resp.ready := io.out.ready;
+            io.out.bits.pc := word.pc;
+            io.out.bits.inst := word.inst;
+            io.out.bits.is_rvc := c.uint(0, 1);
+        }
+
+        let Some(cfg) = self.0.policy.bpu else {
+            link! {
+                io.ibus.req.valid := requests.space;
+                restart := io.redirect.valid;
+                io.out.valid := available;
+                io.out.bits.next_pc := plus_four(word.pc);
+                io.out.bits.pht_count := c.uint(0, 2);
+            }
+            return requests.advance.mux(fall_through, pc);
+        };
+
+        let correction = Correction::new(cfg, io, word.valid);
+        let bpu = Bpu(self.0, cfg).instantiate(c);
+        link! {
+            bpu.lookup_pc := next_pc;
+            bpu.fall_through := fall_through;
+            bpu.update := io.feedback.bp_update;
+            bpu.ras_clear := io.ras_clear;
+        }
+        let meta_next_pc = c.reg(pc.ty().vector(DEPTH));
+        let meta_pht = c.reg(UInt(2).vector(DEPTH));
+        let saved = requests.track(meta_next_pc, bpu.pred_next_pc);
+        let response = history::track(
+            c.current_domain(),
+            cfg,
+            self.0.policy.ibuf_depth,
+            io,
+            bpu,
+            restart,
+            saved,
+        );
+
+        let space = requests.space & response.space;
+        let predict = if cfg.early_restart {
+            space & io.ibus.req.ready
+        } else {
+            requests.advance
+        };
+        let fix = correction::choose(cfg, io, response);
+        link! {
+            io.ibus.req.valid := space & !correction.block;
+            restart := io.redirect.valid | correction.restart;
+            io.out.valid := available & !correction.squash;
+            io.out.bits.next_pc := correction.resolve(fix, saved);
+            io.out.bits.pht_count := requests.track(meta_pht, bpu.pred_count);
+            bpu.advance := predict;
+        }
+        correction.select(predict.mux(bpu.pred_next_pc, pc))
+    }
+
+    #[nzea::named]
+    fn halfwords<'a>(&self, io: FetchIo<'a>, word: Word<'a>) {
         let w = self.0.width();
-        let c = domain.circuit();
+        let c = word.pc.circuit();
+        let push = word.accepted;
         let out = io.out;
-        let fetched = out.bits;
         let redirect = io.redirect.valid;
-        let pc = domain.reg_init(reset_pc(c, self.0));
-        let data = domain.reg(UInt(16).vector(8));
-        let head = domain.reg_init(c.uint(0, 3));
-        let tail = domain.reg_init(c.uint(0, 3));
-        let count = domain.reg_init(c.uint(0, 4));
+        let pc = c.reg_init(reset_pc(c, self.0));
+        let data = c.reg(UInt(16).vector(8));
+        let head = c.reg_init(c.uint(0, 3));
+        let tail = c.reg_init(c.uint(0, 3));
+        let count = c.reg_init(c.uint(0, 4));
         let low = data.at(head);
         let high = data.at((head + c.uint(1, 1)).bits(2, 0));
         let compressed = low.bits(1, 0).neq_uint(3);
@@ -250,21 +174,21 @@ impl Fetch {
         let need = compressed.mux(c.uint(1, 4), c.uint(2, 4));
         let available = count.geq_uint(2) | (count.or_reduce() & compressed);
         out.valid.connect(available & !redirect);
-        fetched.pc.connect(pc);
-        fetched
-            .inst
-            .connect(compressed.mux(crate::rvc::expand(low, self.0), high.cat(low)));
-        fetched.is_rvc.connect(compressed);
-        fetched.next_pc.connect(fall);
-        fetched.pht_count.connect(c.uint(0, 2));
+        (*out.bits).connect(Fetched {
+            pc,
+            inst: compressed.mux(crate::rvc::expand(low, self.0), high.cat(low)),
+            is_rvc: compressed,
+            next_pc: fall,
+            pht_count: c.uint(0, 2),
+        });
 
-        let skip = resp_pc.bit(1);
-        let upper = word.bits(31, 16);
+        let skip = word.pc.bit(1);
+        let upper = word.inst.bits(31, 16);
         let added = push.mux(skip.mux(c.uint(1, 4), c.uint(2, 4)), c.uint(0, 4));
         let removed = out.fire().mux(need, c.uint(0, 4));
         io.ibus.resp.ready.connect(count.leq_uint(6) | redirect);
         when!(push => {
-            data.at(tail).connect(skip.mux(upper, word.bits(15, 0)));
+            data.at(tail).connect(skip.mux(upper, word.inst.bits(15, 0)));
             when!(!skip => data.at((tail + c.uint(1, 1)).bits(2, 0)).connect(upper));
         });
         pc.connect(redirect.mux(io.redirect.next_pc, out.fire().mux(fall, pc)));

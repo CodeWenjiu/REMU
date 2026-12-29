@@ -4,7 +4,7 @@ use nzea::{
     interface,
 };
 use nzea_test::{lower, run};
-use rtl_common::stat::{StatRegion, channel, rule, stats, with_stats};
+use rtl_common::stat::{StatRegion, channel, rule, sample, stats, with_stats};
 
 interface! {
     struct ReceiverIo() {
@@ -47,6 +47,7 @@ fn channel_partitions_cycles_and_resets_with_the_active_domain() {
                 #[when(false)]
                 skipped => { calls += 1; io.req.valid },
                 cycles => c.uint(1, 1),
+                payload => sample(io.req.bits),
                 utilization("accepted requests per cycle") =>
                     rule("stat_top_rx_req / stat_top_rx_cycles", "", 3),
             }
@@ -70,7 +71,8 @@ fn channel_partitions_cycles_and_resets_with_the_active_domain() {
             "stat_top_rx_req",
             "stat_top_rx_req_stall",
             "stat_top_rx_req_idle",
-            "stat_top_rx_cycles"
+            "stat_top_rx_cycles",
+            "stat_top_rx_payload"
         ]
     );
     assert_eq!(table.derived()[0].name, "utilization");
@@ -109,18 +111,21 @@ fn counters_reject_multibit_events() {
 const RECEIVER_TB: &str = r#"
 module tb;
   bit clock, reset, req_valid, accept;
+  reg [7:0] payload;
   Receiver dut(.clock(clock), .reset(reset), .req_valid(req_valid),
-               .req_bits(8'h00), .accept(accept));
+               .req_bits(payload), .accept(accept));
   always #5 clock = !clock;
   task tick(input bit rst, valid, ready, input int transfers, stalls, idle);
     reset = rst;
     req_valid = valid;
     accept = ready;
+    payload = 8'h80 + transfers + stalls + idle;
     @(negedge clock);
     if (dut.stat_top_rx_req.value !== transfers ||
         dut.stat_top_rx_req_stall.value !== stalls ||
         dut.stat_top_rx_req_idle.value !== idle ||
-        dut.stat_top_rx_cycles.value !== transfers + stalls + idle)
+        dut.stat_top_rx_cycles.value !== transfers + stalls + idle ||
+        dut.stat_top_rx_payload.value !== (rst ? 64'd0 : {56'd0, payload}))
       $fatal(1, "bad counts at %0t", $time);
   endtask
   initial begin

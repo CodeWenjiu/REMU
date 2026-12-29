@@ -7,7 +7,7 @@ use crate::{CoreConfig, signals};
 use nzea::{
     Circuit, Generator,
     Type::{Bool, Clock, UInt},
-    interface, mux_1h, when,
+    interface, link, mux_1h, when,
 };
 
 interface! {
@@ -78,11 +78,13 @@ impl Generator for Bpu {
             }
         };
         let pht = Pht(self.0.width(), cfg).instantiate(c);
-        pht.lookup_pc.connect(address(io.lookup_pc, history));
-        pht.update_valid.connect(train);
-        pht.update_pc.connect(address(pc, io.training));
-        pht.update_taken.connect(taken);
-        pht.update_count.connect(count);
+        link! {
+            pht.lookup_pc := address(io.lookup_pc, history);
+            pht.update_valid := train;
+            pht.update_pc := address(pc, io.training);
+            pht.update_taken := taken;
+            pht.update_count := count;
+        }
         let (direction, evidence) = match cfg.direction {
             Direction::Tage { .. } => {
                 let (lookup, history, base) = if cfg.staged {
@@ -128,11 +130,13 @@ impl Generator for Bpu {
             direction
         };
         let btb = Btb(self.0, cfg).instantiate(c);
-        btb.lookup_pc.connect(io.lookup_pc);
-        btb.update_valid.connect(valid & taken);
-        btb.update_jump.connect(jump);
-        btb.update_pc.connect(pc);
-        btb.update_target.connect(bits.target);
+        link! {
+            btb.lookup_pc := io.lookup_pc;
+            btb.update_valid := valid & taken;
+            btb.update_jump := jump;
+            btb.update_pc := pc;
+            btb.update_target := bits.target;
+        }
         let use_target = (fast | btb.pred_jump) & btb.pred_hit;
         let stack = cfg
             .ras_depth

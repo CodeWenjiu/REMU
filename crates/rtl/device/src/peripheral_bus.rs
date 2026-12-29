@@ -73,7 +73,9 @@ impl PeripheralBusParameter {
 
 interface! {
     pub struct PeripheralBusIo(p: PeripheralBusParameter) {
+        #[clock]
         clock: Input(Clock),
+        #[reset(active_low)]
         reset_n: Input(Bool),
         bus: Input(LiteBus(LiteBusShape::with_data(
             p.width, p.width, p.user_width, p.id_width, true,
@@ -129,7 +131,7 @@ impl Generator for PeripheralBus {
     #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        let domain = c.domain(io.clock, !io.reset_n);
+        let domain = c.current_domain();
         let width = p.width;
         let lanes = width / 8;
         let word_offset_bits = ceil_log2(lanes);

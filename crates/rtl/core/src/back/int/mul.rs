@@ -1,9 +1,6 @@
+use super::long::{LongInput, LongUnitIo};
 use crate::Xlen;
-use nzea::{
-    Circuit, Domain, Generator,
-    Type::{Bool, Clock, UInt},
-    Value, bundle, interface, mux_1h, mux_tree, prefix_add, when,
-};
+use nzea::{Circuit, Domain, Generator, Type::UInt, Value, mux_1h, mux_tree, prefix_add, when};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MulStyle {
@@ -23,28 +20,6 @@ impl MulStyle {
 
     pub const fn pipelined(self) -> bool {
         self.stages() != 0
-    }
-}
-
-bundle! {
-    pub struct MulInput(width: u32, op_width: u32) {
-        a: UInt(width),
-        b: UInt(width),
-        op: UInt(op_width),
-    }
-}
-
-interface! {
-    pub struct MulIo(width: u32, op_width: u32) {
-        #[clock]
-        clock: Input(Clock),
-        #[reset(active_low)]
-        reset_n: Input(Bool),
-        start: Input(Bool),
-        kill: Input(Bool),
-        input: Input(MulInput(width, op_width)),
-        done: Output(Bool),
-        data: Output(UInt(width)),
     }
 }
 
@@ -153,7 +128,7 @@ fn dsp_product<'a>(
 #[nzea::named]
 fn iterative<'a>(
     d: Domain<'a>,
-    io: MulIo<'a>,
+    io: LongUnitIo<'a>,
     a: Value<'a>,
     booth: Value<'a>,
     op: Value<'a>,
@@ -198,7 +173,7 @@ fn iterative<'a>(
 
 impl Generator for Mul {
     const NAME: &'static str = "Mul";
-    type Io<'a> = MulIo<'a>;
+    type Io<'a> = LongUnitIo<'a>;
 
     fn parameters(&self) -> (u32, u32) {
         (self.0.width(), self.op_width())
@@ -208,7 +183,7 @@ impl Generator for Mul {
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.0.width();
         let d = c.current_domain();
-        let MulInput { a, b, op } = *io.input;
+        let LongInput { a, b, op } = *io.input;
         let is = |bit: u32| op.eq_uint(1 << bit);
         let zero = c.uint(0, 1);
         let word = if width == 64 { is(4) } else { zero };

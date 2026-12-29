@@ -1,4 +1,4 @@
-use nzea::{Circuit, Interface, bundle, link};
+use nzea::{Circuit, Generator, bundle, link};
 use rtl_cache::{CacheConfig, CacheParameter, DCache, ICache};
 use rtl_common::fabric::{
     AddressMap, LiteBus, LiteBusCrossbar, LiteBusPort, LiteBusShape, RoToRw, SlaveKind, WidenUser,
@@ -46,11 +46,7 @@ pub fn assemble_fabric<'a>(
     let fabric = LiteBusCrossbar::new(map, core_config.width(), 4);
     let map = &fabric.map;
     let xbar = TileXbar::bind_nexus(&fabric.instantiate_nexus(c));
-    let core = CoreIo::instance(&c.instance(
-        "core",
-        &Core(core_config).define_with_mmio(c, &map.mmio_ranges()),
-    ));
-    core.connect_domain(c);
+    let core = Core(core_config, &map.mmio_ranges()).instantiate(c);
     let cache = |bus: LiteBusPort<'a>, config| {
         let shape = bus.shape();
         CacheParameter {

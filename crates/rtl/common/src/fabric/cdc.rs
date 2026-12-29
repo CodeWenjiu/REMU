@@ -129,7 +129,7 @@ impl Generator for LiteBusCdc {
         let far_resp_toggle = far_domain.reg_init_named(FAR_RESP_TOGGLE, zero);
 
         near.req.ready.connect(!near_outstanding & !near_resp_valid);
-        let near_req_fire = near.req.valid & near.req.ready;
+        let near_req_fire = near.req.fire();
         when!(near_req_fire => {
             near_req_payload.connect(near.req.bits.value());
             near_req_toggle.connect(!near_req_toggle);
@@ -155,7 +155,7 @@ impl Generator for LiteBusCdc {
         far.req.valid.connect(far_req_pending);
         far.req.bits.value().connect(far_req_held);
         far.resp.ready.connect(one);
-        let far_req_fire = far.req.valid & far.req.ready;
+        let far_req_fire = far.req.fire();
         when!(far_req_fire => {
             far_req_pending.connect(zero);
             far_req_accepted.connect(one);
@@ -186,7 +186,7 @@ impl Generator for LiteBusCdc {
 
         near.resp.valid.connect(near_resp_valid);
         near.resp.bits.value().connect(near_resp_held);
-        let near_resp_fire = near.resp.valid & near.resp.ready;
+        let near_resp_fire = near.resp.fire();
         when!(near_resp_fire => near_resp_valid.connect(zero));
     }
 }

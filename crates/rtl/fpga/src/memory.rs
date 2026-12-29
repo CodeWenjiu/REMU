@@ -6,11 +6,11 @@ use adapter::{Ddr3BusAdapter, Ddr3BusAdapterParameter};
 use nzea::{
     Circuit, Generator,
     Type::{Bool, Clock},
-    interface, when,
+    interface, link, when,
 };
 use rtl_common::arith::add_wrap;
 use rtl_common::fabric::cdc::{self, LiteBusCdc, LiteBusCdcParameter};
-use rtl_common::fabric::{LiteBus, LiteBusShape, connect_master_to_slave};
+use rtl_common::fabric::{LiteBus, LiteBusShape};
 
 const ADDR_WIDTH: u32 = 32;
 const DATA_WIDTH: u32 = 32;
@@ -65,8 +65,10 @@ impl Generator for DdrPath {
         cdc_io.far_reset_n.connect(io.far_reset_n);
         adapter_io.clock.connect(io.far_clock);
         adapter_io.reset_n.connect(io.far_reset_n);
-        connect_master_to_slave(cdc_io.far, adapter_io.narrow, true);
-        connect_master_to_slave(adapter_io.ddr, io.ddr, true);
+        link! {
+            adapter_io.narrow := cdc_io.far;
+            io.ddr := adapter_io.ddr;
+        }
 
         let near_domain = c.domain(io.near_clock, (!io.near_reset_n).as_async_reset());
         let zero = c.uint(0, 1);
@@ -92,7 +94,7 @@ impl Generator for DdrPath {
         core.req.ready.connect(core_ready);
         load.req.ready.connect(load_wins & cdc_near.req.ready);
 
-        let near_req_fire = cdc_near.req.valid & cdc_near.req.ready;
+        let near_req_fire = cdc_near.req.fire();
         when!(near_req_fire => {
             serving.connect(load_wins);
             abandoned.connect(zero);
@@ -104,7 +106,7 @@ impl Generator for DdrPath {
             .resp
             .ready
             .connect(serving.mux(load.resp.ready, core_takes));
-        let near_resp_fire = cdc_near.resp.valid & cdc_near.resp.ready;
+        let near_resp_fire = cdc_near.resp.fire();
         when!(near_resp_fire => {
             serving.connect(zero);
             abandoned.connect(zero);

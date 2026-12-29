@@ -1,11 +1,11 @@
 use nzea::{
     Circuit, Generator,
     Type::{Bool, Clock},
-    interface, mux_tree, when,
+    Value, interface, mux_tree, when,
 };
 use rtl_common::arith::{add_wrap, const_uint, sub_wrap};
 use rtl_common::fabric::{LiteBus, LiteBusShape};
-use rtl_common::stat::{StatRegion, StatScope};
+use rtl_common::stat::{StatEvent, StatRegion, StatScope, sample, stats};
 
 const WIDE: u32 = 64;
 
@@ -79,41 +79,38 @@ impl Generator for BenchTimer {
     #[nzea::named]
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let p = self.0;
-        let domain = c.current_domain();
         let width = p.width;
 
-        let running = domain.reg_init(c.uint(0, 1));
-        let seed = domain.reg_init(c.uint(0, 1));
-        let warm = domain.reg_init(c.uint(1, 1));
-        let counter = domain.reg_init(c.uint(1, WIDE));
-        let steps = domain.reg_init_named("steps", c.uint(0, WIDE));
-        let last = domain.reg_init_named("last", c.uint(0, WIDE));
-        let max_cycles = domain.reg_init_named("maxCycles", c.uint(0, WIDE));
-        let min_cycles = domain.reg_init_named("minCycles", const_uint(c, u64::MAX, WIDE));
-        let sum = domain.reg_init_named("sum", c.uint(0, WIDE));
+        let running = c.reg_init(c.uint(0, 1));
+        let seed = c.reg_init(c.uint(0, 1));
+        let warm = c.reg_init(c.uint(1, 1));
+        let counter = c.reg_init(c.uint(1, WIDE));
+        let steps = c.reg_init(c.uint(0, WIDE));
+        let last = c.reg_init(c.uint(0, WIDE));
+        let max_cycles = c.reg_init_named("maxCycles", c.uint(0, WIDE));
+        let min_cycles = c.reg_init_named("minCycles", const_uint(c, u64::MAX, WIDE));
+        let sum = c.reg_init(c.uint(0, WIDE));
 
-        let resp_valid = domain.reg_init(c.uint(0, 1));
-        let resp_write = domain.reg_init(c.uint(0, 1));
-        let resp_data = domain.reg_init(c.uint(0, width));
-        let resp_user = domain.reg_init(c.uint(0, p.user_width));
-        let resp_id = domain.reg_init(c.uint(0, p.id_width));
+        let resp_valid = c.reg_init(c.uint(0, 1));
+        let resp_write = c.reg_init(c.uint(0, 1));
+        let resp_data = c.reg_init(c.uint(0, width));
+        let resp_user = c.reg_init(c.uint(0, p.user_width));
+        let resp_id = c.reg_init(c.uint(0, p.id_width));
 
         let LiteBus { req, resp } = *io.bus;
 
-        let ready = (!resp_valid | resp.ready) & io.reset_n;
-        req.ready.connect(ready);
-        let fire = req.valid & ready;
+        req.ready.connect((!resp_valid | resp.ready) & io.reset_n);
+        let fire = req.fire();
         let req_addr = req.bits.addr;
         let base_addr = const_uint(c, p.base, width);
         let offset = sub_wrap(req_addr, base_addr, width);
         let is_write = req.bits.wen();
-        let start_addr = const_uint(c, p.base.wrapping_add(0), width);
         let stop_addr = const_uint(c, p.base.wrapping_add(4), width);
-        let start_write = is_write & req_addr.eq(start_addr);
+        let start_write = is_write & req_addr.eq(base_addr);
         let stop_write = is_write & req_addr.eq(stop_addr);
         let start = fire & start_write;
         let stop = fire & stop_write;
-        let measured = fire & stop_write & !warm;
+        let measured = stop & !warm;
 
         let one64 = c.uint(1, WIDE);
         let zero64 = c.uint(0, WIDE);
@@ -153,7 +150,7 @@ impl Generator for BenchTimer {
                 resp_user.connect(req.bits.user);
                 resp_id.connect(req.bits.id);
             }
-            resp_valid & resp.ready => resp_valid.connect(c.uint(0, 1)),
+            resp.fire() => resp_valid.connect(c.uint(0, 1)),
         }
 
         resp.valid.connect(resp_valid);
@@ -163,78 +160,39 @@ impl Generator for BenchTimer {
         resp.bits.user.connect(resp_user);
         resp.bits.id.connect(resp_id);
 
-        if rtl_common::stat::active() {
-            let stats = StatScope::root().child("bench_timer");
-            let region = StatRegion::new("bus", "Off-chip bus residency");
-            let enabled = c.uint(1, 1);
-
-            let steps_stat = stats.stat(
-                c,
-                io.clock,
-                io.reset_n,
-                "steps",
-                &region,
-                "control steps the timer recorded",
-            );
-            steps_stat.set(enabled, steps);
-            let last_stat = stats.stat(
-                c,
-                io.clock,
-                io.reset_n,
-                "last",
-                &region,
-                "last control step, in cycles",
-            );
-            last_stat.set(enabled, last);
-            let max_stat = stats.stat(
-                c,
-                io.clock,
-                io.reset_n,
-                "max",
-                &region,
-                "longest control step, in cycles",
-            );
-            max_stat.set(enabled, max_cycles);
-            let min_stat = stats.stat(
-                c,
-                io.clock,
-                io.reset_n,
-                "min",
-                &region,
-                "shortest control step, in cycles",
-            );
-            min_stat.set(enabled, min_cycles);
-            let sum_stat = stats.stat(
-                c,
-                io.clock,
-                io.reset_n,
-                "sum",
-                &region,
-                "sum of the recorded control steps, in cycles",
-            );
-            sum_stat.set(enabled, sum);
-
-            let count_bucket = (0..32u32).fold(c.uint(0, 5), |acc, index| {
-                counter
-                    .geq(const_uint(c, 1u64 << index, WIDE))
-                    .mux(c.uint(u64::from(index), 5), acc)
-            });
-            let bucket = seed.mux(c.uint(0, 5), count_bucket);
-            let mut buckets = Vec::with_capacity(32);
-            for index in 0..32u32 {
-                buckets.push(stats.stat(
-                    c,
-                    io.clock,
-                    io.reset_n,
-                    &format!("bucket_{index:02}"),
-                    &region,
-                    &bucket_doc(index),
-                ));
+        stats! {
+            bench_timer.bus("Off-chip bus residency") {
+                steps("control steps the timer recorded") => sample(steps),
+                last("last control step, in cycles") => sample(last),
+                max("longest control step, in cycles") => sample(max_cycles),
+                min("shortest control step, in cycles") => sample(min_cycles),
+                sum("sum of the recorded control steps, in cycles") => sample(sum),
+                bucket => StepHistogram { interval, measured },
             }
-            for (index, handle) in buckets.iter().enumerate() {
-                let cond = measured & bucket.eq_uint(index as u64);
-                handle.set(cond, add_wrap(handle.value(), one64, WIDE));
-            }
+        }
+    }
+}
+
+struct StepHistogram<'a> {
+    interval: Value<'a>,
+    measured: Value<'a>,
+}
+
+impl StatEvent for StepHistogram<'_> {
+    fn record(self, scope: &StatScope, region: &StatRegion, name: &str, _doc: &str) {
+        let c = self.interval.circuit();
+        let bucket = (1..32).fold(c.uint(0, 5), |acc, index| {
+            self.interval
+                .geq_uint(1u64 << index)
+                .mux(c.uint(index, 5), acc)
+        });
+        for index in 0..32 {
+            scope.count(
+                &format!("{name}_{index:02}"),
+                self.measured & bucket.eq_uint(u64::from(index)),
+                region,
+                &bucket_doc(index),
+            );
         }
     }
 }

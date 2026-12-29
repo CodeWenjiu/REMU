@@ -6,7 +6,11 @@ Use [`interface!`](../nzea/dsl/README.md#reusable-modules) for module ports. Dec
 
 Parameterize the declaration when widths, vector lengths or payload types vary. [`CacheIo`](cache/src/lib.rs) takes a borrowed parameter and serves both caches. Its upstream LiteBus includes write fields only for a writable cache.
 
-Use `#[when(cfg.has_f)]` for a port that exists only in some configurations, as in [`CoreIo`](core/src/core.rs). Handle the resulting `Option` in the module and its parent. Use `generator.instantiate(c)` for automatic naming. Reserve `generator.instantiate_named(c, name)` for a required hierarchy path or a name supplied by the platform. To share a definition, define the module once and bind each instance with `Io::instance`.
+Use `#[when(cfg.has_f)]` for a port that exists only in some configurations, as in [`CoreIo`](core/src/core.rs). Forward matching optional ports with `link!(io.fp_trace := core.fp_trace)`. A one-sided omission fails elaboration. Handle conversion or termination explicitly.
+
+Pass build inputs to the generator even when they do not affect its ports. For example, [Tile](tile/src/fabric.rs) uses `Core(core_config, &map.mmio_ranges()).instantiate(c)`. Only `core_config` determines the interface. The enclosing platform selects the MMIO ranges.
+
+Use `generator.instantiate(c)` for automatic naming. Reserve `generator.instantiate_named(c, name)` for a required hierarchy path or a name supplied by the platform. To share a definition, import `nzea::Interface` and use `Io::instantiate_named(c, name, &def)` to inherit the active clock and reset at each instance. Use `Io::instance` for manual wiring.
 
 Use `extra_ports` when a single interface cannot express the layout. [`NzeaTile`](tile/src/lib.rs) changes the direction and type of `ram` with the memory choice. It selects `TileLocalRamIo` or `TileExternalRamIo` and binds the matching interface on each side. Reserve name-based connections for generic forwarding such as the DDR pins selected by [`BoardLogic`](fpga/src/board.rs).
 
@@ -123,5 +127,7 @@ stats! {
 The final path segment names the report region. The preceding segments form the counter prefix, with the last of those segments as the source. This example puts `stat_core_fetch_fire` in the `fetch` region with source `core`. Descriptions in parentheses are optional. Keep names and descriptions stable when migrating existing counters.
 
 Each Boolean event increments a 64-bit counter on the active clock. [`channel(port)`](common/src/stat/events.rs) counts transfers under the declared name, backpressure cycles under `_stall` and cycles without a valid payload under `_idle`. These conditions partition the cycles outside reset. Import `ChannelEvents` to select `.stall()` or `.idle()` individually. [Core](core/src/core.rs) uses `.stall()` to preserve the public name `stat_core_ibus_stall`.
+
+Use `sample(value)` to capture a multi-bit value on each active clock edge. [BenchTimer](device/src/bench_timer.rs) samples its existing step counters and implements `StatEvent` locally for its cycle histogram.
 
 Wrap elaboration in `with_stats` to enable collection. Outside that session, `stats!` skips every expression, including `#[when(...)]` configuration guards. Use [`rule(expr, unit, digits)`](core/src/middle.rs) for a calculated metric such as IPC. Use `StatScope::count` for dynamically named events and `StatScope::stat` for explicit clocks or direct counter writes.

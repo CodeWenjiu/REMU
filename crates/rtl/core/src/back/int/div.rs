@@ -1,8 +1,8 @@
+use super::long::{LongInput, LongUnitIo};
 use crate::Xlen;
 use nzea::{
-    Circuit, Domain, Generator,
-    Type::{Bool, Clock, UInt},
-    Value, bundle, interface, mux_1h, mux_case, prefix_add, prefix_lt, prefix_sub, when,
+    Circuit, Domain, Generator, Type::UInt, Value, mux_1h, mux_case, prefix_add, prefix_lt,
+    prefix_sub, when,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,28 +10,6 @@ pub enum DivStyle {
     Restoring1b,
     EarlyOut,
     Radix4,
-}
-
-bundle! {
-    pub struct DivInput(width: u32, op_width: u32) {
-        a: UInt(width),
-        b: UInt(width),
-        op: UInt(op_width),
-    }
-}
-
-interface! {
-    pub struct DivIo(width: u32, op_width: u32) {
-        #[clock]
-        clock: Input(Clock),
-        #[reset(active_low)]
-        reset_n: Input(Bool),
-        start: Input(Bool),
-        kill: Input(Bool),
-        input: Input(DivInput(width, op_width)),
-        done: Output(Bool),
-        data: Output(UInt(width)),
-    }
 }
 
 pub struct Div(pub Xlen, pub DivStyle);
@@ -106,7 +84,7 @@ fn radix4_step<'a>(
 
 impl Generator for Div {
     const NAME: &'static str = "Div";
-    type Io<'a> = DivIo<'a>;
+    type Io<'a> = LongUnitIo<'a>;
 
     fn parameters(&self) -> (u32, u32) {
         (self.0.width(), self.op_width())
@@ -116,7 +94,7 @@ impl Generator for Div {
     fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
         let width = self.0.width();
         let d = c.current_domain();
-        let DivInput { a, b, op } = *io.input;
+        let LongInput { a, b, op } = *io.input;
         let is = |bit: u32| op.eq_uint(1 << bit);
         let (word_signed, word) = if width == 64 {
             let signed = is(4) | is(6);
