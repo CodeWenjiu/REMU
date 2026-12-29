@@ -5,7 +5,7 @@ edition = "2024"
 description = "Portable no_std forward/inverse kinematics for serial arms."
 
 [dependencies]
-remu_macro = { path = "../../../remu_macro" }
+remu_macro.workspace = true
 libm = { workspace = true, optional = true }
 micromath = { workspace = true, optional = true }
 

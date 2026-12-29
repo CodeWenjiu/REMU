@@ -1,1 +1,1 @@
-../../remu_cli/src/skill.md
+../../../crates/remu/tui/src/skill.md

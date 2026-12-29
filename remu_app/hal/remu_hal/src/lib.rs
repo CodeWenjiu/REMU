@@ -112,7 +112,7 @@ pub fn key_kind_from_u32(v: u32) -> KeyKind {
 /// this becomes `riscv_rt::entry` (bare-metal `_start`); on hosted targets
 /// the function is passed through untouched as a plain `std main`; on rcore
 /// it becomes the U-mode entry called by `remu_hal_rcore`'s `_start`.
-pub use remu_hal_macros::entry;
+pub use remu_proc_macro::entry;
 
 #[cfg(target_os = "none")]
 pub use remu_hal_embedded::{

@@ -1,15 +1,14 @@
-# Build `spike` from the vendored submodule (riscv-isa-sim 1.1.1-dev)
-# instead of the much older nixpkgs `spike` (1.1.0, 2021).
-# `builtins.fetchGit` snapshots the submodule's git repo directly from
-# the local checkout (no re-clone, no network). Note: it must use an
-# absolute path — within a flake, `./…` resolves to the flake's own
-# store copy, which never contains submodule content.
+# Keep this source in sync with crates/remu/simulator/simulators/spike/spike.
+# Flake source snapshots omit Git submodules.
 { pkgs }:
 
 let
-  spikeSrc = fetchGit {
-    url = "/home/wenjiu/project/chip-dev/remu/remu_simulator/simulators/spike/spike";
+  spikeSrc = builtins.fetchTree {
+    type = "github";
+    owner = "riscv-software-src";
+    repo = "riscv-isa-sim";
     rev = "c09c0cce98696f52abe0fe8c11f93f9ed74dc2bb";
+    narHash = "sha256-kJ2hjdsCtSduimnvzBX5cyZK/sowuwkl8U3BdW9ChpI=";
   };
 in
 pkgs.stdenv.mkDerivation {

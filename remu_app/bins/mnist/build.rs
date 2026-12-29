@@ -32,7 +32,7 @@ fn main() {
     let mut output = String::new();
 
     // Generate the embedded images array with direct byte arrays
-    output.push_str("pub const EMBEDDED_TEST_IMAGES: &[&[u8]] = &[\n");
+    output.push_str("const EMBEDDED_TEST_IMAGES: &[&[u8]] = &[\n");
 
     for file_name in &bin_files {
         let file_path = test_images_dir.join(file_name);
@@ -54,19 +54,6 @@ fn main() {
     }
 
     output.push_str("];\n\n");
-
-    // Generate file names for debugging
-    output.push_str("pub const EMBEDDED_TEST_IMAGE_NAMES: &[&str] = &[\n");
-    for file_name in &bin_files {
-        output.push_str(&format!("    \"{}\",\n", file_name));
-    }
-    output.push_str("];\n\n");
-
-    // Generate count constant
-    output.push_str(&format!(
-        "pub const EMBEDDED_TEST_IMAGE_COUNT: usize = {};\n",
-        bin_files.len()
-    ));
 
     // Write the generated file
     let mut file = File::create(&dest_path).unwrap();

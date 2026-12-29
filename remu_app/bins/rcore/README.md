@@ -120,9 +120,9 @@ resolved device map (UART / finisher / CLINT bases) plus the kernel entry
 point and the user-program entry point. remu writes it at `0x87FF_E000` when
 a firmware is loaded. The firmware reads the device addresses from there —
 nothing is hardcoded, so the device map stays user configuration
-(`--dev-base` / `--dev-addon` / `--dev`). The layout is mirrored on the
-firmware side (`firmware/src/boot_info.rs`); it is a fixed ABI, not a shared
-crate (the firmware is zero-dependency).
+(`--dev-base` / `--dev-addon` / `--dev`). The kernel and firmware have no runtime
+dependencies. They mirror the fixed ABI in `kernel/src/boot_info.rs` and
+`firmware/src/boot_info.rs`. Both use `remu_macro` for module declarations.
 
 ### What each simulator does (for comparison)
 

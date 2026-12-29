@@ -1,0 +1,26 @@
+[package]
+name = "remu_state_mujoco"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+remu_macro.workspace = true
+
+thiserror.workspace = true
+dlopen2.workspace = true
+roxmltree.workspace = true
+winit.workspace = true
+glutin.workspace = true
+glow.workspace = true
+# The arm view's UI layer: Slint on the same OpenGL context MuJoCo renders
+# into (femtovg renderer). Features are per-crate by policy — the embedded
+# apps keep the software renderer declared in their own manifests.
+slint = { workspace = true, features = ["renderer-femtovg"] }
+
+[build-dependencies]
+# Only the language front-end is needed: the UI embeds files as-is and renders
+# with femtovg, so `renderer-software` (resvg/image/fontique) is dead weight.
+slint-build.workspace = true
+
+[lints]
+workspace = true

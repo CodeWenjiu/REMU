@@ -1,0 +1,24 @@
+[package]
+name = "rtl_cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+clap = { workspace = true, features = ["color", "env"] }
+nzea.workspace = true
+remu_macro.workspace = true
+nzea_trace.workspace = true
+rtl_cache.workspace = true
+rtl_core.workspace = true
+rtl_fpga.workspace = true
+rtl_platform.workspace = true
+rtl_common.workspace = true
+rtl_sim.workspace = true
+rtl_tile.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+nzea_test.workspace = true
+
+[lints]
+workspace = true

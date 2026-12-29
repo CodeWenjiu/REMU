@@ -1,0 +1,15 @@
+[package]
+name = "nzea"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+remu_macro.workspace = true
+nzea_circt.workspace = true
+remu_proc_macro = { workspace = true, features = ["nzea"] }
+
+[dev-dependencies]
+nzea_test.workspace = true
+
+[lints]
+workspace = true

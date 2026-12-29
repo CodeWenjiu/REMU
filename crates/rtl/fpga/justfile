@@ -1,0 +1,39 @@
+set working-directory := '../../..'
+set positional-arguments
+set shell := ["nu", "--no-config-file", "--commands"]
+set script-interpreter := ["nu", "--no-config-file"]
+
+_default:
+    @just --list fpga
+
+# 重新生成 Vivado 工程并构建比特流。
+[script]
+build board='lxb_artix7' isa='riscv32i':
+    def main [board: string, isa: string] {
+        ^nu --no-config-file crates/rtl/fpga/scripts/vivado-project.nu --board $board --isa $isa
+        exec nu --no-config-file crates/rtl/fpga/scripts/vivado-flow.nu --board $board --isa $isa --build-only
+    }
+
+# 无头地经 JTAG 烧录 FPGA。
+[script]
+program board='lxb_artix7' isa='riscv32i':
+    def main [board: string, isa: string] {
+        exec nu --no-config-file crates/rtl/fpga/scripts/vivado-flow.nu --board $board --isa $isa --program-only
+    }
+
+# 抓一窗 ILA 波形到 VCD，触发条件为可选的探针名或“探针名=值”。
+[script]
+capture board='lxb_artix7' isa='riscv32i' trigger='':
+    def main [board: string, isa: string, trigger: string] {
+        exec nu --no-config-file crates/rtl/fpga/scripts/ila-capture.nu --board $board --isa $isa --trigger $trigger
+    }
+
+# 运行 xsim 场景，可指定 --vcd、--timeout、--fast-boot 和 --rtl-dir。
+[script]
+sim name='TopSmoke' board='lxb_artix7' isa='riscv32i' *args:
+    def --wrapped main [name: string, board: string, isa: string, ...args] {
+        let options = if ($args | is-not-empty) and not ($args.0 | str starts-with '-') {
+            [--vcd ...($args | skip)]
+        } else { $args }
+        exec nu --no-config-file crates/rtl/fpga/scripts/xsim.nu --name $name --board $board --isa $isa ...$options
+    }

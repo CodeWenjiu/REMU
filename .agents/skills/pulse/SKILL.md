@@ -1,0 +1,1 @@
+../../../crates/pulse/wave/docs/skills/pulse.md

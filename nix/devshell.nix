@@ -1,6 +1,6 @@
 # The remu dev shell: assembles the toolchains, tools, and environment
 # exports from the sibling files (rust / spike / gui / mujoco).
-{ pkgs, rust, spike, gui, mujoco }:
+{ pkgs, rust, spike, gui, mujoco, hardware ? { packages = []; env = {}; } }:
 
 let
   devPackages = [ rust pkgs.stdenv.cc ] ++ gui ++ (with pkgs; [
@@ -54,10 +54,12 @@ pkgs.mkShell {
   LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
 
   buildInputs = devPackages;
+  inherit (hardware) packages env;
 
   shellHook = ''
     export RUSTC_WRAPPER=sccache
     export SCCACHE_DIR="$PWD/.sccache"
+    export PULSE_WAVE="''${PULSE_WAVE:-$PWD/target/trace.fst}"
 
     export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath gui}:$LD_LIBRARY_PATH
     export LD_LIBRARY_PATH=${pkgs.zlib.out}/lib:${pkgs.lz4.lib}/lib:$LD_LIBRARY_PATH

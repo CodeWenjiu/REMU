@@ -1,0 +1,19 @@
+[package]
+name = "remu_proc_macro"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+proc-macro = true
+
+[features]
+nzea = ["dep:proc-macro2", "dep:remu_macro", "syn/visit-mut"]
+
+[dependencies]
+remu_macro = { workspace = true, optional = true }
+proc-macro2 = { workspace = true, optional = true }
+quote.workspace = true
+syn.workspace = true
+
+[lints]
+workspace = true

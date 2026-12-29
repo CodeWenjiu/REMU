@@ -1,0 +1,25 @@
+[package]
+name = "remu_debugger"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+remu_fmt.workspace = true
+remu_harness.workspace = true
+remu_isa.workspace = true
+remu_macro.workspace = true
+remu_simulator_cosim.workspace = true
+remu_state.workspace = true
+remu_types.workspace = true
+
+clap = { workspace = true, features = [ "derive", "color" ] }
+
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+miette.workspace = true
+
+winnow.workspace = true
+
+[lints]
+workspace = true

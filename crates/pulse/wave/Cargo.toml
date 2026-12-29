@@ -1,0 +1,20 @@
+[package]
+name = "pulse_wave"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+remu_macro.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+winnow.workspace = true
+wellen.workspace = true
+clap = { workspace = true, features = ["color", "env"] }
+tabled.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

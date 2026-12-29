@@ -1,9 +1,8 @@
 //! Boot-info block layout, mirrored from `remu_state::bus::BootInfo` (the
 //! simulator writes it; the firmware reads it at reset via `a1`, the kernel
 //! reads it from the same fixed address after handover). The three sides must
-//! stay in sync — it is a fixed ABI, not a shared crate: kernel and firmware
-//! are deliberately zero-dependency, and the layout is protocol (like the SBI
-//! EID constants).
+//! stay in sync. Kernel and firmware have no runtime dependencies and each
+//! declares this fixed ABI, just like the SBI EID constants.
 
 /// Fixed address of the boot-info block (must match
 /// `remu_state::bus::BOOT_INFO_BASE`).

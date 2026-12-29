@@ -1,89 +1,54 @@
 ---
 name: new-crate
-description: Scaffold a new Rust crate in the remu workspace following all conventions. Use when creating a new library crate, simulator backend, or utility crate.
+description: Add a library, tool, simulator backend or application to remu's single Cargo workspace.
 ---
 
-## Steps
+# Add a crate
 
-### 0. Choose the zone
+## Choose a directory
 
-Placement follows role and reuse scope (see also `AGENTS.md`):
-
-| Crate | Zone |
+| Role | Directory |
 |---|---|
-| Part of the simulator stack | root `remu_*`, flat |
-| Runnable program | `remu_app/bins/<name>/` |
-| Platform facility shared by apps | `remu_app/hal/<crate>/` |
-| Reusable app-side library (two or more consumers, or app-independent) | `remu_app/libs/<crate>/` (no `remu_` prefix on the package name) |
-| Private helper/codegen of one app | nested inside that app's directory |
+| Simulator, debugger or shared remu library | `crates/remu/<name>/` |
+| Simulator backend | `crates/remu/simulator/simulators/<name>/` |
+| Hardware language or generation support | `crates/nzea/<name>/` |
+| Hardware design or RTL tool | `crates/rtl/<name>/` |
+| Waveform, board or benchmark tool | `crates/{pulse,probe,bench}/<name>/` |
+| Shared declarative macros | `crates/macro/` |
+| Shared procedural macros | `crates/proc_macro/` |
+| Runnable application | `remu_app/bins/<name>/` |
+| Shared platform facility | `remu_app/hal/<crate>/` |
+| Reusable application library | `remu_app/libs/<crate>/` |
+| Private helper or code generator | Inside the owning app |
 
-Nesting beyond these cases is a violation.
+Use the package family's prefix in the package name and omit it from the directory under `crates/`. For example, `crates/remu/example` has package name `remu_example`. Product-independent application libraries use their own names.
 
-### 1. Create directory and Cargo.toml
+## Add the manifest
 
-```
-remu_new_crate/
-├── Cargo.toml
-└── src/
-    └── lib.rs
-```
+Use the root `Cargo.toml` and `Cargo.lock`. Check the existing workspace member globs before adding an explicit entry. Containers such as `remu_app/bins/nes` belong in `exclude`. Register their member crates and nested private helpers explicitly.
 
-`Cargo.toml` template:
 ```toml
 [package]
-name = "remu_new_crate"
+name = "remu_example"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-remu_macro = { path = "../remu_macro" }
+remu_macro.workspace = true
 
 [lints]
 workspace = true
 ```
 
-- Edition must be `2024`
-- Always include `remu_macro` if the crate has any modules
-- Adjust the `remu_macro` relative path for the chosen depth (e.g. `../../../remu_macro` from `remu_app/libs/<crate>`)
-- Add other dependencies as needed (path-based for internal crates, workspace deps for external)
+Declare dependency versions and local paths in the root `[workspace.dependencies]`. Choose current stable versions when adding dependencies. In member manifests, inherit dependencies with `workspace = true`, including build and development dependencies. Enable features only where needed. Register a local library in the root dependency table for its consumers.
 
-### 2. Create lib.rs with module declarations
+Pick `src/lib.rs` or `src/main.rs` according to the crate's role. Add `remu_macro` when declaring modules or using shared validation macros. Follow the [module declarations](../module-setup/SKILL.md) and [flow conventions](../flow-files/SKILL.md). Keep linker arguments for a final binary in its own build script. For runtime-built simulator libraries see [lazy native libraries](../lazy-native-so/SKILL.md).
 
-```rust
-remu_macro::mod_prv!(/* private, same-dir files */);
-remu_macro::mod_pub!(/* public sub-modules */);
-```
+## Verify
 
-See `module-setup` skill for the full rules.
+Run from the root Nix shell. Update the root lockfile for the new member, review its diff, then run the package's tests. Bare-metal packages also need their app-specific target build.
 
-### 3. Add prelude (if crate exports types)
-
-Create `src/prelude.rs`:
-```rust
-//! Public API surface of `remu_new_crate`. Import via `use remu_new_crate::prelude::*;`.
-
-pub use crate::some_module::SomeType;
-```
-
-In `lib.rs`:
-```rust
-remu_macro::mod_pub!(prelude);
-```
-
-### 4. Add flow directory (if crate has commands/options/generics)
-
-See `flow-files` skill for details.
-
-### 5. Register in workspace
-
-Add to the root `Cargo.toml` `members` list:
-
-- root crate: `"remu_new_crate"`;
-- direct child of a zone (`remu_app/{hal,libs,bins}/<crate>`): already covered by the zone globs — no edit;
-- inside a multi-crate project group or as an app's private helper (`remu_app/bins/nes/nes`, `remu_app/bins/robot_arm/mjcf`): add an explicit entry, and make sure the group directory is listed in `exclude` — member globs for paths under an `exclude`d group directory are dropped.
-
-### 6. Initial check
-
-```bash
-cargo check -p remu_new_crate
+```nu
+cargo check -p remu_example
+cargo test --locked -p remu_example
 ```

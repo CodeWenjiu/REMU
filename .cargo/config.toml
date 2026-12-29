@@ -5,16 +5,11 @@ CMAKE_POLICY_VERSION_MINIMUM = "3.5"
 [unstable]
 codegen-backend = true
 
-[profile.dev]
+[profile.dev.package.remu_tui]
 codegen-backend = "cranelift"
 
-[profile.dev.build-override]
-codegen-backend = "llvm"
-
-[target.'cfg(target_os = "linux")']
-# NOTE: `-Zshare-generics=y` used to live here but broke release linking on
-# recent nightlies (undefined hidden `core::ptr::drop_glue` for std deps);
-# removed — the flag is only a build-speed hint, not a correctness feature.
+[profile.dev.package.remu_simulator_remu]
+codegen-backend = "cranelift"
 
 [target.'cfg(all(any(target_arch = "riscv32", target_arch = "riscv64"), target_os = "none"))']
 linker = "rust-lld"

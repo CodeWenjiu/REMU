@@ -5,13 +5,14 @@ def workspace-inputs [] {
         ../.cargo/config ../.cargo/config.toml $env.SLINT_DEFAULT_FONT?
     ] | compact | where {|file| ($file | path exists) and ($file | path expand | path type) == file }
     let roots = [
-        ...(glob remu_* | path basename) .cargo Cargo.toml Cargo.lock rust-toolchain.toml
+        remu_app crates/remu crates/macro crates/proc_macro .cargo Cargo.toml Cargo.lock rust-toolchain.toml
         flake.nix flake.lock nix configs justfile ...$extra ''
     ] | str join (char nul)
 
     # Spike checks its vendored sources when loading its shared library.
     let prune = [
-        '(' -path remu_simulator/simulators/spike/spike -o -name .direnv -o -name .git
+        '(' -path crates/remu/simulator/simulators/spike/spike -o -path crates/proc_macro/src/nzea
+        -o -name .direnv -o -name .git
         -o -name target -o -name .sccache ')' -prune -o
     ]
     # Collect each external separately: a later pipeline stage can mask a failure.

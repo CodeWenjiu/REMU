@@ -4,13 +4,13 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-kinematics = { path = "../../libs/kinematics" }
-remu_hal = { path = "../../hal/remu_hal" }
-remu_macro = { path = "../../../remu_macro" }
-libm = { workspace = true }
+kinematics.workspace = true
+remu_hal.workspace = true
+remu_macro.workspace = true
+libm.workspace = true
 
 [build-dependencies]
-mjcf = { path = "../robot_arm/mjcf" }
+mjcf.workspace = true
 
 [lints]
 workspace = true

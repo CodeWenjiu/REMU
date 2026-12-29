@@ -1,0 +1,18 @@
+[package]
+name = "remu_simulator"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+remu_isa.workspace = true
+remu_macro.workspace = true
+remu_types.workspace = true
+remu_state.workspace = true
+
+serde.workspace = true
+thiserror.workspace = true
+
+clap = { workspace = true, features = [ "derive", "color" ] }
+
+[lints]
+workspace = true

@@ -7,9 +7,9 @@ edition = "2024"
 # Host-side build-dependency of `robot_arm`: reads the MJCF declared under
 # `[package.metadata.remu] env.REMU_ARM_MODEL` and emits `kinematics.rs` at
 # build time.
-roxmltree = { workspace = true }
-toml = { workspace = true }
-remu_macro = { path = "../../../../remu_macro" }
+roxmltree.workspace = true
+toml.workspace = true
+remu_macro.workspace = true
 
 [lints]
 workspace = true

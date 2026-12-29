@@ -1,0 +1,20 @@
+[package]
+name = "pulse_cli"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = [ "wenjiu <27843087979@qq.com>" ]
+
+[dependencies]
+remu_macro.workspace = true
+pulse_nzea.workspace = true
+pulse_wave.workspace = true
+anyhow.workspace = true
+
+clap = { workspace = true, features = ["color", "env"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

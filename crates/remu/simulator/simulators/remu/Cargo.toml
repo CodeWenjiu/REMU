@@ -1,0 +1,15 @@
+[package]
+name = "remu_simulator_remu"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+softfloat-sys.workspace = true
+remu_simulator.workspace = true
+remu_isa.workspace = true
+remu_macro.workspace = true
+remu_types.workspace = true
+remu_state.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "probe_cli"
+version = "0.1.0"
+edition = "2021"
+description = "FPGA board debug tool for NzeaTile: UART load / reset / monitor"
+
+[[bin]]
+name = "probe"
+path = "src/main.rs"
+
+[dependencies]
+remu_macro.workspace = true
+clap = { workspace = true, features = ["color", "env"] }
+libc.workspace = true
+object = { workspace = true, features = ["read", "std"] }
+asm2hex.workspace = true
+
+[lints]
+workspace = true

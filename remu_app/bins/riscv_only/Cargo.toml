@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-remu_hal = { path = "../../hal/remu_hal" }
+remu_hal.workspace = true
 
 # Test app for the per-app ISA filter: only these targets are allowed
 # (all four are built-in/installed rustc targets; riscv64i / riscv64imac /

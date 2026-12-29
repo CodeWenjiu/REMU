@@ -4,15 +4,15 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-kinematics = { path = "../../libs/kinematics" }
-remu_hal = { path = "../../hal/remu_hal" }
-remu_macro = { path = "../../../remu_macro" }
+kinematics.workspace = true
+remu_hal.workspace = true
+remu_macro.workspace = true
 # sin for the per-joint sweep motion (no_std has no float intrinsics).
-libm = "0.2"
+libm.workspace = true
 
 [build-dependencies]
 # Generates `kinematics.rs` from the model named below (see `build.rs`).
-mjcf = { path = "mjcf" }
+mjcf.workspace = true
 
 [lints]
 workspace = true

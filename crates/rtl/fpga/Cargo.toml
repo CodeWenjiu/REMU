@@ -1,0 +1,19 @@
+[package]
+name = "rtl_fpga"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+remu_macro.workspace = true
+nzea.workspace = true
+rtl_core.workspace = true
+rtl_device.workspace = true
+rtl_common.workspace = true
+rtl_tile.workspace = true
+
+[dev-dependencies]
+rtl_platform.workspace = true
+nzea_test.workspace = true
+
+[lints]
+workspace = true

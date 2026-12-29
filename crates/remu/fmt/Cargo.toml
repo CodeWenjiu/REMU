@@ -1,0 +1,15 @@
+[package]
+name = "remu_fmt"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+remu_isa.workspace = true
+remu_macro.workspace = true
+thiserror.workspace = true
+
+winnow.workspace = true
+capstone.workspace = true
+
+[lints]
+workspace = true

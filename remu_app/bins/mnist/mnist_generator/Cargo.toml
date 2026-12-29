@@ -6,8 +6,8 @@ edition = "2024"
 [dependencies]
 # Hosted GUI: the software renderer plus the winit backend, so it opens a real
 # window without pulling the GPU stack.
-slint = { workspace = true, default-features = false, features = ["compat-1-2", "unsafe-single-threaded", "libm", "renderer-software", "backend-winit"] }
-env_logger = "0.11.11"
+slint = { workspace = true, features = ["libm", "renderer-software", "backend-winit"] }
+env_logger.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true

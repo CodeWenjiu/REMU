@@ -1,6 +1,17 @@
 **/target
+/build
+/result*
+/subjects/*/ibex
 .direnv
 /.sisyphus
 /.sccache
+/.deepseek
+/.Xil/
+/vivado.jou
+/vivado.log
+/vivado_*.backup.jou
+/vivado_*.backup.log
+/vivado_pid*.str
+glog_dump.log
 # MuJoCo writes this next to the process cwd on warnings (see remu_mujoco).
 MUJOCO_LOG.TXT

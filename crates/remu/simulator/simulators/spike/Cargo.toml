@@ -1,0 +1,17 @@
+[package]
+name = "remu_simulator_spike"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+remu_isa.workspace = true
+remu_macro.workspace = true
+remu_simulator.workspace = true
+remu_state.workspace = true
+remu_types.workspace = true
+dlopen2.workspace = true
+sha2.workspace = true
+nanospinner.workspace = true
+
+[lints]
+workspace = true

@@ -3,7 +3,10 @@ name = "rcore_kernel"
 version = "0.1.0"
 edition = "2024"
 
-# Deliberately zero dependencies: the kernel owns its runtime (entry, stack,
+[dependencies]
+remu_macro.workspace = true
+
+# No runtime dependencies. The kernel owns its runtime (entry, stack,
 # linker layout) and talks to the M-mode firmware via SBI. See
 # remu_app/bins/rcore/README.md for the layering rationale.
 # `bare-metal` gates the binary via `required-features`, so hosted builds

@@ -1,8 +1,7 @@
 //! boot-info block layout, mirrored from `remu_state::bus::BootInfo` (the
 //! simulator writes it; the firmware reads it via `a1`). The two sides must
-//! stay in sync — it is a fixed ABI, not a shared crate: the firmware is
-//! deliberately zero-dependency, and the layout is protocol (like the SBI EID
-//! constants).
+//! stay in sync. The firmware has no runtime dependencies and declares this
+//! fixed ABI locally, just like the SBI EID constants.
 
 /// Magic: ASCII "REMU".
 pub(crate) const MAGIC: u32 = 0x5245_4D55;

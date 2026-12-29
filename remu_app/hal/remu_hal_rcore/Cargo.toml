@@ -16,7 +16,7 @@ description = "rcore U-mode arm of remu_hal: syscall-based entry, stdout, exit"
 # on (exclude cannot prevent it), so a host-visible stub form is required.
 
 [dependencies]
-remu_macro = { path = "../../../remu_macro" }
+remu_macro.workspace = true
 
 [lints]
 workspace = true

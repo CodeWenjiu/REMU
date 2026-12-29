@@ -21,8 +21,7 @@
 #![no_std]
 #![no_main]
 
-mod boot_info;
-mod trap;
+remu_macro::mod_prv!(boot_info, trap);
 
 use core::arch::global_asm;
 use core::panic::PanicInfo;

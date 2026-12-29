@@ -1,54 +1,34 @@
 ---
 name: module-setup
-description: Create or reorganize Rust modules following the remu Module Declaration Constitution. Use when adding a new .rs file, moving files, or fixing bare mod violations.
+description: Create or reorganize Rust modules using the workspace's remu_macro declarations and explicit re-exports.
 ---
 
-## Module Declaration Constitution (from AGENTS.md)
+# Module declarations
 
-Every crate MUST declare its modules exclusively through `remu_macro` macros. Manual `mod` / `pub mod` / `pub use` for module plumbing is forbidden.
+Use the macros from `crates/macro` for every file-backed module in the workspace, including integration-test helpers. The owning package declares `remu_macro.workspace = true`. A package that uses the macros only in tests can use a dev-dependency.
 
-| Directory shape | Macro | Generated code |
-|---|---|---|
-| `src/X.rs` (same-dir file) | `mod_flat!(X)` | `mod X; pub use X::*;` |
-| `src/X/mod.rs` (sub-dir) | `mod_pub!(X)` | `pub mod X;` |
-| `src/X.rs` (file, needs path access) | `mod_pub_flat!(X)` | `pub mod X; pub use X::*;` |
+Choose the declaration by visibility. It works for both `src/name.rs` and `src/name/mod.rs`.
 
-## Rules
+| Intended visibility | Declaration |
+|---|---|
+| Private | `remu_macro::mod_prv!(parser, helpers);` |
+| Public | `remu_macro::mod_pub!(reg, bus);` |
+| Within the crate | `remu_macro::mod_pub!(crate, flow);` |
+| Within the parent module | `remu_macro::mod_pub!(super, helpers);` |
 
-1. **Single-call-per-type**: Each macro (`mod_flat!`, `mod_pub!`, `mod_pub_flat!`) appears at most once per file. Merge same-type calls.
-2. **Different types can coexist**: One `mod_flat!` + one `mod_pub!` is fine.
-3. **Inline modules exempt**: `mod func3 { ... }`, `mod tests { ... }` don't need macros.
-4. **`as` alias exception**: `pub use LongName as Short;` is OK after `mod_pub!`.
-5. **Selective re-exports**: Control visibility inside the module with `pub`/`pub(crate)`; `mod_flat!` exports only `pub` items.
+1. Add the file and merge its name into the existing declaration. Group modules by visibility and keep a single call of each macro per file.
+2. Choose the narrowest useful visibility. Prefer exposing a module directly when most of its public items belong in the API.
+3. Follow declarations with explicit re-exports. List every symbol, including in a prelude. Introduce aliases with `as` where needed.
+4. Verify the relevant package with `cargo test --locked -p <package>` in the workspace Nix shell.
 
-## Workflow
+```rust
+remu_macro::mod_prv!(parser, error);
+remu_macro::mod_pub!(prelude);
 
-### Adding a new same-directory file
+pub use error::ParseError;
+pub use parser::parse;
+```
 
-1. Create `src/new_file.rs`
-2. Find the existing `mod_flat!` call in `lib.rs` (or `mod.rs` for sub-modules)
-3. Add the new name to the list
-4. If no `mod_flat!` exists yet, create one: `remu_macro::mod_flat!(new_file);`
+Inline modules such as `mod tests { ... }` keep their normal Rust syntax. The bootstrap in `crates/macro/src/lib.rs` uses direct declarations to define the macros themselves. Keep `#[macro_export]` definitions with their local uses. Downstream crates may import them by name.
 
-### Adding a new sub-directory module
-
-1. Create `src/new_module/mod.rs`
-2. Find the existing `mod_pub!` call
-3. Add the new name
-4. If no `mod_pub!` exists, create one: `remu_macro::mod_pub!(new_module);`
-
-### Adding a file that needs both path access and flat export (e.g., prelude)
-
-1. Create `src/prelude.rs`
-2. Use `remu_macro::mod_pub_flat!(prelude);` — this replaces both `pub mod prelude;` and `pub use prelude::*;`
-
-### Common mistakes to catch
-
-- Using `mod_pub!` for same-directory files → should be `mod_flat!`
-- Bare `mod X;` without macro → violation
-- Separate `pub use X::*;` when `mod_flat!` already does it → redundant
-- Two `mod_flat!` calls instead of one merged call → violation of single-call-per-type
-
-## Exception
-
-`remu_macro/src/lib.rs` uses bare `mod module; mod pattern;` — this is the ONLY allowed exception (bootstrap problem: the macros are defined inside those modules).
+`remu_macro` also provides `require!` and `require_power_of_two!` for validation. Hardware interfaces, bundles and links belong to the nzea DSL in `crates/nzea/dsl` and its procedural macros in `crates/proc_macro/src/nzea`.

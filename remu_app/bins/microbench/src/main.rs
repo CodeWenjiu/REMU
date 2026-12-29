@@ -3,8 +3,7 @@
 
 extern crate alloc;
 
-mod bench;
-mod benches;
+remu_macro::mod_prv!(bench, benches);
 
 use bench::{Bench, Size};
 use benches::{bf, dinic, fib, lzip, md5, pz15, qsort, queen, sieve, ssort};

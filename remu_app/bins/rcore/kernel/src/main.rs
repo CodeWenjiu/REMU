@@ -19,10 +19,7 @@
 #![no_std]
 #![no_main]
 
-mod boot_info;
-mod sbi;
-mod syscall;
-mod trap;
+remu_macro::mod_prv!(boot_info, sbi, syscall, trap);
 
 pub(crate) use sbi::{console_puts, shutdown};
 

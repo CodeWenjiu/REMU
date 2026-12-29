@@ -1,0 +1,33 @@
+[package]
+name = "remu_tui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+remu_isa.workspace = true
+remu_macro.workspace = true
+remu_logger.workspace = true
+remu_types.workspace = true
+remu_fmt.workspace = true
+
+remu_debugger.workspace = true
+
+anyhow.workspace = true
+petgraph.workspace = true
+
+ratatui.workspace = true
+crossterm.workspace = true
+ansi-to-tui.workspace = true
+ctrlc.workspace = true
+
+tabled.workspace = true
+colored.workspace = true
+
+clap = { workspace = true, features = [ "derive", "color" ] }
+winnow.workspace = true
+
+[dev-dependencies]
+remu_state.workspace = true
+
+[lints]
+workspace = true

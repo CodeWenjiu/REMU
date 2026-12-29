@@ -12,9 +12,7 @@
 
 extern crate alloc;
 
-mod cart;
-mod input;
-mod screen;
+remu_macro::mod_prv!(cart, input, screen);
 
 use alloc::rc::Rc;
 use core::cell::Cell;

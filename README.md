@@ -31,7 +31,7 @@ Scores vary with CPU frequency scaling (check your `scaling_governor`), compiler
 
 **Reproduce** (from this repository):
 
-```bash
+```nu
 just run-app microbench target=riscv32im app-args=ref --batch
 just run-app microbench target=riscv32im app-args=ref --platform spike
 ```
@@ -70,11 +70,15 @@ Full matrix details and target-string handling live in [`remu_app/hal/remu_hal/R
 
 | Area | Role |
 |------|------|
-| `remu_tui` | Interactive panes and batch scripts; selects CPUs, coordinates `continue all` and `stop`, and wires shared devices |
-| `remu_debugger` | One `Debugger` per CPU, with its own worker thread, commands and stop flag |
-| `remu_harness` | One `Harness` per debugger, running the DUT and optional difftest reference on that thread |
-| `remu_simulator` | Simulator abstraction and concrete backends: `simulators/remu`, `simulators/spike`, `simulators/cosim` |
-| `remu_state`, `remu_types`, `remu_isa` | Architectural state, buses/devices, ISA typing |
+| [`crates/nzea`](crates/nzea/dsl/README.md) | Hardware description language, CIRCT bindings and trace metadata |
+| [`crates/rtl`](crates/rtl/core/README.md) | Core, tile, FPGA designs and the `rtl_cli` generator |
+| `crates/{bench,probe,pulse}` | Benchmark, board and waveform tools |
+| `crates/macro` | Shared `remu_macro` package |
+| `crates/remu/tui` | Interactive panes and batch scripts; selects CPUs, coordinates `continue all` and `stop`, and wires shared devices |
+| `crates/remu/debugger` | One `Debugger` per CPU, with its own worker thread, commands and stop flag |
+| `crates/remu/harness` | One `Harness` per debugger, running the DUT and optional difftest reference on that thread |
+| `crates/remu/simulator` | Simulator abstraction and concrete backends: `simulators/remu`, `simulators/spike`, `simulators/cosim` |
+| `crates/remu/{state,types,isa}` | Architectural state, buses/devices, ISA typing |
 | `remu_app/{hal,libs,bins}` | Embedded HAL (`riscv-rt`, `embedded-hal`, `embedded-io`, …) and runnable `no_std` apps: `hello_world`, `collection`, `display`/`shader`, `microbench`, `mnist`, `nes`, `slint` — **[remu_app/hal/remu_hal/README.md](remu_app/hal/remu_hal/README.md)** · [中文](remu_app/hal/remu_hal/README_zh.md) |
 
 The `remu_state` bus models memory regions and devices (UART 16550, SiFive test finisher, CLINT, plus interactive `display`/`mouse`/`keyboard` backed by a winit window, a cross-node `mailbox` FIFO whose RX-ready line is a machine external interrupt, and a byte-level I2C bus with a built-in register target). Device/memory configs can come from files via `--dev-base` / `--mem-base`.
@@ -84,6 +88,15 @@ The `remu_state` bus models memory regions and devices (UART 16550, SiFive test 
 ## Environment & workflow (Nix, direnv, just)
 
 The **supported developer environment is Nix-managed** via [`flake.nix`](flake.nix): **Rust nightly** (with `rust-src`, `clippy`, `rust-analyzer`, `llvm-tools-preview`), **RISC-V bare-metal targets** (`riscv32i` / `im` / `imac` `unknown-none-elf`), **Verilator**, **clang/libclang**, **mold**, **qemu**, **Nushell** and **`just`**.
+
+From the repository root, enter `nix develop` for RTL generation, cosim and full workspace tests. For the software simulator or Pulse, `nix develop .#software` works without CIRCT. Initialize Spike with `git submodule update --init --recursive` before using that backend.
+
+```nu
+just build
+just dump --target core --isa riscv32im --flow verilator
+just test
+just run-app microbench target=riscv32im backend=cosim difftest=remu app-args=test --batch
+```
 
 ### Nix + direnv
 
@@ -111,7 +124,7 @@ Day-to-day commands go through **[just](https://github.com/casey/just)** using t
 
 Examples:
 
-```bash
+```nu
 just run -- --help
 just run-app hello_world
 just run-app mnist target=riscv32im_zve32x_zvl128b
@@ -141,31 +154,31 @@ just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # cr
 
 On `remu`, repeating a run automatically reuses the host binary and per-node ELFs when build inputs match. Missing or stale artifacts go back through Cargo.
 
-Use `backend=cosim` with `just run-app` or `platform=cosim` in a `--node` argument. The `remu_simulator_cosim` backend uses the Rust/CIRCT generator in `../nzea` (override with `NZEA_DIR`) and caches each model at `target/remu-so/cosim/<target>/<isa>/<slug>/libcosim.so`.
+Use `backend=cosim` with `just run-app` or `platform=cosim` in a `--node` argument. The default design is the core. Select `sim-opt=target=tile` or an [external subject](subjects/README.md) to change the design. Cosim invokes the workspace's `rtl_cli` on demand and builds a Verilator library. The generated RTL, configuration and library share a cache under `target/remu-so/cosim/<target>/<isa>/<slug>/`. Look for `cache=hit` on repeated runs. Read a waveform with `just pulse --wave <file> info`. The recipe uses the `pulse-release` profile for error recovery.
 
 Each `APP` is one self-contained CPU; following `KEY=VALUE` tokens configure it: `target`, `backend`, `difftest`, `app-args`, `sim-opt`. There are no shared runtime defaults.
 
 Example: run **microbench** on **remu** at `ref` scale, non-interactively:
 
-```bash
+```nu
 just run-app microbench target=riscv32im app-args=ref --batch
 ```
 
 Example: run **mnist** with **Spike** as difftest reference:
 
-```bash
+```nu
 just run-app mnist target=riscv32im_zve32x_zvl128b difftest=spike
 ```
 
 Example: two nodes with difftest enabled:
 
-```bash
+```nu
 just run-app hello_world target=riscv32im difftest=remu timer target=riscv32im difftest=remu --batch
 ```
 
 ### Plain Cargo (inside the shell)
 
-```bash
+```nu
 cargo build --release -p remu_tui
 cargo run -p remu_tui --release -- …
 ```

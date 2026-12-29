@@ -11,7 +11,7 @@ Use this skill when a crate needs to link against a heavy native library (C/C++/
 
 ```
 crate/
-├── build.rs              ← empty (or finds compile-time paths like zlib)
+├── build.rs              ← only if compile-time paths or other build logic are required
 ├── src/
 │   ├── runtime.rs        ← hash-based freshness + build + dlopen2 load
 │   ├── ffi.rs            ← API table (dlopen2 `WrapperApi` struct)
@@ -22,19 +22,17 @@ crate/
 
 ### 1. `.so` output directory
 
-Use `find_workspace_root()` to locate the workspace root, then nest under `target/remu-so/<crate>/`:
+Use `remu_simulator::workspace_root()` to locate the workspace root, then nest under `target/remu-so/<crate>/`:
 
 ```rust
 fn so_dir() -> PathBuf {
-    find_workspace_root().join("target").join("remu-so").join("mycrate")
+    remu_simulator::workspace_root().join("target").join("remu-so").join("mycrate")
 }
 ```
 
 ### 2. Source hash for incremental builds
 
-Recursively hash all source files that affect the `.so` with SHA-256.
-Store the hash in a `.stamp` file next to the `.so`.
-On subsequent calls, compare the stored hash with the current source hash — skip rebuild if they match.
+Fingerprint the sources, tool versions, options and environment that affect the model. Keep unrelated apps, UI code and build outputs outside the generator inputs. In cosim, the fingerprint selects a directory under `target/remu-so/cosim/<target>/<isa>/`. The stamp covers the generated RTL, file list, metadata and compiled library. Verify both digests before loading a cached library and rebuild when either differs.
 
 ### 3. Build function
 
@@ -73,7 +71,7 @@ pub(crate) fn ensure_loaded() -> Result<&'static Container<MyApi>, String> {
 
 Hand the container out to callers (`&'static Container<MyApi>`); method calls go
 through its `Deref` to the API struct (`api.step(ctx)`). If entries live in a
-map, box them so a rehash cannot move them (cosim does).
+map, share each loaded model with callers using `Arc` as in cosim.
 
 ## FFI Module (`src/ffi.rs`)
 
@@ -98,5 +96,5 @@ fast on a missing required symbol.
 
 ## Reference implementations
 
-- `remu_simulator/simulators/spike/src/runtime.rs` — single target
-- `remu_simulator/simulators/cosim/src/runtime.rs` — per-(platform, isa) combination
+- `crates/remu/simulator/simulators/spike/src/runtime.rs` — single target
+- `crates/remu/simulator/simulators/cosim/src/runtime.rs` — per target, ISA and build fingerprint

@@ -1,27 +1,21 @@
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-This repository is a Rust workspace (Edition 2024, nightly toolchain) centered on a RISC-V simulator/debugger stack.
+remu is one Rust workspace (Edition 2024, nightly). Keep crate versions and paths in the root `[workspace.dependencies]`, including build and dev dependencies. Members inherit them with `workspace = true`. Use the single root Cargo.lock, flake and justfile.
 
-- `remu_tui`, `remu_debugger`: interactive CLI and command handling.
-- `remu_simulator`: simulator abstraction and backends (`simulators/remu`, `simulators/spike`, `simulators/cosim`).
-- `remu_isa`: ISA type definitions (IsaDef trait, register types, Xlen, extension configs).
-- `remu_state`, `remu_types`, `remu_fmt`, `remu_macro`, `remu_logger`: shared state, utility types, formatting/parsing, macros, logging.
-- `remu_app/hal`: embedded platform stack — `remu_hal` plus its companion crates (`remu_hal_embedded`, `remu_hal_host`, `remu_hal_macros`, `remu_hal_rcore`, `remu_hal_slint`, `xtask`), used by app build/run flows.
-- `remu_app/libs`: app-side reusable libraries (e.g. `kinematics`).
-- `remu_app/bins`: runnable programs (`hello_world`, `robot_arm`, `mnist`, …) with their private helpers and multi-crate project groups.
+- `crates/remu/{tui,debugger,harness,simulator}` contains the UI, commands, differential harness and simulator traits. The simulator backends live in `crates/remu/simulator/simulators/{remu,spike,cosim}`. Spike is a pinned Git submodule.
+- `crates/remu/{isa,state,types,fmt,logger}` contains ISA types, state, shared types, formatting and logging. `crates/macro` holds declarative macros. `crates/proc_macro` provides the app entry point and the feature-gated nzea syntax.
+- `crates/nzea` implements the hardware description language, CIRCT bindings, syntax, trace metadata and test helpers. `crates/rtl` contains hardware designs, the generator CLI and lab tools.
+- `crates/{bench,probe,pulse}` contains benchmark, board and waveform tools. Use one package per directory under its family and keep package prefixes. For example, `crates/probe/cli` is `probe_cli`.
+- `remu_app/hal` contains HALs and xtask, `remu_app/bins` contains applications and their private helpers, and `remu_app/libs` contains reusable app libraries. Move a private helper to libs when it gains a second consumer.
+- `subjects/` describes external designs, `synth/` holds synthesis flows and `report/` preserves experiment records. Generated designs belong under `build/` and runtime artifacts under `target/`.
 
-New crates are placed by role and reuse scope:
+### Hardware and verification
 
-1. part of the simulator itself → root `remu_*`, flat;
-2. runnable program → `remu_app/bins/`;
-3. platform facility shared by apps → `remu_app/hal/`;
-4. reusable app-side library (two or more consumers, or independent of any app) → `remu_app/libs/` (product-independent crates drop the `remu_` prefix in their package names);
-5. private helper/codegen of a single app → nested inside that app's directory (mark it in the crate description; promote to `libs/` once a second consumer appears).
-
-Nesting is allowed only for multi-crate app projects (`remu_app/bins/nes/{nes,runes_core}`), private helpers (`remu_app/bins/robot_arm/mjcf`), and simulator subsystem bundles (`remu_simulator/simulators/*`); otherwise it is one crate per directory.
-
-Note: `remu` is intended to be used inside the parent `chip-dev` checkout with submodules.
+- Keep the reference decoder, execution, CSR and floating-point behavior independent of the DUT. A software-only build must work without CIRCT. Keep `rtl_core` independent of cache, device, tile, simulation and FPGA implementations. Use `nzea_test` only as a dev dependency.
+- Keep hardware configuration and validation with the consuming module. Pass clock, cache and simulation options explicitly. Apply defaults at entry points and keep resource limits in the CLI. Follow [the RTL conventions](crates/rtl/README.md) for validation, typed ports, bundles and whole-protocol connections.
+- Keep Pulse waveform operations generic. Opt into design metadata with `--trace`. Start with existing expressions and add design-specific events beside their RTL module as needed.
+- Use official Vivado IP models and verify IP signal semantics against vendor documentation or example designs. Simulate IP interactions before board tests. After three unsuccessful hardware trials for the same issue, debug in simulation.
 
 ### Scripting Constitution (MUST follow)
 
@@ -90,7 +84,7 @@ pub use internal::*;     // wildcard re-export
 
 **`prelude` module convention**: Declare with `mod_pub!(prelude);`. Use explicit `pub use crate::module::Item;` inside (never `pub use *;`). External crates import via `use remu_xxx::prelude::*;`.
 
-**Exception — `remu_macro` bootstrap**: Uses bare `mod module; mod pattern;` because the macros are defined inside those modules. This is the only crate allowed to use bare `mod`.
+**Exception — `remu_macro` bootstrap**: Uses bare `mod module; mod require;` because the macros are defined inside those modules. This is the only crate allowed to use bare `mod`.
 
 ### Data-Flow File Conventions (SHOULD follow)
 
@@ -147,7 +141,12 @@ This prevents error details from being printed twice — once by the layer that 
 
 **All commands MUST run inside the Nix dev shell** (`nix develop` or via `direnv allow`). The flake provides required toolchains (Rust nightly, mold, verilator, clang, cmake, etc.) and library paths (zlib, openssl) that the linker needs. Never run `cargo` directly outside the shell.
 
-Use `just` recipes for day-to-day work:
+Use `nix develop .#software` for the software simulator and generic waveform tools. Use the default shell for RTL, cosim and full workspace tests. Keep shell entry outside recipes.
+
+- `just dump --target core --isa riscv32im --flow verilator` generates RTL with the local `rtl_cli`.
+- `just test` runs the RTL suites. `just test rtl_core` selects a package.
+- `just compare-core --isa riscv32imc --profiles baseline,bimodal --skip-sta` checks compressed hardware control workloads.
+- `just run-app microbench target=riscv32im backend=cosim difftest=remu app-args=test --batch` runs the generated core with the independent software reference.
 
 - `just build`: build `remu_tui` in debug mode.
 - `just dev -- <args>`: run debug CLI with backtraces.

@@ -1,0 +1,16 @@
+[package]
+name = "rtl_core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+nzea.workspace = true
+remu_macro.workspace = true
+rtl_platform.workspace = true
+rtl_common.workspace = true
+
+[dev-dependencies]
+nzea_test.workspace = true
+
+[lints]
+workspace = true

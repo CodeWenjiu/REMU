@@ -31,7 +31,7 @@
 
 **复现方式**（本仓库内）：
 
-```bash
+```nu
 just run-app microbench target=riscv32im app-args=ref --batch
 just run-app microbench target=riscv32im app-args=ref --platform spike
 ```
@@ -70,11 +70,15 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 
 | 目录 | 作用 |
 |------|------|
-| `remu_tui` | 交互面板与批处理脚本，负责选择 CPU、协调 `continue all` 和 `stop`、接入共享设备 |
-| `remu_debugger` | 每个 CPU 对应一个 `Debugger`，拥有独立的工作线程、调试命令和停止标志 |
-| `remu_harness` | 每个调试器对应一个 `Harness`，在该线程中执行 DUT 和可选的 difftest 参考模型 |
-| `remu_simulator` | 模拟器抽象与具体后端：`simulators/remu`、`simulators/spike`、`simulators/cosim` |
-| `remu_state`, `remu_types`, `remu_isa` | 体系结构状态、总线/设备、ISA 类型 |
+| [`crates/nzea`](crates/nzea/dsl/README.md) | 硬件描述语言、CIRCT 绑定和波形元数据 |
+| [`crates/rtl`](crates/rtl/core/README.md) | Core、Tile、FPGA 设计与 `rtl_cli` 生成器 |
+| `crates/{bench,probe,pulse}` | 性能数据、板级调试和波形分析 |
+| `crates/macro` | 软件与硬件共用的 `remu_macro` |
+| `crates/remu/tui` | 交互面板与批处理脚本，负责选择 CPU、协调 `continue all` 和 `stop`、接入共享设备 |
+| `crates/remu/debugger` | 每个 CPU 对应一个 `Debugger`，拥有独立的工作线程、调试命令和停止标志 |
+| `crates/remu/harness` | 每个调试器对应一个 `Harness`，在该线程中执行 DUT 和可选的 difftest 参考模型 |
+| `crates/remu/simulator` | 模拟器抽象与具体后端：`simulators/remu`、`simulators/spike`、`simulators/cosim` |
+| `crates/remu/{state,types,isa}` | 体系结构状态、总线/设备、ISA 类型 |
 | `remu_app/{hal,libs,bins}` | 嵌入式 HAL（`riscv-rt`、`embedded-hal`、`embedded-io` 等）与可运行的 `no_std` 应用：`hello_world`、`collection`、`display`/`shader`、`microbench`、`mnist`、`nes`、`slint` — [English](remu_app/hal/remu_hal/README.md) · **[remu_app/hal/remu_hal/README_zh.md](remu_app/hal/remu_hal/README_zh.md)** |
 
 `remu_state` 的总线模型包含内存区域与设备（UART 16550、SiFive test finisher、CLINT，基于 winit 窗口的交互式 `display` / `mouse` / `keyboard`，跨 node 的 `mailbox` FIFO（RX-ready 线为机器外部中断），以及带内置寄存器 target 的字节级 I2C 总线）。设备与内存配置可通过 `--dev-base` / `--mem-base` 从文件加载。
@@ -84,6 +88,15 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 ## 环境与工作流（Nix、direnv、just）
 
 **推荐开发环境由 Nix 提供**（[`flake.nix`](flake.nix)）：**Rust nightly**（含 `rust-src`、`clippy`、`rust-analyzer`、`llvm-tools-preview`）、**RISC-V bare-metal 目标**（`riscv32i` / `im` / `imac-unknown-none-elf`）、**Verilator**、**clang/libclang**、**mold**、**qemu**、**Nushell**、**`just`** 等。
+
+从仓库根目录进入 `nix develop` 即可生成 RTL、运行 cosim 并执行完整测试。只使用软件模型或 Pulse 时可进入 `nix develop .#software`，无需安装 CIRCT。首次使用 Spike 前请执行 `git submodule update --init --recursive`。
+
+```nu
+just build
+just dump --target core --isa riscv32im --flow verilator
+just test
+just run-app microbench target=riscv32im backend=cosim difftest=remu app-args=test --batch
+```
 
 ### Nix + direnv
 
@@ -111,7 +124,7 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 
 示例：
 
-```bash
+```nu
 just run -- --help
 just run-app hello_world
 just run-app mnist target=riscv32im_zve32x_zvl128b
@@ -143,29 +156,29 @@ just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # �
 
 在 `remu` 平台重复运行时，构建输入未变就自动复用宿主程序和各节点 ELF；产物缺失或输入变化时自动交给 Cargo 检查。只切换 `--batch`、`difftest` 或 `sim-opt` 不需要重新构建。
 
-使用 `just run-app` 时指定 `backend=cosim`，直接传入 `--node` 时指定 `platform=cosim`。`remu_simulator_cosim` 后端调用 `../nzea` 中的 Rust/CIRCT 生成器（可用 `NZEA_DIR` 指定路径），模型缓存在 `target/remu-so/cosim/<target>/<isa>/<slug>/libcosim.so`。
+使用 `just run-app` 时指定 `backend=cosim`，直接传入 `--node` 时指定 `platform=cosim`。默认运行 core，可用 `sim-opt=target=tile` 或 [外部核](subjects/README.md) 切换设计。cosim 按需调用本工作区的 `rtl_cli`，用 Verilator 构建动态库。生成的 RTL、配置和库一起缓存在 `target/remu-so/cosim/<target>/<isa>/<slug>/`。运行日志中的 `cache=hit` 表示已复用模型。使用 `just pulse --wave <文件> info` 读取波形，`just pulse` 使用支持错误恢复的 `pulse-release` 构建配置。
 
 示例：在 **remu** 上以 `ref` 规模非交互跑 **microbench**：
 
-```bash
+```nu
 just run-app microbench target=riscv32im app-args=ref --batch
 ```
 
 示例：以 **Spike** 为 difftest 参考跑 **mnist**：
 
-```bash
+```nu
 just run-app mnist target=riscv32im_zve32x_zvl128b difftest=spike
 ```
 
 示例：两个 node，并打开 difftest：
 
-```bash
+```nu
 just run-app hello_world target=riscv32im difftest=remu timer target=riscv32im difftest=remu --batch
 ```
 
 ### 直接使用 Cargo（在已载入的环境中）
 
-```bash
+```nu
 cargo build --release -p remu_tui
 cargo run -p remu_tui --release -- …
 ```
