@@ -256,7 +256,8 @@ where
         set_cosim(self as *mut Self);
         unsafe {
             self.model.fns.set_reset(self.sim_ptr, 1);
-            for _ in 0..100 {
+            // The RTL timer observes the 200 reset clocks before cycle zero.
+            for _ in 0..200 {
                 self.model.fns.eval(self.sim_ptr, 0);
                 self.model.fns.eval(self.sim_ptr, 1);
             }

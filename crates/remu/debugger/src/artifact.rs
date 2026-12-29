@@ -36,6 +36,11 @@ fn executable_digest() -> io::Result<&'static str> {
     if let Some(sha) = HASH.get() {
         return Ok(sha);
     }
+    // Cargo may replace the binary while a model is building. The child
+    // sha256sum process must read the running simulator's image.
+    #[cfg(target_os = "linux")]
+    let path = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
+    #[cfg(not(target_os = "linux"))]
     let path = std::env::current_exe()?;
     let hash = if cfg!(debug_assertions)
         && let Ok(output) = std::process::Command::new("sha256sum").arg(&path).output()
