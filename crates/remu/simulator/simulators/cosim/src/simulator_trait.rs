@@ -255,6 +255,11 @@ where
     fn init(&mut self) {
         set_cosim(self as *mut Self);
         unsafe {
+            // An external core may gate its clock during asynchronous reset.
+            if self.free_running {
+                self.model.fns.set_reset(self.sim_ptr, 0);
+                self.model.fns.eval(self.sim_ptr, 0);
+            }
             self.model.fns.set_reset(self.sim_ptr, 1);
             // The RTL timer observes the 200 reset clocks before cycle zero.
             for _ in 0..200 {
@@ -763,7 +768,7 @@ where
     type Policy = P;
 
     fn set_breakpoint(&mut self, addr: u32) -> Result<(), SimulatorInnerError> {
-        if addr % 4 != 0 {
+        if !addr.is_multiple_of(4) {
             return Err(SimulatorInnerError::BreakpointError(
                 BreakpointErrorKind::NotAligned,
             ));
