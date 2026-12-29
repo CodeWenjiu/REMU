@@ -215,6 +215,9 @@ mod tests {
     #[test]
     fn prompt_shows_platform() {
         assert_eq!(PaneState::new(NodeId(0), Platform::Remu).prompt(), "(remu)> ");
-        assert_eq!(PaneState::new(NodeId(1), Platform::Nzea).prompt(), "(nzea)> ");
+        assert_eq!(
+            PaneState::new(NodeId(1), Platform::Cosim).prompt(),
+            "(cosim)> "
+        );
     }
 }

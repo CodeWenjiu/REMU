@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use remu_harness::{BackendArgKv, CpuOption, MonitorOptions};
 use remu_isa::isa::IsaSpec;
-use remu_simulator_nzea::validate_options as validate_nzea_options;
+use remu_simulator_cosim::validate_options as validate_cosim_options;
 use remu_state::bus::{DeviceConfig, MemRegionSpec, SystemResources};
 use remu_types::{DifftestRef, Platform};
 
@@ -38,7 +38,7 @@ pub struct RunOptions {
     /// Stop each node after this many commits, across all startup commands.
     #[arg(long)]
     pub max_commits: Option<u64>,
-    /// Stop at the first step boundary at or beyond this cycle (nzea only).
+    /// Stop at the first step boundary at or beyond this cycle (cosim only).
     #[arg(long)]
     pub max_cycles: Option<u64>,
     /// Limit each node's cumulative simulation time in milliseconds.
@@ -56,10 +56,10 @@ pub struct RunOptions {
     /// Number of recent retirements to retain (default 64).
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     pub history: Option<u32>,
-    /// Verify a single nzea execution from reset against a saved manifest.
+    /// Verify a single cosim execution from reset against a saved manifest.
     #[arg(long, value_name = "MANIFEST")]
     pub replay: Option<PathBuf>,
-    /// Capture an inclusive range of nzea cycles, numbered from 1.
+    /// Capture an inclusive range of cosim cycles, numbered from 1.
     #[arg(long, value_name="FIRST..LAST", value_parser=parse_window)]
     pub wave_window: Option<(u64, u64)>,
 }
@@ -77,10 +77,10 @@ fn parse_window(raw: &str) -> Result<(u64, u64), String> {
 impl RunOptions {
     pub(crate) fn validate(&self, cpus: &[CpuOption]) -> Result<(), String> {
         for cpu in cpus {
-            if cpu.platform == Platform::Nzea {
-                validate_nzea_options(cpu, self.max_commits.is_some())?;
+            if cpu.platform == Platform::Cosim {
+                validate_cosim_options(cpu, self.max_commits.is_some())?;
             } else if self.max_cycles.is_some() {
-                return Err("--max-cycles requires nzea on every node".into());
+                return Err("--max-cycles requires cosim on every node".into());
             }
         }
         Ok(())
@@ -356,14 +356,21 @@ mod tests {
     }
 
     #[test]
+    fn node_spec_rejects_the_old_backend_name() {
+        let error =
+            DebuggerOption::try_parse_from(["remu", "--node", "platform=nzea"]).unwrap_err();
+        assert!(error.to_string().contains("cosim"));
+    }
+
+    #[test]
     fn node_spec_overrides_cpu_and_bus_per_node() {
         let spec =
-            format!("elf={B},isa=riscv32im,platform=nzea,difftest=spike,init-pc=0x8000_1000");
+            format!("elf={B},isa=riscv32im,platform=cosim,difftest=spike,init-pc=0x8000_1000");
         let opt = DebuggerOption::try_parse_from(["remu", "--node", &spec]).unwrap();
 
         let cpu = &opt.cpu_options()[0];
         assert_eq!(cpu.isa, "riscv32im".parse().unwrap());
-        assert_eq!(cpu.platform, Platform::Nzea);
+        assert_eq!(cpu.platform, Platform::Cosim);
         assert_eq!(cpu.difftest, Some(DifftestRef::Spike));
         assert_eq!(cpu.state.reg.init_pc, 0x8000_1000);
         assert_eq!(cpu.state.bus.elf, Some(PathBuf::from(B)));

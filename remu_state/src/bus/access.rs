@@ -4,7 +4,7 @@ use remu_isa::isa::IsaDef;
 use crate::bus::{Bus, BusError, BusObserver};
 
 /// XLEN-wide bus word: maps one bus word (`u32` or `u64`) onto the concrete
-/// access width. Backends whose bus width follows XLEN (e.g. the nzea DPI
+/// access width. Backends whose bus width follows XLEN (e.g. the cosim DPI
 /// boundary) read/write through [`Bus::read_word`] / [`Bus::write_word_masked`]
 /// instead of branching on `XLEN::BITS`.
 pub trait BusWord: Xlen {

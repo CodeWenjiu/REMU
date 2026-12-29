@@ -6,7 +6,7 @@ pub enum Platform {
     None = 0,
     Remu = 1,
     Spike = 2,
-    Nzea = 3,
+    Cosim = 3,
 }
 
 impl Platform {
@@ -16,7 +16,7 @@ impl Platform {
             Platform::None => "none",
             Platform::Remu => "remu",
             Platform::Spike => "spike",
-            Platform::Nzea => "nzea",
+            Platform::Cosim => "cosim",
         }
     }
 }
@@ -30,9 +30,9 @@ impl FromStr for Platform {
             "none" => Ok(Platform::None),
             "remu" => Ok(Platform::Remu),
             "spike" => Ok(Platform::Spike),
-            "nzea" => Ok(Platform::Nzea),
+            "cosim" => Ok(Platform::Cosim),
             _ => Err(format!(
-                "unknown platform: '{}', supported: none, remu, spike, nzea",
+                "unknown platform: '{}', supported: none, remu, spike, cosim",
                 s
             )),
         }

@@ -1,6 +1,6 @@
 //! Expression language of the stats schema: AST, winnow parser, evaluator.
 //!
-//! Grammar (see `nzea_rtl/src/StatExpr.scala`, the normative reference):
+//! Grammar:
 //!
 //! ```text
 //! expr   := term (('+' | '-') term)*
@@ -157,8 +157,6 @@ fn finite(value: f64) -> Result<f64, Unavailable> {
     }
 }
 
-/// Parse an expression. Fails with the same messages as the Scala reference
-/// (including the offset into the source).
 pub(super) fn parse(src: &str) -> Result<Node, String> {
     let mut input = Expr::new(src);
     expression_all.parse_next(&mut input).map_err(|e| match e {
@@ -189,7 +187,6 @@ struct ExprError {
 }
 
 impl ExprError {
-    /// `{msg} (at offset {pos} of "{src}")`, as the Scala reference renders it.
     fn render(&self, src: &str) -> String {
         format!("{} (at offset {} of \"{}\")", self.msg, self.pos, src)
     }
@@ -527,7 +524,7 @@ mod tests {
     #[test]
     fn parse_errors_report_offsets() {
         // `{msg} (at offset {pos} of "{src}")`; the position names the
-        // offending token, or the end of input (as in the Scala reference).
+        // offending token, or the end of input.
         assert_eq!(
             parse("").unwrap_err(),
             "unexpected end of expression (at offset 0 of \"\")"

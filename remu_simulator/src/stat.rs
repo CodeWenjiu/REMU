@@ -2,7 +2,7 @@
 //!
 //! The platform owns what it measures, how derived values are computed and how
 //! they are ordered/classified; the layers above only render what it returns.
-//! For nzea that declaration is the RTL's stats schema (`*.stats.toml`).
+//! For cosim that declaration is the RTL's stats schema (`*.stats.toml`).
 
 use std::path::PathBuf;
 
@@ -45,7 +45,7 @@ pub struct StatArgs {
 
     /// What to select: `print` (everything, default), `raw` (counters only),
     /// or a counter / derived entry / region name from the platform's
-    /// declaration (nzea: the RTL's stats schema).
+    /// declaration (cosim: the RTL's stats schema).
     pub query: Option<String>,
 }
 

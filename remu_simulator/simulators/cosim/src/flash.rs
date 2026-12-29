@@ -12,9 +12,9 @@ use std::str::FromStr;
 
 use crate::runtime;
 
-/// What an nzea invocation asks for, from `--sim-opt action=`.
+/// What a cosim invocation asks for, from `--sim-opt action=`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum NzeaAction {
+pub enum CosimAction {
     /// Simulate the RTL (the default).
     #[default]
     Run,
@@ -22,7 +22,7 @@ pub enum NzeaAction {
     Flash,
 }
 
-impl FromStr for NzeaAction {
+impl FromStr for CosimAction {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -30,7 +30,7 @@ impl FromStr for NzeaAction {
             "run" => Ok(Self::Run),
             "flash" => Ok(Self::Flash),
             other => Err(format!(
-                "invalid nzea action {other:?} (expected run or flash)"
+                "invalid cosim action {other:?} (expected run or flash)"
             )),
         }
     }
@@ -59,10 +59,10 @@ mod tests {
 
     #[test]
     fn action_parses_run_and_flash_only() {
-        assert_eq!("run".parse::<NzeaAction>(), Ok(NzeaAction::Run));
-        assert_eq!("flash".parse::<NzeaAction>(), Ok(NzeaAction::Flash));
-        assert_eq!(NzeaAction::default(), NzeaAction::Run);
-        assert!("frobnicate".parse::<NzeaAction>().is_err());
+        assert_eq!("run".parse::<CosimAction>(), Ok(CosimAction::Run));
+        assert_eq!("flash".parse::<CosimAction>(), Ok(CosimAction::Flash));
+        assert_eq!(CosimAction::default(), CosimAction::Run);
+        assert!("frobnicate".parse::<CosimAction>().is_err());
     }
 
     #[test]

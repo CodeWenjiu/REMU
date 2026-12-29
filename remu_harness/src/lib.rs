@@ -19,7 +19,7 @@ pub use remu_simulator::{
     BackendArgKv, CpuOption, FuncCmd, PlatformConfig, SimulatorCore, SimulatorDut, SimulatorRef,
     StatArgs, StatCmd, StatOutput, replay,
 };
-pub use remu_simulator_nzea::SimulatorNzea;
+pub use remu_simulator_cosim::SimulatorCosim;
 pub use remu_simulator_remu::SimulatorRemu;
 pub use remu_simulator_spike::SimulatorSpike;
 pub use remu_state::{Console, StateCmd};

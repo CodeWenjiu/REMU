@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README_zh.md)
 
-**remu** is a **RISC-V** execution and debugging stack written in **Rust**. It pairs an interactive front-end with pluggable CPU simulators, optional **differential testing** against a reference model, and a **cycle-accurate RTL co-simulation** backend (nzea, driven through Verilator).
+**remu** is a **RISC-V** execution and debugging stack written in **Rust**. It pairs an interactive front-end with pluggable CPU simulators, optional **differential testing** against a reference model, and a **cycle-accurate RTL co-simulation** backend (cosim, driven through Verilator).
 
 > **Submodule layout:** this repository is a **git submodule** inside the larger **[chip-dev](https://github.com/CodeWenjiu/chip-dev)** project. Because of **workspace / path dependencies**, it is **not fully self-contained** yet. To **build and run tests locally**, clone **[chip-dev](https://github.com/CodeWenjiu/chip-dev) in full** (including submodules, e.g. `git clone --recursive https://github.com/CodeWenjiu/chip-dev.git`) and work from that tree—not from a standalone checkout of `remu` alone.
 
@@ -42,9 +42,9 @@ just run-app microbench target=riscv32im app-args=ref --platform spike
 
 remu **separates the debugger / CLI (front-end) from the execution engine (back-end)**:
 
-- **Multiple simulators** plug in as backends: `remu` (built-in Rust ISA model), `spike` (vendored C++ reference), and `nzea` (Verilator RTL co-simulation).
+- **Multiple simulators** plug in as backends: `remu` (built-in Rust ISA model), `spike` (vendored C++ reference), and `cosim` (Verilator RTL co-simulation).
 - **Differential testing (difftest)** is integrated: the DUT and a **reference model** advance in lockstep; register and memory state are compared to catch semantic mismatches early (per-node `difftest=remu` / `difftest=spike`).
-- **Hardware / RTL** participates through `nzea`: a Verilator-generated cycle model of the custom core, communicating with the front-end over DPI. The same difftest and interactive front-end drives it.
+- **Hardware / RTL** runs through `cosim`. Verilator builds a cycle model that exchanges data with remu over DPI and supports the same debugger and difftest workflow.
 - `platform=none` runs the front-end without a simulator (e.g. for debugging commands only).
 
 This layout keeps the UI and debugging workflow stable while you swap or combine **fast functional models**, **cycle-accurate RTL**, and **golden references**.
@@ -73,7 +73,7 @@ Full matrix details and target-string handling live in [`remu_app/hal/remu_hal/R
 | `remu_tui` | Interactive panes and batch scripts; selects CPUs, coordinates `continue all` and `stop`, and wires shared devices |
 | `remu_debugger` | One `Debugger` per CPU, with its own worker thread, commands and stop flag |
 | `remu_harness` | One `Harness` per debugger, running the DUT and optional difftest reference on that thread |
-| `remu_simulator` | Simulator abstraction and concrete backends: `simulators/remu`, `simulators/spike`, `simulators/nzea` |
+| `remu_simulator` | Simulator abstraction and concrete backends: `simulators/remu`, `simulators/spike`, `simulators/cosim` |
 | `remu_state`, `remu_types`, `remu_isa` | Architectural state, buses/devices, ISA typing |
 | `remu_app/{hal,libs,bins}` | Embedded HAL (`riscv-rt`, `embedded-hal`, `embedded-io`, …) and runnable `no_std` apps: `hello_world`, `collection`, `display`/`shader`, `microbench`, `mnist`, `nes`, `slint` — **[remu_app/hal/remu_hal/README.md](remu_app/hal/remu_hal/README.md)** · [中文](remu_app/hal/remu_hal/README_zh.md) |
 
@@ -117,7 +117,7 @@ just run-app hello_world
 just run-app mnist target=riscv32im_zve32x_zvl128b
 just run-app hello_world timer --batch    # two nodes, one app each
 just run-app comm_test app-args=mailbox:tx target=riscv32i comm_test app-args=mailbox:rx target=riscv32im --batch    # per-node target
-just run-app microbench target=riscv32im backend=nzea difftest=remu --batch    # per-CPU config
+just run-app microbench target=riscv32im backend=cosim difftest=remu app-args=test sim-opt=watchdog=3x5 --batch
 just run-app comm_test app-args=mailbox:tx comm_test app-args=mailbox:rx --batch    # cross-node mailbox + RX interrupt
 just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # cross-node I2C
 ```
@@ -140,6 +140,8 @@ just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # cr
 | `-- REMU_ARGS…` | Forward extra flags to `remu_tui` (e.g. `--startup`, another `--node`) |
 
 On `remu`, repeating a run automatically reuses the host binary and per-node ELFs when build inputs match. Missing or stale artifacts go back through Cargo.
+
+Use `backend=cosim` with `just run-app` or `platform=cosim` in a `--node` argument. The `remu_simulator_cosim` backend uses the Rust/CIRCT generator in `../nzea` (override with `NZEA_DIR`) and caches each model at `target/remu-so/cosim/<target>/<isa>/<slug>/libcosim.so`.
 
 Each `APP` is one self-contained CPU; following `KEY=VALUE` tokens configure it: `target`, `backend`, `difftest`, `app-args`, `sim-opt`. There are no shared runtime defaults.
 

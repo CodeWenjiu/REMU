@@ -164,8 +164,8 @@ impl Controller {
         let ms = read_mtime().wrapping_sub(self.t0) * 1000 / MTIME_TICK_HZ;
         let t = ms as f32 / 1000.0;
 
-        // Only nzea maps the benchmark timer at 0x0020_0000.
-        let bench = option_env!("REMU_BACKEND") == Some("nzea");
+        // Only cosim maps the benchmark timer at 0x0020_0000.
+        let bench = option_env!("REMU_BACKEND") == Some("cosim");
         if bench {
             bench_start();
         }

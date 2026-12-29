@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use remu_harness::{
-    CpuOption, PlatformConfig, SimulatorCore, SimulatorDut, SimulatorNzea, SimulatorRef,
+    CpuOption, PlatformConfig, SimulatorCore, SimulatorCosim, SimulatorDut, SimulatorRef,
     SimulatorRemu, SimulatorSpike,
 };
 use remu_state::{StateFastProfile, StateMmioProfile};
@@ -58,9 +58,11 @@ pub(crate) type RemuMmioRemu<ISA> =
 pub(crate) type RemuMmioSpike<ISA> =
     Config<SimulatorRemu<StateMmioProfile<ISA>, true>, SimulatorSpike<StateMmioProfile<ISA>>>;
 
-/// Nzea DUT, fast observer, no difftest ref.
-pub(crate) type NzeaFast<ISA> = Config<SimulatorNzea<StateFastProfile<ISA>, true>, ()>;
+/// Cosim DUT, fast observer, no difftest ref.
+pub(crate) type CosimFast<ISA> = Config<SimulatorCosim<StateFastProfile<ISA>, true>, ()>;
 
-/// Nzea DUT, MMIO observer, difftest via remu.
-pub(crate) type NzeaMmioRemu<ISA> =
-    Config<SimulatorNzea<StateMmioProfile<ISA>, true>, SimulatorRemu<StateMmioProfile<ISA>, false>>;
+/// Cosim DUT, MMIO observer, difftest via remu.
+pub(crate) type CosimMmioRemu<ISA> = Config<
+    SimulatorCosim<StateMmioProfile<ISA>, true>,
+    SimulatorRemu<StateMmioProfile<ISA>, false>,
+>;

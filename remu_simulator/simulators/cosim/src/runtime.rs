@@ -11,18 +11,18 @@ use dlopen2::wrapper::Container;
 use nanospinner::Spinner;
 use sha2::{Digest, Sha256};
 
-use crate::NzeaTarget;
-use crate::dpi::NZEA_DPI_OPS;
-use crate::nzea_ffi::NzeaApi;
+use crate::RtlTarget;
+use crate::dpi::COSIM_DPI_OPS;
+use crate::ffi::CosimApi;
 
-pub(crate) struct NzeaBuild {
+pub(crate) struct CosimBuild {
     slug: String,
     args: Vec<String>,
 }
 
 fn generator_args(
     cpu: &remu_simulator::CpuOption,
-    target: &NzeaTarget,
+    target: &RtlTarget,
 ) -> Result<Vec<String>, String> {
     let options = cpu.backend_args()?;
     let mut args = std::collections::BTreeMap::new();
@@ -50,10 +50,10 @@ fn generator_args(
             return Err("use node init-pc to set both the RTL and simulator reset PC".into());
         }
         if flag.starts_with('-') || matches!(flag.as_str(), "isa" | "out-dir" | "flow") {
-            return Err(format!("reserved nzea generator option {key}"));
+            return Err(format!("reserved cosim generator option {key}"));
         }
         if args.insert(format!("--{flag}"), value.to_owned()).is_some() {
-            return Err(format!("duplicate nzea option {key}"));
+            return Err(format!("duplicate cosim option {key}"));
         }
     }
     Ok(args.into_iter().flat_map(|(k, v)| [k, v]).collect())
@@ -63,7 +63,7 @@ pub fn validate_options(
     cpu: &remu_simulator::CpuOption,
     require_commits: bool,
 ) -> Result<(), String> {
-    let target: NzeaTarget = cpu
+    let target: RtlTarget = cpu
         .backend_args()?
         .get("target")
         .unwrap_or("core")
@@ -77,15 +77,15 @@ pub fn validate_options(
     generator_args(cpu, &target).map(|_| ())
 }
 
-impl NzeaBuild {
+impl CosimBuild {
     pub(crate) fn new(
         cpu: &remu_simulator::CpuOption,
-        target: &NzeaTarget,
+        target: &RtlTarget,
         isa: &str,
     ) -> Result<Self, String> {
         let args = generator_args(cpu, target)?;
-        let slug =
-            hash_nzea_sources(target, isa, &args).map_err(|e| format!("fingerprint nzea: {e}"))?;
+        let slug = hash_cosim_sources(target, isa, &args)
+            .map_err(|e| format!("fingerprint cosim: {e}"))?;
         Ok(Self { slug, args })
     }
 
@@ -103,30 +103,25 @@ impl NzeaBuild {
 // ---------------------------------------------------------------------------
 
 pub(crate) fn nzea_dir() -> PathBuf {
-    let ws = find_workspace_root();
-    env::var("NZEA_DIR")
+    let dir = env::var_os("NZEA_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| ws.join("..").join("nzea"))
-        .canonicalize()
-        .unwrap_or_else(|_| ws.join("..").join("nzea"))
+        .unwrap_or_else(|| find_workspace_root().join("../nzea"));
+    dir.canonicalize().unwrap_or(dir)
 }
 
 fn find_workspace_root() -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     for p in manifest.ancestors() {
         let toml = p.join("Cargo.toml");
-        if let Ok(s) = fs::read_to_string(&toml) {
-            if s.contains("[workspace]") {
-                return p.to_path_buf();
-            }
+        if let Ok(s) = fs::read_to_string(&toml)
+            && s.contains("[workspace]")
+        {
+            return p.to_path_buf();
         }
     }
     manifest
 }
 
-/// The nzea `just` entry point, addressed the same way for every recipe: run
-/// `<nzea-dir>/justfile` through nzea's own dev shell, from this workspace root.
-/// (`dump` for the RTL, `probe` for the board.)
 pub(crate) fn nzea_just(args: &[&OsStr]) -> Command {
     let nzea = nzea_dir();
     let mut cmd = Command::new("direnv");
@@ -142,29 +137,25 @@ pub(crate) fn nzea_just(args: &[&OsStr]) -> Command {
 }
 
 fn so_dir(target: &str, isa: &str, slug: &str) -> PathBuf {
-    let base = find_workspace_root()
+    find_workspace_root()
         .join("target")
         .join("remu-so")
-        .join("nzea")
+        .join("cosim")
         .join(target)
-        .join(isa);
-    if slug.is_empty() {
-        base
-    } else {
-        base.join(slug)
-    }
+        .join(isa)
+        .join(slug)
 }
 
 fn so_path(target: &str, isa: &str, slug: &str) -> PathBuf {
-    so_dir(target, isa, slug).join("libnzea.so")
+    so_dir(target, isa, slug).join("libcosim.so")
 }
 
 fn stamp_path(target: &str, isa: &str, slug: &str) -> PathBuf {
-    so_dir(target, isa, slug).join("libnzea.stamp")
+    so_dir(target, isa, slug).join("libcosim.stamp")
 }
 
 pub(crate) fn verilog_dir(target: &str, isa: &str, slug: &str) -> PathBuf {
-    so_dir(target, isa, slug).join(format!("nzea-verilog/{target}/{isa}"))
+    so_dir(target, isa, slug).join("verilog")
 }
 
 fn build_dir(target: &str, isa: &str, slug: &str) -> PathBuf {
@@ -172,7 +163,7 @@ fn build_dir(target: &str, isa: &str, slug: &str) -> PathBuf {
 }
 
 fn wrapper_obj(target: &str, isa: &str, slug: &str) -> PathBuf {
-    so_dir(target, isa, slug).join("nzea_wrapper.o")
+    so_dir(target, isa, slug).join("cosim_wrapper.o")
 }
 
 // ---------------------------------------------------------------------------
@@ -183,13 +174,9 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn hash_nzea_sources(target: &NzeaTarget, isa: &str, args: &[String]) -> io::Result<String> {
+fn hash_cosim_sources(target: &RtlTarget, isa: &str, args: &[String]) -> io::Result<String> {
     let mut hasher = Sha256::new();
-    let nzea = nzea_dir();
-    hash_scala_files(&mut hasher, &nzea)?;
-    for file in ["build.mill", "justfile", "flake.lock", "flake.nix"] {
-        hasher.update(Sha256::digest(fs::read(nzea.join(file))?));
-    }
+    hash_generator_sources(&mut hasher, &nzea_dir())?;
     for tool in ["verilator", "g++", "make"] {
         let output = Command::new(tool).arg("--version").output()?;
         if !output.status.success() {
@@ -207,9 +194,9 @@ fn hash_nzea_sources(target: &NzeaTarget, isa: &str, args: &[String]) -> io::Res
     if isa == "riscv32imf" {
         hasher.update(include_bytes!("../c_src/fp_trace.sv"));
     }
-    hasher.update(include_bytes!("nzea_ffi.rs"));
+    hasher.update(include_bytes!("ffi.rs"));
     hasher.update(fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("c_src/nzea_wrapper.cpp"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("c_src/cosim_wrapper.cpp"),
     )?);
     if let Some(dir) = target.subject_dir() {
         hash_dir_files(&mut hasher, &dir)?;
@@ -224,31 +211,57 @@ fn hash_nzea_sources(target: &NzeaTarget, isa: &str, args: &[String]) -> io::Res
     Ok(hex(&hasher.finalize()))
 }
 
-fn hash_scala_files(hasher: &mut Sha256, dir: &Path) -> io::Result<()> {
-    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<io::Result<_>>()?;
+fn hash_generator_sources(hasher: &mut Sha256, nzea: &Path) -> io::Result<()> {
+    for file in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "justfile",
+        "flake.lock",
+        "flake.nix",
+    ] {
+        let path = nzea.join(file);
+        let bytes = fs::read(&path)
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+        hasher.update(Sha256::digest(bytes));
+    }
+    for dir in ["crates/nzea", "crates/nzea_macro", "crates/rtl"] {
+        hash_source_tree(hasher, nzea, Path::new(dir))?;
+    }
+    Ok(())
+}
+
+fn hash_source_tree(hasher: &mut Sha256, root: &Path, dir: &Path) -> io::Result<()> {
+    let path = root.join(dir);
+    let mut entries: Vec<_> = fs::read_dir(&path)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?
+        .collect::<io::Result<_>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let name = entry.file_name();
-        if name
-            .to_str()
-            .is_some_and(|n| matches!(n, ".git" | "target" | "out" | "build" | ".direnv"))
-        {
+        if name.to_str().is_some_and(|n| {
+            matches!(
+                n,
+                ".git" | "target" | "out" | "build" | ".direnv" | ".sccache"
+            )
+        }) {
             continue;
         }
         // `DirEntry::file_type` does not follow symlinks. `.direnv/flake-inputs`
         // links into the Nix store; following it turns this walk into a
         // multi-gigabyte traversal.
         let file_type = entry.file_type()?;
-        let path = entry.path();
+        let path = dir.join(&name);
         if file_type.is_dir() {
-            hash_scala_files(hasher, &path)?;
+            hash_source_tree(hasher, root, &path)?;
         } else if file_type.is_file()
-            && path
-                .extension()
-                .is_some_and(|e| matches!(e.to_str(), Some("scala" | "sv" | "svh" | "v" | "mill")))
+            && (name == "Cargo.toml"
+                || matches!(
+                    path.extension().and_then(OsStr::to_str),
+                    Some("rs" | "sv" | "svh" | "v" | "vh" | "nu")
+                ))
         {
             hasher.update(path.as_os_str().as_encoded_bytes());
-            hasher.update(Sha256::digest(fs::read(&path)?));
+            hasher.update(Sha256::digest(fs::read(entry.path())?));
         }
     }
     Ok(())
@@ -277,14 +290,14 @@ fn hash_dir_files(hasher: &mut Sha256, dir: &Path) -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Build libnzea.so for one (target, isa)
+// Build libcosim.so for one (target, isa)
 // ---------------------------------------------------------------------------
 
-fn build_nzea_so(
-    target: &NzeaTarget,
+fn build_cosim_so(
+    target: &RtlTarget,
     isa_str: &str,
     xlen: u32,
-    build: &NzeaBuild,
+    build: &CosimBuild,
 ) -> Result<(), String> {
     let t = target.as_str();
     let slug = build.slug();
@@ -323,22 +336,8 @@ fn build_nzea_so(
             copy_tree(&assembled, &vlog)?;
         }
         None => {
-            let mut dump = Command::new("direnv");
-            dump.current_dir(&nzea)
-                .env("REQUIRE_FLAKE", "1")
-                .args([
-                    "exec",
-                    ".",
-                    "mill",
-                    "--no-server",
-                    "nzea_cli.runMain",
-                    "nzea_cli.Main",
-                    "--target",
-                    t,
-                    "--isa",
-                    isa_str,
-                    "--out-dir",
-                ])
+            let mut dump = nzea_just(&[OsStr::new("dump")]);
+            dump.args(["--target", t, "--isa", isa_str, "--out-dir"])
                 .arg(&vlog)
                 .args(&build.args);
             run_silent(&mut dump, &format!("nzea dump {t}:{isa_str}"))?;
@@ -354,7 +353,7 @@ fn build_nzea_so(
     let ccache_cc = format!("ccache {cc}");
     let ccache_cxx = format!("ccache {cxx}");
 
-    let verilog_rel = format!("nzea-verilog/{t}/{isa_str}");
+    let verilog_rel = "verilog";
     let filelist = vlog.join("filelist.f");
     let sv_files: Vec<String> = if filelist.exists() {
         let listed: Vec<String> = fs::read_to_string(&filelist)
@@ -374,7 +373,7 @@ fn build_nzea_so(
     };
 
     // Append firtool memory init files
-    let files = append_memory_inits(&vlog, &verilog_rel, sv_files);
+    let files = append_memory_inits(&vlog, verilog_rel, sv_files);
     let makeflags = format!("CC=\"{ccache_cc}\" CXX=\"{ccache_cxx}\"");
     let mut include = std::ffi::OsString::from("-I");
     include.push(&vlog);
@@ -401,7 +400,7 @@ fn build_nzea_so(
     vcmd.args(files);
     if isa_str == "riscv32imf" {
         if !fs::read_to_string(vlog.join("Middle.sv")).is_ok_and(|s| s.contains("fp_trace_valid")) {
-            return Err("RV32IMF requires nzea Middle.fp_trace".into());
+            return Err("RV32IMF requires cosim Middle.fp_trace".into());
         }
         vcmd.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("c_src/fp_trace.sv"));
     }
@@ -410,7 +409,7 @@ fn build_nzea_so(
     spinner.inc(format!("compiling wrapper {t}:{isa_str}..."));
 
     // --- Step 3: compile wrapper ---
-    let wrapper_cc = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("c_src/nzea_wrapper.cpp");
+    let wrapper_cc = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("c_src/cosim_wrapper.cpp");
     let wrapper_o = wrapper_obj(t, isa_str, slug);
     let v_include = find_verilator_include()?;
 
@@ -430,13 +429,13 @@ fn build_nzea_so(
         .arg(&v_build)
         .arg("-Wno-unused-parameter")
         .arg("-Wno-sign-compare")
-        .arg(format!("-DNZEA_MODEL_H=\"{prefix}.h\""))
-        .arg(format!("-DNZEA_MODEL_TYPE={prefix}"))
+        .arg(format!("-DCOSIM_MODEL_H=\"{prefix}.h\""))
+        .arg(format!("-DCOSIM_MODEL_TYPE={prefix}"))
         .arg(format!(
-            "-DNZEA_MODEL_KEY=\"{}\"",
+            "-DCOSIM_MODEL_KEY=\"{}\"",
             build.model_key(t, isa_str)
         ))
-        .arg(format!("-DNZEA_XLEN={xlen}"));
+        .arg(format!("-DCOSIM_XLEN={xlen}"));
 
     run_silent(&mut wcmd, &format!("wrapper compile {t}:{isa_str}"))?;
     spinner.inc(format!("linking {t}:{isa_str}..."));
@@ -466,17 +465,17 @@ fn build_nzea_so(
 // One loaded library per model fingerprint.
 // ---------------------------------------------------------------------------
 
-static NZEA_CACHE: Mutex<Option<HashMap<String, Box<Container<NzeaApi>>>>> = Mutex::new(None);
+static COSIM_CACHE: Mutex<Option<HashMap<String, Box<Container<CosimApi>>>>> = Mutex::new(None);
 
-/// Ensure the nzea .so for the given combination is built and loaded.
-pub(crate) fn ensure_nzea_loaded(
-    target: &NzeaTarget,
+/// Ensure the cosim .so for the given combination is built and loaded.
+pub(crate) fn ensure_cosim_loaded(
+    target: &RtlTarget,
     isa_str: &str,
     xlen: u32,
-    build: &NzeaBuild,
+    build: &CosimBuild,
 ) -> Result<(), String> {
     let key = build.model_key(target.as_str(), isa_str);
-    let mut cache = NZEA_CACHE.lock().map_err(|e| format!("lock: {e}"))?;
+    let mut cache = COSIM_CACHE.lock().map_err(|e| format!("lock: {e}"))?;
     if cache.is_none() {
         *cache = Some(HashMap::new());
     }
@@ -498,9 +497,10 @@ pub(crate) fn ensure_nzea_loaded(
             if stamp.exists() {
                 fs::remove_file(&stamp).map_err(|e| e.to_string())?;
             }
-            build_nzea_so(target, isa_str, xlen, build)?;
-            if hash_nzea_sources(target, isa_str, &build.args).map_err(|e| e.to_string())? != slug {
-                return Err("nzea sources changed during build".into());
+            build_cosim_so(target, isa_str, xlen, build)?;
+            if hash_cosim_sources(target, isa_str, &build.args).map_err(|e| e.to_string())? != slug
+            {
+                return Err("cosim sources changed during build".into());
             }
         }
         let sha = if fresh {
@@ -509,41 +509,42 @@ pub(crate) fn ensure_nzea_loaded(
             digest().map_err(|e| e.to_string())?
         };
         eprintln!(
-            "nzea model={key} cache={} args={:?} library={} sha256={sha}",
+            "cosim model={key} cache={} args={:?} library={} sha256={sha}",
             if fresh { "hit" } else { "rebuild" },
             build.args,
             so.display()
         );
-        let cont: Container<NzeaApi> =
+        let cont: Container<CosimApi> =
             unsafe { Container::load(&so).map_err(|e| format!("dlopen {}: {e}", so.display()))? };
         // Inject the DPI entry points before the model can execute; the shared
         // object deliberately has no undefined host symbols.
-        unsafe { cont.set_dpi_ops(&NZEA_DPI_OPS) };
+        unsafe { cont.set_dpi_ops(&COSIM_DPI_OPS) };
         if !fresh {
             fs::write(&stamp, sha).map_err(|e| e.to_string())?;
         }
         map.insert(key.clone(), Box::new(cont));
     } else {
-        eprintln!("nzea model={key} cache=memory args={:?}", build.args);
+        eprintln!("cosim model={key} cache=memory args={:?}", build.args);
     }
 
     Ok(())
 }
 
 /// Get the cached function table for a combination.
-/// Panics if `ensure_nzea_loaded` wasn't called first.
-pub(crate) fn get_nzea_fns(
+/// Panics if `ensure_cosim_loaded` wasn't called first.
+pub(crate) fn get_cosim_fns(
     target: &str,
     isa_str: &str,
-    build: &NzeaBuild,
-) -> &'static Container<NzeaApi> {
+    build: &CosimBuild,
+) -> &'static Container<CosimApi> {
     let key = build.model_key(target, isa_str);
-    let cache = NZEA_CACHE.lock().expect("nzea cache lock");
-    let map = cache.as_ref().expect("nzea cache not initialized");
+    let cache = COSIM_CACHE.lock().expect("cosim cache lock");
+    let map = cache.as_ref().expect("cosim cache not initialized");
     // Safety: entries are boxed (a rehash cannot move them) and the map is
     // never freed (static Mutex), so references are 'static.
-    let ptr: *const Container<NzeaApi> =
-        &**map.get(&key).expect("nzea not loaded for this combination");
+    let ptr: *const Container<CosimApi> = &**map
+        .get(&key)
+        .expect("cosim not loaded for this combination");
     unsafe { &*ptr }
 }
 
@@ -690,7 +691,7 @@ mod tests {
                     sim_opt: raw.iter().map(|s| s.parse().unwrap()).collect(),
                     ..Default::default()
                 },
-                &NzeaTarget::Core,
+                &RtlTarget::Core,
             )
         };
         let a = args(&["lsqDepth=8", "watchdog=3x5", "bpu=bimodal:64:16+ras:8"]).unwrap();
@@ -718,31 +719,72 @@ mod tests {
     }
 
     #[test]
+    fn generator_fingerprint_tracks_rtl_inputs_across_checkouts() {
+        let root = env::temp_dir().join(format!("remu-cosim-cargo-{}", std::process::id()));
+        for dir in ["rtl/cli/src", "nzea/dsl", "nzea_macro", "pulse"] {
+            fs::create_dir_all(root.join("crates").join(dir)).unwrap();
+        }
+        for file in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "justfile",
+            "flake.lock",
+            "flake.nix",
+        ] {
+            fs::write(root.join(file), "").unwrap();
+        }
+        let fingerprint = |dir: &Path| {
+            let mut hasher = Sha256::new();
+            hash_generator_sources(&mut hasher, dir).unwrap();
+            hasher.finalize()
+        };
+        for file in [
+            "crates/rtl/cli/src/main.rs",
+            "crates/rtl/cli/Cargo.toml",
+            "crates/rtl/cli/src/dpi.sv",
+            "crates/nzea/dsl/lib.rs",
+            "crates/nzea_macro/lib.rs",
+            "Cargo.lock",
+        ] {
+            fs::write(root.join(file), "original").unwrap();
+            let before = fingerprint(&root);
+            fs::write(root.join(file), "changed").unwrap();
+            assert_ne!(before, fingerprint(&root), "{file}");
+        }
+        let before = fingerprint(&root);
+        fs::write(root.join("crates/pulse/main.rs"), "unrelated").unwrap();
+        let moved = root.with_extension("moved");
+        fs::rename(&root, &moved).unwrap();
+        assert_eq!(before, fingerprint(&moved));
+        fs::remove_dir_all(moved).unwrap();
+    }
+
+    #[test]
     fn hash_ignores_symlinked_directories() {
         use std::os::unix::fs::symlink;
 
-        let base = std::env::temp_dir().join(format!("remu-nzea-hash-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("remu-cosim-hash-{}", std::process::id()));
         let root = base.join("root");
         let outside = base.join("outside");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(&outside).unwrap();
-        fs::write(root.join("src/a.scala"), b"class A").unwrap();
-        fs::write(outside.join("b.scala"), b"class B").unwrap();
+        fs::write(root.join("src/a.rs"), b"struct A;").unwrap();
+        fs::write(outside.join("b.rs"), b"struct B;").unwrap();
         symlink(&outside, root.join("link")).unwrap();
 
         let mut before = Sha256::new();
-        hash_scala_files(&mut before, &root).unwrap();
+        hash_source_tree(&mut before, &root, Path::new("")).unwrap();
 
-        fs::write(outside.join("b.scala"), b"class C").unwrap();
+        fs::write(outside.join("b.rs"), b"struct C;").unwrap();
         let mut after = Sha256::new();
-        hash_scala_files(&mut after, &root).unwrap();
+        hash_source_tree(&mut after, &root, Path::new("")).unwrap();
 
         let original = before.finalize();
         assert_eq!(original, after.finalize());
-        fs::write(root.join("src/a.scala"), b"class D").unwrap();
+        fs::write(root.join("src/a.rs"), b"struct D;").unwrap();
         let mut changed = Sha256::new();
-        hash_scala_files(&mut changed, &root).unwrap();
+        hash_source_tree(&mut changed, &root, Path::new("")).unwrap();
         assert_ne!(original, changed.finalize());
         fs::remove_dir_all(&base).unwrap();
     }

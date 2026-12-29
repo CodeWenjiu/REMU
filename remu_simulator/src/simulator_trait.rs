@@ -19,7 +19,7 @@ pub trait SimulatorCore<P: StatePolicy> {
     fn init(&mut self) {}
 
     /// Callback when a trace option is toggled via func. Upper layer calls this after applying the change.
-    /// Default: no-op. Simulators (e.g. nzea) may open waveform file on first Wavetrace enable.
+    /// Default: no-op. Simulators (e.g. cosim) may open waveform file on first Wavetrace enable.
     #[inline(always)]
     fn on_trace_change(&mut self, kind: TraceKind, enabled: bool) {
         let _ = (kind, enabled);
@@ -86,7 +86,7 @@ pub trait SimulatorCore<P: StatePolicy> {
     }
 
     /// Take and clear observer events (MMIO, memory writes) from this step.
-    /// Allows simulator to apply internal logic (e.g. nzea may merge/transform for difftest).
+    /// Allows simulator to apply internal logic (e.g. cosim may merge/transform for difftest).
     #[inline(always)]
     fn take_observer_events(&mut self) -> Vec<ObserverEvent> {
         vec![]
@@ -161,7 +161,7 @@ pub trait SimulatorDut: SimulatorCore<<Self as SimulatorDut>::Policy> {
     }
 
     /// Platform-specific statistics (e.g. counter readout, IPC). Each platform
-    /// owns its own counters and derived values (nzea: the RTL's stats schema;
+    /// owns its own counters and derived values (cosim: the RTL's stats schema;
     /// remu: none — the default returns nothing). Filtering, evaluation and
     /// grouping/order are applied by the platform implementation; `Err` carries
     /// a user-facing message (unknown query, missing schema, build mismatch).

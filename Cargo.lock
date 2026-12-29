@@ -4712,7 +4712,7 @@ dependencies = [
  "remu_harness",
  "remu_isa",
  "remu_macro",
- "remu_simulator_nzea",
+ "remu_simulator_cosim",
  "remu_state",
  "remu_types",
  "serde_json",
@@ -4801,7 +4801,7 @@ dependencies = [
  "remu_isa",
  "remu_macro",
  "remu_simulator",
- "remu_simulator_nzea",
+ "remu_simulator_cosim",
  "remu_simulator_remu",
  "remu_simulator_spike",
  "remu_state",
@@ -4847,7 +4847,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "remu_simulator_nzea"
+name = "remu_simulator_cosim"
 version = "0.1.0"
 dependencies = [
  "dlopen2",

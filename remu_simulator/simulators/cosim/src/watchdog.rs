@@ -1,4 +1,4 @@
-//! Deadlock watchdog for the nzea backend: monitors architectural progress (commits)
+//! Deadlock watchdog for the cosim backend: monitors architectural progress (commits)
 //! from a background thread. When no commit is reported for `misses × interval`, the
 //! thread prints what it saw, flags the trip, and raises the shared interrupt flag so
 //! the run stops; the blocked simulator's poll then reports `Stalled` instead of the
@@ -59,7 +59,7 @@ impl Watchdog {
         let tripped_clone = Arc::clone(&tripped);
 
         let handle = thread::Builder::new()
-            .name("nzea-watchdog".into())
+            .name("cosim-watchdog".into())
             .spawn(move || {
                 let mut consecutive = 0u32;
                 let mut last_commit_cycle = 0u64;
@@ -72,7 +72,7 @@ impl Watchdog {
                             // Detection point: report what we saw, then let the run
                             // stop. The error that reaches the top carries no data.
                             eprintln!(
-                                "nzea watchdog: no commit for {misses} × {interval:?} \
+                                "cosim watchdog: no commit for {misses} × {interval:?} \
                                  (last commit at cycle {last_commit_cycle}); stopping the run"
                             );
                             tripped_clone.store(true, Ordering::Relaxed);

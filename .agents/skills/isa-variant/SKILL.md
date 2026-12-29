@@ -19,7 +19,7 @@ description: Add a new ISA variant or extension to remu. Covers Isa<W, M, V> ali
   duplicated per alias. `ISA_STR` is the canonical `riscv*` spelling; `SPIKE_ISA_STR`
   is Spike's `rv*` spelling.
 - Backend support is **not** in the ISA table: each backend owns its matrix
-  (`RemuIsaKind`, `NzeaIsaKind`).
+  (`RemuIsaKind`, `CosimIsaKind`).
 
 ## Adding a variant from existing axes
 
@@ -61,12 +61,12 @@ Example: `RV64IM_zve32x_zvl128b`.
    - add the `spawn_remu!` arm in `remu_debugger/src/boot.rs`
    - import the alias in `remu_debugger/src/boot.rs`
 
-   **nzea** (`remu_simulator/simulators/nzea/src/supported_isa.rs`):
-   - add a `NzeaIsaKind` variant and a `try_from_isa_spec` match arm
-   - add `impl NzeaIsa for <Alias> {}` in `nzea_ffi.rs` if the DPI channel
+   **cosim** (`remu_simulator/simulators/cosim/src/supported_isa.rs`):
+   - add a `CosimIsaKind` variant and a `try_from_isa_spec` match arm
+   - add `impl CosimIsa for <Alias> {}` in `ffi.rs` if the DPI channel
      supports its XLEN
-   - add the `spawn_nzea!` arm in `remu_debugger/src/boot.rs`
-   - nzea's model key comes from `P::ISA::ISA_STR`; it must match what
+   - add the `spawn_cosim!` arm in `remu_debugger/src/boot.rs`
+   - cosim's model key comes from `P::ISA::ISA_STR`; it must match what
      nzea's `just dump --isa <str>` accepts
 
    **spike** uses `P::ISA::SPIKE_ISA_STR`; no per-ISA string belongs in the
@@ -109,14 +109,13 @@ encode semantics.** The `Isa` decoder is already a single source of truth.
 2. Update `Isa::strings()` for the new `VLENB` and, if needed, `ExtensionSpec`
    / `IsaBase` parsing.
 
-3. Update the backend matrices. nzea currently supports only the base I/M
-   variants; do not add a Zve arm there without RTL support.
+3. Update the backend matrices. cosim supports RV32I, IM, IMF and RV64I, IM; do not add a Zve arm there without RTL support.
 
 ## Do not
 
 - Do not reintroduce `for_each_isa!`, `RV32IM` marker structs, or a manual
   `impl IsaDef` per variant.
-- Do not add a `NZEA_ISA_STR`/`MISA`/`HAS_M` copy to a backend or alias; use
+- Do not add a `COSIM_ISA_STR`/`MISA`/`HAS_M` copy to a backend or alias; use
   `P::ISA::ISA_STR`, `P::ISA::SPIKE_ISA_STR`, and `P::ISA::HAS_M`.
 - Do not make a layout-bearing extension a runtime bool. The state type and
   its size must be known at compile time.
@@ -133,12 +132,11 @@ cargo clippy --workspace --all-targets
 # remu backend (use --batch to avoid the interactive prompt)
 just run-app hello_world target=<target> --batch
 
-# nzea backend, for a supported variant
-just run-app hello_world target=<target> backend=nzea sim-opt=watchdog=3x5 --batch
+# cosim backend, for a supported variant
+just run-app hello_world target=<target> backend=cosim difftest=remu sim-opt=watchdog=3x5 --batch
 
 # microbench sanity
 just run-app microbench target=riscv32im app-args=ref --batch
 ```
 
-The first nzea run may rebuild its model; a failure in nzea's RTL dump is an
-external nzea issue, not a remu ISA change.
+The first cosim run may rebuild its model using nzea's RTL generator.

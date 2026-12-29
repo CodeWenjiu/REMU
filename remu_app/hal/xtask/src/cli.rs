@@ -307,7 +307,7 @@ mod tests {
         let inv = parse(&[
             "microbench",
             "target=riscv32im",
-            "backend=nzea",
+            "backend=cosim",
             "difftest=remu",
             "app-args=test",
             "sim-opt=watchdog=3x5",
@@ -318,7 +318,7 @@ mod tests {
         let spec = &inv.apps[0];
         assert_eq!(spec.name, "microbench");
         assert_eq!(spec.target.as_deref(), Some("riscv32im"));
-        assert_eq!(spec.backend.as_deref(), Some("nzea"));
+        assert_eq!(spec.backend.as_deref(), Some("cosim"));
         assert_eq!(spec.difftest.as_deref(), Some("remu"));
         assert_eq!(spec.app_args.as_deref(), Some("test"));
         assert_eq!(spec.sim_opts, vec!["watchdog=3x5".to_string()]);

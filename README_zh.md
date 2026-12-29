@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-**remu** 是一套用 **Rust** 编写的 **RISC-V** 执行与调试框架。它将交互式前端与可插拔的 CPU 模拟器结合，支持与参考模型 **差分测试（difftest）**，并提供 **周期精确的 RTL 协同仿真** 后端（nzea，基于 Verilator）。
+**remu** 是一套用 **Rust** 编写的 **RISC-V** 执行与调试框架。它将交互式前端与可插拔的 CPU 模拟器结合，支持与参考模型 **差分测试（difftest）**，并提供 **周期精确的 RTL 协同仿真** 后端（cosim，基于 Verilator）。
 
 > **子模块说明：** 本仓库是更大项目 **[chip-dev](https://github.com/CodeWenjiu/chip-dev)** 中的 **git submodule**。受 **workspace / 路径依赖** 等限制，目前 **不能作为独立仓库完整跑通**。若要在本地 **构建与测试**，请 **整体拉取 [chip-dev](https://github.com/CodeWenjiu/chip-dev)（含 submodule）**，例如 `git clone --recursive https://github.com/CodeWenjiu/chip-dev.git`，并在该顶层工程下使用；**不要**只单独 clone `remu` 期望一键可用。
 
@@ -42,9 +42,9 @@ just run-app microbench target=riscv32im app-args=ref --platform spike
 
 remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 
-- **多种模拟器** 可作为后端接入：`remu`（内置 Rust ISA 模型）、`spike`（随仓库提供的 C++ 参考实现）、`nzea`（Verilator RTL 协同仿真）。
+- **多种模拟器** 可作为后端接入：`remu`（内置 Rust ISA 模型）、`spike`（随仓库提供的 C++ 参考实现）、`cosim`（Verilator RTL 协同仿真）。
 - 内置 **差分测试（difftest）**：DUT 与 **参考模型** 同步推进，对比寄存器与内存状态，尽早发现语义偏差（每个 node 用 `difftest=remu` / `difftest=spike`）。
-- **硬件 / RTL** 通过 `nzea` 参与：Verilator 生成的定制核心周期模型，经 DPI 与前端通信，复用同一套 difftest 与交互前端。
+- **硬件 / RTL** 通过 `cosim` 运行。Verilator 生成的周期模型经 DPI 与 remu 交换数据，复用同一套调试和差分测试流程。
 - `platform=none` 可在不带模拟器的情况下运行前端（例如仅调试命令）。
 
 这样在更换或组合 **快速功能级模型**、**周期精确 RTL** 与 **黄金参考模型** 时，交互与调试流程可以保持稳定。
@@ -73,7 +73,7 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 | `remu_tui` | 交互面板与批处理脚本，负责选择 CPU、协调 `continue all` 和 `stop`、接入共享设备 |
 | `remu_debugger` | 每个 CPU 对应一个 `Debugger`，拥有独立的工作线程、调试命令和停止标志 |
 | `remu_harness` | 每个调试器对应一个 `Harness`，在该线程中执行 DUT 和可选的 difftest 参考模型 |
-| `remu_simulator` | 模拟器抽象与具体后端：`simulators/remu`、`simulators/spike`、`simulators/nzea` |
+| `remu_simulator` | 模拟器抽象与具体后端：`simulators/remu`、`simulators/spike`、`simulators/cosim` |
 | `remu_state`, `remu_types`, `remu_isa` | 体系结构状态、总线/设备、ISA 类型 |
 | `remu_app/{hal,libs,bins}` | 嵌入式 HAL（`riscv-rt`、`embedded-hal`、`embedded-io` 等）与可运行的 `no_std` 应用：`hello_world`、`collection`、`display`/`shader`、`microbench`、`mnist`、`nes`、`slint` — [English](remu_app/hal/remu_hal/README.md) · **[remu_app/hal/remu_hal/README_zh.md](remu_app/hal/remu_hal/README_zh.md)** |
 
@@ -117,7 +117,7 @@ just run-app hello_world
 just run-app mnist target=riscv32im_zve32x_zvl128b
 just run-app hello_world timer --batch    # 两个 node，各一个 app
 just run-app comm_test app-args=mailbox:tx target=riscv32i comm_test app-args=mailbox:rx target=riscv32im --batch    # 每个 node 自己的 target
-just run-app microbench target=riscv32im backend=nzea difftest=remu --batch    # 每个 CPU 独立配置
+just run-app microbench target=riscv32im backend=cosim difftest=remu app-args=test sim-opt=watchdog=3x5 --batch
 just run-app comm_test app-args=mailbox:tx comm_test app-args=mailbox:rx --batch    # 跨 node mailbox + RX 中断
 just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # 跨 node I2C
 ```
@@ -142,6 +142,8 @@ just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # �
 每个 `APP` 就是一个自包含的 CPU；后面的 `KEY=VALUE` 参数都属于它：`target`、`backend`、`difftest`、`app-args`、`sim-opt`，没有共享的运行期默认值。
 
 在 `remu` 平台重复运行时，构建输入未变就自动复用宿主程序和各节点 ELF；产物缺失或输入变化时自动交给 Cargo 检查。只切换 `--batch`、`difftest` 或 `sim-opt` 不需要重新构建。
+
+使用 `just run-app` 时指定 `backend=cosim`，直接传入 `--node` 时指定 `platform=cosim`。`remu_simulator_cosim` 后端调用 `../nzea` 中的 Rust/CIRCT 生成器（可用 `NZEA_DIR` 指定路径），模型缓存在 `target/remu-so/cosim/<target>/<isa>/<slug>/libcosim.so`。
 
 示例：在 **remu** 上以 `ref` 规模非交互跑 **microbench**：
 

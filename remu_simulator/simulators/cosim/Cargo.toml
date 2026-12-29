@@ -1,5 +1,5 @@
 [package]
-name = "remu_simulator_nzea"
+name = "remu_simulator_cosim"
 version = "0.1.0"
 edition = "2024"
 

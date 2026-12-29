@@ -1,6 +1,6 @@
-// C++ glue for Verilated Nzea models: C API so Rust can create/drive the simulator.
-// Built per (target, isa) combination; define NZEA_MODEL_TYPE, NZEA_MODEL_KEY,
-// NZEA_MODEL_H and NZEA_XLEN before compiling.
+// C++ glue for Verilated models: C API so Rust can create/drive the simulator.
+// Built per (target, isa) combination; define COSIM_MODEL_TYPE, COSIM_MODEL_KEY,
+// COSIM_MODEL_H and COSIM_XLEN before compiling.
 #include "verilated.h"
 #include "verilated_fst_c.h"
 #include "verilated_vpi.h"
@@ -9,137 +9,78 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <map>
+#include <memory>
 #include <string>
 
-#ifndef NZEA_MODEL_TYPE
-#error "Define NZEA_MODEL_TYPE to the Verilator class (e.g. -DNZEA_MODEL_TYPE=VTop_core_riscv32i)"
+#ifndef COSIM_MODEL_TYPE
+#error "Define COSIM_MODEL_TYPE to the Verilator class (e.g. -DCOSIM_MODEL_TYPE=VTop_core_riscv32i)"
 #endif
-#ifndef NZEA_MODEL_KEY
-#error "Define NZEA_MODEL_KEY to the model key string (e.g. -DNZEA_MODEL_KEY=\\\"core:riscv32i\\\")"
+#ifndef COSIM_MODEL_KEY
+#error "Define COSIM_MODEL_KEY to the model key string (e.g. -DCOSIM_MODEL_KEY=\\\"core:riscv32i\\\")"
 #endif
-#ifndef NZEA_MODEL_H
-#error "Define NZEA_MODEL_H to the header filename (e.g. -DNZEA_MODEL_H=\"VTop_core_riscv32i.h\")"
+#ifndef COSIM_MODEL_H
+#error "Define COSIM_MODEL_H to the header filename (e.g. -DCOSIM_MODEL_H=\"VTop_core_riscv32i.h\")"
 #endif
-#ifndef NZEA_XLEN
-#error "Define NZEA_XLEN to the model's XLEN (32 or 64)"
+#ifndef COSIM_XLEN
+#error "Define COSIM_XLEN to the model's XLEN (32 or 64)"
 #endif
-#if NZEA_XLEN != 32 && NZEA_XLEN != 64
-#error "NZEA_XLEN must be 32 or 64"
+#if COSIM_XLEN != 32 && COSIM_XLEN != 64
+#error "COSIM_XLEN must be 32 or 64"
 #endif
-#include NZEA_MODEL_H
+#include COSIM_MODEL_H
 
-#define NZEA_MODEL_LIST(X) X(NZEA_MODEL_KEY, NZEA_MODEL_TYPE)
-
-struct TraceState {
-    VerilatedFstC* tfp = nullptr;
+struct Cosim {
+    COSIM_MODEL_TYPE model;
+    std::unique_ptr<VerilatedFstC> trace;
     uint64_t time = 0;
 };
 
-static std::map<void*, TraceState> s_trace_map;
-
-static bool model_eq(const char* a, const char* b) {
-    return a && b && std::strcmp(a, b) == 0;
-}
-
 extern "C" {
 
-void* nzea_create(const char* model) {
+Cosim* cosim_create(const char* key) {
+    if (!key || std::strcmp(key, COSIM_MODEL_KEY) != 0) {
+        return nullptr;
+    }
     Verilated::traceEverOn(true);
-#define CASE_CREATE(KEY, TYPE) \
-    if (model_eq(model, KEY)) { \
-        return new TYPE();       \
-    }
-    NZEA_MODEL_LIST(CASE_CREATE)
-#undef CASE_CREATE
-    return nullptr;
+    return new Cosim();
 }
 
-void nzea_destroy(void* sim, const char* model) {
-    auto it = s_trace_map.find(sim);
-    if (it != s_trace_map.end()) {
-        it->second.tfp->close();
-        delete it->second.tfp;
-        s_trace_map.erase(it);
-    }
-#define CASE_DESTROY(KEY, TYPE)       \
-    if (model_eq(model, KEY)) {       \
-        delete static_cast<TYPE*>(sim); \
-        return;                       \
-    }
-    NZEA_MODEL_LIST(CASE_DESTROY)
-#undef CASE_DESTROY
+void cosim_set_reset(Cosim* sim, int val) {
+    sim->model.reset = val;
 }
 
-void nzea_set_clock(void* sim, const char* model, int val) {
-#define CASE_SET_CLOCK(KEY, TYPE)    \
-    if (model_eq(model, KEY)) {      \
-        static_cast<TYPE*>(sim)->clock = val; \
-        return;                      \
-    }
-    NZEA_MODEL_LIST(CASE_SET_CLOCK)
-#undef CASE_SET_CLOCK
+void cosim_eval(Cosim* sim, int clock) {
+    sim->model.clock = clock;
+    sim->model.eval();
 }
 
-void nzea_set_reset(void* sim, const char* model, int val) {
-#define CASE_SET_RESET(KEY, TYPE)    \
-    if (model_eq(model, KEY)) {      \
-        static_cast<TYPE*>(sim)->reset = val; \
-        return;                      \
-    }
-    NZEA_MODEL_LIST(CASE_SET_RESET)
-#undef CASE_SET_RESET
-}
-
-void nzea_eval(void* sim, const char* model) {
-#define CASE_EVAL(KEY, TYPE)         \
-    if (model_eq(model, KEY)) {      \
-        static_cast<TYPE*>(sim)->eval(); \
-        return;                      \
-    }
-    NZEA_MODEL_LIST(CASE_EVAL)
-#undef CASE_EVAL
-}
-
-void nzea_trace_open(void* sim, const char* model, const char* filename) {
-    if (s_trace_map.count(sim)) {
+void cosim_trace_open(Cosim* sim, const char* filename) {
+    if (sim->trace) {
         return;
     }
-
-    VerilatedFstC* tfp = new VerilatedFstC();
-#define CASE_TRACE(KEY, TYPE)                        \
-    if (model_eq(model, KEY)) {                      \
-        static_cast<TYPE*>(sim)->contextp()->trace(tfp, 99, 0); \
-    } else
-    NZEA_MODEL_LIST(CASE_TRACE)
-    {
-        delete tfp;
-        return;
-    }
-#undef CASE_TRACE
-
-    tfp->open(filename ? filename : "trace.fst");
-    tfp->dumpvars(0, "");
-    s_trace_map[sim] = {tfp, 0};
+    sim->trace = std::make_unique<VerilatedFstC>();
+    sim->model.contextp()->trace(sim->trace.get(), 99, 0);
+    sim->trace->open(filename ? filename : "trace.fst");
+    sim->trace->dumpvars(0, "");
+    sim->time = 0;
 }
 
-void nzea_trace_dump(void* sim) {
-    auto it = s_trace_map.find(sim);
-    if (it == s_trace_map.end()) {
-        return;
+void cosim_trace_dump(Cosim* sim) {
+    if (sim->trace) {
+        sim->trace->dump(sim->time++);
     }
-    it->second.tfp->dump(it->second.time);
-    it->second.time++;
 }
 
-void nzea_trace_close(void* sim) {
-    auto it = s_trace_map.find(sim);
-    if (it == s_trace_map.end()) {
-        return;
+void cosim_trace_close(Cosim* sim) {
+    if (sim->trace) {
+        sim->trace->close();
+        sim->trace.reset();
     }
-    it->second.tfp->close();
-    delete it->second.tfp;
-    s_trace_map.erase(it);
+}
+
+void cosim_destroy(Cosim* sim) {
+    cosim_trace_close(sim);
+    delete sim;
 }
 
 // ---------------------------------------------------------------------------
@@ -149,7 +90,7 @@ void nzea_trace_close(void* sim) {
 // Callback invoked for each stat_* counter: leaf name (NUL-terminated), the raw
 // VPI words (`lo` first) and the signal's actual width in bits. Assembling the
 // words into a u64 is left to the consumer, where it can be unit-tested.
-typedef void (*nzea_stat_callback)(const char* name, uint32_t lo, uint32_t hi, uint32_t width,
+typedef void (*cosim_stat_callback)(const char* name, uint32_t lo, uint32_t hi, uint32_t width,
                                    void* userdata);
 
 // Read a counter's raw words at its actual width. Verilator quirk: the first
@@ -179,7 +120,7 @@ static void read_stat_value(vpiHandle h, int width, uint32_t* lo, uint32_t* hi) 
 // Recursively walk module hierarchy, invoking cb for every reg whose leaf name
 // starts with "stat_". Returns the number of signals visited in this scope.
 // Handles from vpi_scan are managed by Verilator — never vpi_free_object them.
-static int collect_stat_signals(vpiHandle scope, nzea_stat_callback cb, void* userdata) {
+static int collect_stat_signals(vpiHandle scope, cosim_stat_callback cb, void* userdata) {
     int count = 0;
     vpiHandle regs = vpi_iterate(vpiReg, scope);
     if (regs) {
@@ -214,13 +155,13 @@ static int collect_stat_signals(vpiHandle scope, nzea_stat_callback cb, void* us
 // found, or -1 on error (VPI unavailable / bad args). No capacity or name
 // length limits: names are NUL-terminated, count is streamed via the callback.
 // Caller must be paused (after continue/step) so values are stable.
-int nzea_iter_stats(void* sim, nzea_stat_callback cb, void* userdata) {
+int cosim_iter_stats(void* sim, cosim_stat_callback cb, void* userdata) {
     if (!sim || !cb) {
         return -1;
     }
     vpiHandle tops = vpi_iterate(vpiModule, nullptr);
     if (!tops) {
-        std::fprintf(stderr, "nzea_iter_stats: VPI unavailable (is --vpi enabled?)\n");
+        std::fprintf(stderr, "cosim_iter_stats: VPI unavailable (is --vpi enabled?)\n");
         return -1;
     }
     int count = 0;
@@ -258,7 +199,7 @@ int nzea_iter_stats(void* sim, nzea_stat_callback cb, void* userdata) {
 // `-rdynamic`) in the final executable. The stubs keep a model that runs before
 // injection from calling through null pointers.
 
-struct NzeaDpiOps {
+struct CosimDpiOps {
     void (*read32)(uint32_t addr, uint32_t* rdata);
     void (*write32)(uint32_t addr, uint32_t wdata, uint32_t wstrb);
     void (*commit32)(uint32_t next_pc, uint8_t csr_valid, uint32_t csr_addr,
@@ -288,7 +229,7 @@ static void dpi_no_trap32(uint32_t, uint32_t, uint32_t, uint8_t) {}
 static void dpi_no_fp(uint32_t, uint32_t, uint32_t, uint32_t) {}
 static void dpi_no_trap64(uint64_t, uint64_t, uint64_t, uint8_t) {}
 
-static NzeaDpiOps g_dpi = {
+static CosimDpiOps g_dpi = {
     dpi_no_read32, dpi_no_write32, dpi_no_commit32,
     dpi_no_read64, dpi_no_write64, dpi_no_commit64,
     dpi_no_irq_lines, dpi_no_trap32, dpi_no_fp, dpi_no_trap64,
@@ -298,13 +239,13 @@ extern "C" void remu_fp_trace(int pc, int inst, int meta, int data) {
     g_dpi.fp_trace(pc, inst, meta, data);
 }
 
-extern "C" void nzea_set_dpi_ops(const NzeaDpiOps* ops) {
+extern "C" void cosim_set_dpi_ops(const CosimDpiOps* ops) {
     if (ops) {
         g_dpi = *ops;
     }
 }
 
-#if NZEA_XLEN == 64
+#if COSIM_XLEN == 64
 
 extern "C" void bus_read(long long addr, long long* rdata) {
     g_dpi.read64(static_cast<uint64_t>(addr), reinterpret_cast<uint64_t*>(rdata));

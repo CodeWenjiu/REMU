@@ -13,7 +13,7 @@ def main [--target: string = core, --pending-irq, --integer-irq, --check-replay]
         clang --target=riscv32-unknown-elf $'-march=($isa)_zicsr' -mabi=ilp32 ...$defines -c $source -o $'($out).o'
     }
     ^$lld -flavor gnu -m elf32lriscv --omagic -Ttext=0x80000000 -e _start $'($out).o' -o $'($out).elf'
-    let node = $'elf=($out).elf,isa=($isa | str replace rv riscv),platform=nzea,difftest=remu,sim-opt=target=($target),sim-opt=watchdog=3x5'
+    let node = $'elf=($out).elf,isa=($isa | str replace rv riscv),platform=cosim,difftest=remu,sim-opt=target=($target),sim-opt=watchdog=3x5'
     let run = $'target/replay-(random uuid)'
     let args = if $check_replay { [--artifacts $run --history 5] } else { [] }
     ^target/debug/remu_tui --node $node --batch ...$args --run-report $'($out).json' --max-commits 5000 --startup continue

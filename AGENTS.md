@@ -4,7 +4,7 @@
 This repository is a Rust workspace (Edition 2024, nightly toolchain) centered on a RISC-V simulator/debugger stack.
 
 - `remu_tui`, `remu_debugger`: interactive CLI and command handling.
-- `remu_simulator`: simulator abstraction and backends (`simulators/remu`, `simulators/spike`, `simulators/nzea`).
+- `remu_simulator`: simulator abstraction and backends (`simulators/remu`, `simulators/spike`, `simulators/cosim`).
 - `remu_isa`: ISA type definitions (IsaDef trait, register types, Xlen, extension configs).
 - `remu_state`, `remu_types`, `remu_fmt`, `remu_macro`, `remu_logger`: shared state, utility types, formatting/parsing, macros, logging.
 - `remu_app/hal`: embedded platform stack — `remu_hal` plus its companion crates (`remu_hal_embedded`, `remu_hal_host`, `remu_hal_macros`, `remu_hal_rcore`, `remu_hal_slint`, `xtask`), used by app build/run flows.
@@ -31,7 +31,7 @@ Note: `remu` is intended to be used inside the parent `chip-dev` checkout with s
 
 ### Build Script Rules (MUST follow)
 
-1. **Cross-crate logic goes through `[build-dependencies]`.** When a library crate (e.g. `nzea`) owns linker flags or build logic that the final binary (e.g. `cli`) must emit, the library exposes a **normal Rust function** (not a build.rs side-effect), and `cli` depends on it via `[build-dependencies]` and calls it. Never try to smuggle data through `cargo:rustc-link-arg` from a library's build.rs.
+1. **Cross-crate logic goes through `[build-dependencies]`.** When a library crate (e.g. `remu_simulator_cosim`) owns linker flags or build logic that the final binary (e.g. `cli`) must emit, the library exposes a **normal Rust function** (not a build.rs side-effect), and `cli` depends on it via `[build-dependencies]` and calls it. Never try to smuggle data through `cargo:rustc-link-arg` from a library's build.rs.
 
 2. **`cargo:rustc-link-arg` from a library crate's build.rs only applies to that library's compilation, never to the final binary.** Linker flags for the binary MUST come from the binary crate's own build.rs (or a function called from it).
 

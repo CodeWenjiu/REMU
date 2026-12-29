@@ -6,7 +6,7 @@ use crate::StatKind;
 
 #[derive(Debug, Clone)]
 pub enum StatEntry {
-    /// Raw platform counter (e.g. an nzea RTL VPI signal).
+    /// Raw platform counter (e.g. a cosim RTL VPI signal).
     Counter { name: String, value: u64 },
     /// Value derived from raw counters (e.g. IPC, mispredict rate).
     Derived {

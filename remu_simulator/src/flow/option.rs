@@ -109,7 +109,7 @@ pub struct CpuOption {
     /// ISA for this processor.
     pub isa: IsaSpec,
 
-    /// Backend platform for this processor: remu, spike, nzea.
+    /// Backend platform for this processor: remu, spike, cosim.
     pub platform: Platform,
 
     /// Difftest reference for this processor.

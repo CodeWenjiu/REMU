@@ -18,7 +18,7 @@ pub use flow::command::{BreakpointCmd, Command};
 pub use flow::option::{DebuggerOption, RunOptions};
 pub use remu_harness::{
     BackendArgKv, Console, CpuOption, ErrorStyle, HaltReason, PlatformConfig, RemuIsaKind,
-    RunOutcome, RunSnapshot, RunState, SimulatorCore, SimulatorDut, SimulatorNzea, SimulatorRef,
+    RunOutcome, RunSnapshot, RunState, SimulatorCore, SimulatorCosim, SimulatorDut, SimulatorRef,
     SimulatorRemu, SimulatorSpike, StatArgs, StatOutput,
 };
 pub use run::{start_all, stop_all, wait_all};

@@ -1,11 +1,11 @@
 //! DPI-C bus/commit entry points: **width-typed**, one channel per ISA word.
 //!
 //! The RTL calls `bus_read` / `bus_write` / `commit_trace`; the C bridge in
-//! `nzea_wrapper.cpp` (compiled per model, `-DNZEA_XLEN=32|64`) forwards
-//! same-width through the callback table that [`NZEA_DPI_OPS`] is copied into
+//! `cosim_wrapper.cpp` (compiled per model, `-DCOSIM_XLEN=32|64`) forwards
+//! same-width through the callback table that [`COSIM_DPI_OPS`] is copied into
 //! after `dlopen`. Everything is typed by
 //! the ISA's machine word `W` (`u32` or `u64`): [`CommitMsg<W>`] and the
-//! [`NzeaDpi<W>`] methods carry `W` directly, so an RV32 run never touches a
+//! [`CosimDpi<W>`] methods carry `W` directly, so an RV32 run never touches a
 //! 64-bit value and vice versa.
 
 use remu_isa::isa::IsaDef;
@@ -14,7 +14,7 @@ use remu_simulator::{SimulatorCore, SimulatorPolicy};
 use remu_state::StatePolicy;
 use remu_state::bus::{BusError, BusWord};
 
-use crate::nzea_ffi::NzeaIsa;
+use crate::ffi::CosimIsa;
 
 /// Commit info from RTL; pushed by commit_trace DPI, applied after step drains.
 /// Every payload field is the ISA word; the two addresses are register indices.
@@ -32,7 +32,7 @@ pub struct CommitMsg<W: BusWord> {
 
 /// The DPI boundary for one ISA word width. `--isa` selects a single ISA per
 /// run, so at most one instance is live in one width channel.
-pub trait NzeaDpi<W: BusWord> {
+pub trait CosimDpi<W: BusWord> {
     /// Read one XLEN-wide bus word at `addr`.
     fn dpi_read(&mut self, addr: usize) -> W;
     /// Masked write of one XLEN-wide bus word; `wstrb` bit i enables byte i.
@@ -46,10 +46,10 @@ pub trait NzeaDpi<W: BusWord> {
     fn dpi_trap_state(&mut self, mepc: W, mcause: W, mstatus: W, is_mret: bool);
 }
 
-impl<P, const IS_DUT: bool, W> NzeaDpi<W> for crate::SimulatorNzea<P, IS_DUT>
+impl<P, const IS_DUT: bool, W> CosimDpi<W> for crate::SimulatorCosim<P, IS_DUT>
 where
     P: SimulatorPolicy + 'static,
-    P::ISA: NzeaIsa + IsaDef<XLEN = W>,
+    P::ISA: CosimIsa + IsaDef<XLEN = W>,
     W: BusWord,
 {
     #[inline(always)]
@@ -117,43 +117,43 @@ where
 /// word width lives. Implemented for the two bus words only, so a width that is
 /// neither 32 nor 64 bits cannot reach the DPI boundary.
 pub trait DpiChannel: BusWord {
-    fn set(inst: *mut dyn NzeaDpi<Self>);
+    fn set(inst: *mut dyn CosimDpi<Self>);
     /// `None` before `set` and after `clear`; the exported shims are only called
     /// while a model is running, but they tolerate the empty channel.
-    fn get() -> Option<*mut dyn NzeaDpi<Self>>;
+    fn get() -> Option<*mut dyn CosimDpi<Self>>;
     fn clear();
 }
 
-static mut NZEA32: Option<*mut dyn NzeaDpi<u32>> = None;
-static mut NZEA64: Option<*mut dyn NzeaDpi<u64>> = None;
+static mut COSIM32: Option<*mut dyn CosimDpi<u32>> = None;
+static mut COSIM64: Option<*mut dyn CosimDpi<u64>> = None;
 
 impl DpiChannel for u32 {
     #[inline(always)]
-    fn set(inst: *mut dyn NzeaDpi<u32>) {
-        unsafe { NZEA32 = Some(inst) }
+    fn set(inst: *mut dyn CosimDpi<u32>) {
+        unsafe { COSIM32 = Some(inst) }
     }
     #[inline(always)]
-    fn get() -> Option<*mut dyn NzeaDpi<u32>> {
-        unsafe { NZEA32 }
+    fn get() -> Option<*mut dyn CosimDpi<u32>> {
+        unsafe { COSIM32 }
     }
     #[inline(always)]
     fn clear() {
-        unsafe { NZEA32 = None }
+        unsafe { COSIM32 = None }
     }
 }
 
 impl DpiChannel for u64 {
     #[inline(always)]
-    fn set(inst: *mut dyn NzeaDpi<u64>) {
-        unsafe { NZEA64 = Some(inst) }
+    fn set(inst: *mut dyn CosimDpi<u64>) {
+        unsafe { COSIM64 = Some(inst) }
     }
     #[inline(always)]
-    fn get() -> Option<*mut dyn NzeaDpi<u64>> {
-        unsafe { NZEA64 }
+    fn get() -> Option<*mut dyn CosimDpi<u64>> {
+        unsafe { COSIM64 }
     }
     #[inline(always)]
     fn clear() {
-        unsafe { NZEA64 = None }
+        unsafe { COSIM64 = None }
     }
 }
 
@@ -165,18 +165,18 @@ type WordOf<P> = <<P as StatePolicy>::ISA as IsaDef>::XLEN;
 /// The instance pointer is only moved in `new`/`init`; `step_once` re-installs
 /// it because the initial address (`Node::new`'s local) goes stale once the
 /// simulator is moved into the harness's node list.
-pub(crate) fn set_nzea<P, const IS_DUT: bool>(nzea: *mut crate::SimulatorNzea<P, IS_DUT>)
+pub(crate) fn set_cosim<P, const IS_DUT: bool>(cosim: *mut crate::SimulatorCosim<P, IS_DUT>)
 where
     P: SimulatorPolicy + 'static,
-    P::ISA: NzeaIsa,
+    P::ISA: CosimIsa,
 {
-    <WordOf<P> as DpiChannel>::set(nzea as *mut dyn NzeaDpi<WordOf<P>>);
+    <WordOf<P> as DpiChannel>::set(cosim as *mut dyn CosimDpi<WordOf<P>>);
 }
 
-pub(crate) fn clear_nzea<P, const IS_DUT: bool>()
+pub(crate) fn clear_cosim<P, const IS_DUT: bool>()
 where
     P: SimulatorPolicy + 'static,
-    P::ISA: NzeaIsa,
+    P::ISA: CosimIsa,
 {
     <WordOf<P> as DpiChannel>::clear();
 }
@@ -184,15 +184,15 @@ where
 // ── DPI callback table ──
 //
 // The shared object has no undefined host symbols: after `dlopen` the loader
-// copies this table into the model (`nzea_set_dpi_ops`), so no `--dynamic-list`
+// copies this table into the model (`cosim_set_dpi_ops`), so no `--dynamic-list`
 // or `-rdynamic` is needed in the final executable. One entry per width; the
 // RTL's DPI shim selects the matching width, so an RV32 run never touches a
 // 64-bit value and vice versa.
 
-/// The DPI entry points, as seen by `nzea_wrapper.cpp` (must match `NzeaDpiOps`
+/// The DPI entry points, as seen by `cosim_wrapper.cpp` (must match `CosimDpiOps`
 /// there field for field).
 #[repr(C)]
-pub(crate) struct NzeaDpiOps {
+pub(crate) struct CosimDpiOps {
     pub(crate) read32: extern "C" fn(addr: u32, rdata: *mut u32),
     pub(crate) write32: extern "C" fn(addr: u32, data: u32, wstrb: u32),
     pub(crate) commit32: extern "C" fn(
@@ -221,7 +221,7 @@ pub(crate) struct NzeaDpiOps {
     pub(crate) trap64: extern "C" fn(mepc: u64, mcause: u64, mstatus: u64, is_mret: u8),
 }
 
-pub(crate) static NZEA_DPI_OPS: NzeaDpiOps = NzeaDpiOps {
+pub(crate) static COSIM_DPI_OPS: CosimDpiOps = CosimDpiOps {
     read32: dpi_read32,
     write32: dpi_write32,
     commit32: dpi_commit32,

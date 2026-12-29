@@ -1,4 +1,4 @@
-//! Nzea simulator: DPI bus_read/bus_write dispatch via global pointer; lifecycle only at init/drop.
+//! Cosim simulator: DPI bus_read/bus_write dispatch via global pointer; lifecycle only at init/drop.
 //! Supports multiple ISAs (riscv32i, riscv32im); the model is selected by the Policy's ISA.
 
 use std::ffi::{CString, c_void};
@@ -18,12 +18,12 @@ use remu_simulator::{
 
 use remu_state::bus::{BusError, DeviceKind, ObserverEvent};
 
-use crate::NzeaApi;
-use crate::NzeaIsa;
+use crate::CosimApi;
+use crate::CosimIsa;
 use crate::Watchdog;
 use crate::stat_schema::StatSchema;
-use crate::{CommitMsg, clear_nzea, set_nzea};
-use crate::{NzeaBuild, ensure_nzea_loaded, get_nzea_fns};
+use crate::{CommitMsg, clear_cosim, set_cosim};
+use crate::{CosimBuild, ensure_cosim_loaded, get_cosim_fns};
 use remu_isa::WordOps;
 use remu_isa::Xlen;
 use remu_isa::isa::IsaDef;
@@ -34,7 +34,7 @@ use remu_simulator::{FpTrace, Retirement};
 /// so a later run with wavetrace off does not overwrite the file.
 static WAVETRACE_FILE_OPENED: AtomicBool = AtomicBool::new(false);
 
-/// Collects nzea RTL stat_* counters streamed from `nzea_iter_stats` via callback.
+/// Collects cosim RTL stat_* counters streamed from `cosim_iter_stats` via callback.
 #[derive(Default)]
 struct StatCollector {
     /// Signal name → assembled value (for derived-rule lookups and display).
@@ -88,7 +88,7 @@ fn apply_commit_to_state<P: StatePolicy>(
     mret_mstatus: Option<u32>,
 ) -> Option<QueuedTrap<<P::ISA as IsaDef>::XLEN>>
 where
-    P::ISA: NzeaIsa,
+    P::ISA: CosimIsa,
 {
     if msg.csr_valid
         && let Some(csr) = CsrKind::from_repr(msg.csr_addr)
@@ -138,17 +138,16 @@ struct FpRecord {
     fs: u32,
 }
 
-pub struct SimulatorNzea<P, const IS_DUT: bool>
+pub struct SimulatorCosim<P, const IS_DUT: bool>
 where
     P: SimulatorPolicy + 'static,
-    P::ISA: NzeaIsa,
+    P::ISA: CosimIsa,
 {
     state: State<P>,
     sim_ptr: *mut c_void,
-    /// C string for model key (`core|tile` + ISA); kept alive for FFI calls.
-    model_c: CString,
-    /// Function table loaded from libnzea.so
-    fns: &'static Container<NzeaApi>,
+    model_key: String,
+    /// Function table loaded from libcosim.so
+    fns: &'static Container<CosimApi>,
     tracer: TracerDyn,
     /// Commits streamed from the RTL, typed by the ISA word (`u32`/`u64`).
     fp_record: Option<FpRecord>,
@@ -192,10 +191,10 @@ where
     schema: Result<Option<StatSchema>, String>,
 }
 
-impl<P, const IS_DUT: bool> SimulatorCore<P> for SimulatorNzea<P, IS_DUT>
+impl<P, const IS_DUT: bool> SimulatorCore<P> for SimulatorCosim<P, IS_DUT>
 where
     P: SimulatorPolicy + 'static,
-    P::ISA: NzeaIsa,
+    P::ISA: CosimIsa,
 {
     fn new(
         opt: CpuOption,
@@ -208,30 +207,30 @@ where
         let target = backend_args
             .get("target")
             .map(|s| {
-                s.parse::<crate::NzeaTarget>()
-                    .unwrap_or_else(|e| panic!("invalid --sim-opt nzea.target: {e}"))
+                s.parse::<crate::RtlTarget>()
+                    .unwrap_or_else(|e| panic!("invalid --sim-opt cosim.target: {e}"))
             })
             .unwrap_or_default();
         let watchdog_spec = backend_args.get("watchdog");
         let isa_str = <P::ISA as IsaDef>::ISA_STR;
-        let build = NzeaBuild::new(&opt, &target, isa_str)
-            .unwrap_or_else(|e| panic!("invalid nzea build: {e}"));
+        let build = CosimBuild::new(&opt, &target, isa_str)
+            .unwrap_or_else(|e| panic!("invalid cosim build: {e}"));
         let xlen_bits = <<P::ISA as IsaDef>::XLEN as Xlen>::BITS;
         let model_key = build.model_key(target.as_str(), isa_str);
-        let model_c = CString::new(model_key.as_str()).expect("nzea model key contains null");
+        let model_c = CString::new(model_key.as_str()).expect("cosim model key contains null");
 
-        if let Err(e) = ensure_nzea_loaded(&target, isa_str, xlen_bits, &build) {
+        if let Err(e) = ensure_cosim_loaded(&target, isa_str, xlen_bits, &build) {
             panic!(
-                "nzea .so load failed for {}:{}: {e}",
+                "cosim .so load failed for {}:{}: {e}",
                 target.as_str(),
                 isa_str
             );
         }
-        let fns = get_nzea_fns(target.as_str(), isa_str, &build);
-        let sim_ptr = unsafe { fns.create(model_c.as_ptr() as *const i8) };
+        let fns = get_cosim_fns(target.as_str(), isa_str, &build);
+        let sim_ptr = unsafe { fns.create(model_c.as_ptr()) };
         assert!(
             !sim_ptr.is_null(),
-            "nzea_create failed for model {}",
+            "cosim_create failed for model {}",
             model_key
         );
 
@@ -245,7 +244,7 @@ where
             &[DeviceKind::Clint],
         );
         let watchdog = Watchdog::from_spec(watchdog_spec, Arc::clone(&interrupt))
-            .unwrap_or_else(|e| panic!("invalid --sim-opt for nzea: {e}"));
+            .unwrap_or_else(|e| panic!("invalid --sim-opt for cosim: {e}"));
         // The RTL's stats declaration is written by the same dump that produced
         // the model, next to `filelist.f`. Load it once here (handoff R1).
         let schema = StatSchema::load(
@@ -255,7 +254,7 @@ where
         Self {
             state,
             sim_ptr,
-            model_c,
+            model_key,
             fns,
             tracer,
             fp_record: None,
@@ -281,21 +280,17 @@ where
     }
 
     fn init(&mut self) {
-        set_nzea(self as *mut Self);
-        let model_ptr = self.model_c.as_ptr();
+        set_cosim(self as *mut Self);
         unsafe {
-            self.fns.set_reset(self.sim_ptr, model_ptr, 1);
+            self.fns.set_reset(self.sim_ptr, 1);
             for _ in 0..100 {
-                self.fns.set_clock(self.sim_ptr, model_ptr, 0);
-                self.fns.eval(self.sim_ptr, model_ptr);
-                self.fns.set_clock(self.sim_ptr, model_ptr, 1);
-                self.fns.eval(self.sim_ptr, model_ptr);
+                self.fns.eval(self.sim_ptr, 0);
+                self.fns.eval(self.sim_ptr, 1);
             }
             if P::ISA::HAS_F {
-                self.fns.set_clock(self.sim_ptr, model_ptr, 0);
-                self.fns.eval(self.sim_ptr, model_ptr);
+                self.fns.eval(self.sim_ptr, 0);
             }
-            self.fns.set_reset(self.sim_ptr, model_ptr, 0);
+            self.fns.set_reset(self.sim_ptr, 0);
         }
         // Waveform file is opened in on_trace_change() when Wavetrace is first enabled,
         // so a run with wavetrace disabled does not overwrite an existing trace.fst.
@@ -343,7 +338,7 @@ where
     }
 
     fn model_id(&self) -> Option<&str> {
-        self.model_c.to_str().ok()
+        Some(&self.model_key)
     }
 
     fn cycle_count(&self) -> Option<u64> {
@@ -424,25 +419,24 @@ where
             let trace_path = Self::trace_path();
             let path_c = CString::new(trace_path.to_string_lossy().as_ref()).unwrap();
             unsafe {
-                self.fns
-                    .trace_open(self.sim_ptr, self.model_c.as_ptr(), path_c.as_ptr());
+                self.fns.trace_open(self.sim_ptr, path_c.as_ptr());
             }
         }
     }
 }
 
-impl<P, const IS_DUT: bool> SimulatorNzea<P, IS_DUT>
+impl<P, const IS_DUT: bool> SimulatorCosim<P, IS_DUT>
 where
     P: SimulatorPolicy + 'static,
-    P::ISA: NzeaIsa,
+    P::ISA: CosimIsa,
 {
     fn step_inner<const TRACE: u64, const RECORD: bool>(
         &mut self,
     ) -> Result<(), remu_simulator::SimulatorInnerError> {
-        // NZEA must be updated before each step: when set_nzea runs in init(), dut_model is still
+        // COSIM must be updated before each step: when set_cosim runs in init(), dut_model is still
         // a local in Node::new; it is then moved into the harness's node list and the old address
         // becomes invalid. In step_once, self is the final location, so we must set it again.
-        set_nzea(self as *mut Self);
+        set_cosim(self as *mut Self);
         // The ref polls before its instruction, so it must see the interrupt
         // lines as of the boundary before this step: publish the value the RTL
         // reported up to the end of the previous step.
@@ -524,7 +518,7 @@ where
         }
         let msg = self.commit_buffer.remove(0);
         // Breakpoints are kept as 32-bit addresses for now; RV64 PCs above 4 GiB
-        // cannot match one (see RV64-ABI.md, remu-side follow-ups).
+        // are compared by their low word (see RV64-ABI.md).
         let next_pc32 = msg.next_pc.to_u32();
         if IS_DUT && self.breakpoints.contains(&next_pc32) {
             if !self.breakpoint_apply_next {
@@ -616,27 +610,22 @@ where
         {
             let path = CString::new(w.path.as_os_str().as_encoded_bytes()).unwrap();
             unsafe {
-                self.fns
-                    .trace_open(self.sim_ptr, self.model_c.as_ptr(), path.as_ptr());
+                self.fns.trace_open(self.sim_ptr, path.as_ptr());
             }
         }
-        let model_ptr = self.model_c.as_ptr();
         unsafe {
             if !P::ISA::HAS_F {
-                self.fns.set_clock(self.sim_ptr, model_ptr, 0);
-                self.fns.eval(self.sim_ptr, model_ptr);
+                self.fns.eval(self.sim_ptr, 0);
             }
             if dump {
                 self.fns.trace_dump(self.sim_ptr);
             }
-            self.fns.set_clock(self.sim_ptr, model_ptr, 1);
-            self.fns.eval(self.sim_ptr, model_ptr);
+            self.fns.eval(self.sim_ptr, 1);
             if dump {
                 self.fns.trace_dump(self.sim_ptr);
             }
             if P::ISA::HAS_F {
-                self.fns.set_clock(self.sim_ptr, model_ptr, 0);
-                self.fns.eval(self.sim_ptr, model_ptr);
+                self.fns.eval(self.sim_ptr, 0);
             }
         }
         if let Some(log) = &mut self.events
@@ -743,7 +732,7 @@ where
             )
         };
         if n < 0 {
-            return Err("nzea_iter_stats failed: VPI unavailable (is --vpi enabled?)".to_string());
+            return Err("cosim_iter_stats failed: VPI unavailable (is --vpi enabled?)".to_string());
         }
 
         for c in &schema.counters {
@@ -772,30 +761,30 @@ where
         undeclared.sort_unstable();
         for name in undeclared {
             eprintln!(
-                "warning: nzea RTL exposes `{name}` but the schema does not declare it; ignoring"
+                "warning: cosim RTL exposes `{name}` but the schema does not declare it; ignoring"
             );
         }
         Ok(collector)
     }
 }
 
-impl<P, const IS_DUT: bool> Drop for SimulatorNzea<P, IS_DUT>
+impl<P, const IS_DUT: bool> Drop for SimulatorCosim<P, IS_DUT>
 where
     P: SimulatorPolicy + 'static,
-    P::ISA: NzeaIsa,
+    P::ISA: CosimIsa,
 {
     fn drop(&mut self) {
         unsafe {
-            self.fns.destroy(self.sim_ptr, self.model_c.as_ptr());
-            clear_nzea::<P, IS_DUT>();
+            self.fns.destroy(self.sim_ptr);
+            clear_cosim::<P, IS_DUT>();
         }
     }
 }
 
-impl<P> SimulatorDut for SimulatorNzea<P, true>
+impl<P> SimulatorDut for SimulatorCosim<P, true>
 where
     P: SimulatorPolicy + 'static,
-    P::ISA: NzeaIsa,
+    P::ISA: CosimIsa,
 {
     type Policy = P;
 

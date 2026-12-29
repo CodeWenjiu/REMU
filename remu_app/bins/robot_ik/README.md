@@ -26,7 +26,7 @@ From the remu dev shell:
 ```nu
 just build-app robot_ik riscv32im
 target/release/remu_tui ...[
-  --node 'elf=target/app/riscv32im-unknown-none-elf/release/remu_app_robot_ik,isa=riscv32im,platform=nzea,sim-opt=target=core,sim-opt=watchdog=10'
+  --node 'elf=target/app/riscv32im-unknown-none-elf/release/remu_app_robot_ik,isa=riscv32im,platform=cosim,sim-opt=target=core,sim-opt=watchdog=10'
   --batch --startup '{' continue '}' and stat json stat.json
 ]
 ```

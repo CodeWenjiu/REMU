@@ -1,6 +1,6 @@
 ---
 name: lazy-native-so
-description: Create or maintain a lazy-built native .so library that is hash-checked and dlopen'd at runtime, following the spike / nzea pattern. Use when adding a new simulator backend or external C/C++ dependency that should not block cargo build.
+description: Create or maintain a lazy-built native .so library that is hash-checked and dlopen'd at runtime, following the spike / cosim pattern. Use when adding a new simulator backend or external C/C++ dependency that should not block cargo build.
 ---
 
 # Lazy Native `.so` Build Pattern
@@ -73,7 +73,7 @@ pub(crate) fn ensure_loaded() -> Result<&'static Container<MyApi>, String> {
 
 Hand the container out to callers (`&'static Container<MyApi>`); method calls go
 through its `Deref` to the API struct (`api.step(ctx)`). If entries live in a
-map, box them so a rehash cannot move them (nzea does).
+map, box them so a rehash cannot move them (cosim does).
 
 ## FFI Module (`src/ffi.rs`)
 
@@ -99,4 +99,4 @@ fast on a missing required symbol.
 ## Reference implementations
 
 - `remu_simulator/simulators/spike/src/runtime.rs` — single target
-- `remu_simulator/simulators/nzea/src/runtime.rs` — per-(platform, isa) combination
+- `remu_simulator/simulators/cosim/src/runtime.rs` — per-(platform, isa) combination

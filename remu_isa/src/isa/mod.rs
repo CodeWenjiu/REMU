@@ -25,7 +25,7 @@ pub trait IsaDef: 'static + Copy {
     /// here — RV64's MXL does not fit in the low word.
     const MISA: u32;
     const HAS_M: bool;
-    /// Canonical ISA string used by nzea model selection (e.g. `riscv32im`).
+    /// Canonical ISA string used by cosim model selection (e.g. `riscv32im`).
     const ISA_STR: &'static str;
     /// Spike's ISA spelling (e.g. `rv32im`).
     const SPIKE_ISA_STR: &'static str;

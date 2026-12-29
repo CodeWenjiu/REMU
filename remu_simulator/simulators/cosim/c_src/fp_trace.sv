@@ -1,5 +1,5 @@
 module RemuFpTrace(
-    input clock, resetN, issue, commit, flush, fault,
+    input clock, reset_n, issue, commit, flush, fault,
     input [31:0] pc, inst,
     input valid, write, dirty,
     input [4:0] rd,
@@ -16,11 +16,11 @@ module RemuFpTrace(
     logic [31:0] retired_pc, retired_inst, result;
     logic [15:0] fields;
     always @(posedge clock) begin
-        report <= resetN && (commit || fault || valid);
+        report <= reset_n && (commit || fault || valid);
         {retired_pc, retired_inst} <= fault ? {pc, inst} : pending[head];
         fields <= {fcsr, rd, dirty, write, valid};
         result <= data;
-        if (!resetN || flush) begin
+        if (!reset_n || flush) begin
             head <= 0;
             tail <= 0;
         end else begin
@@ -34,14 +34,14 @@ module RemuFpTrace(
 
     // The architectural FS update is visible after the retirement edge.
     always @(negedge clock)
-        if (report && resetN)
+        if (report && reset_n)
             remu_fp_trace(retired_pc, retired_inst, {14'b0, fs, fields}, result);
 endmodule
 
 bind Middle RemuFpTrace remu_trace(
-    .clock(clock), .resetN(resetN), .issue(moved_valid), .commit(commit_valid),
+    .clock(clock), .reset_n(reset_n), .issue(moved_valid), .commit(commit_valid),
     .flush(flush_valid), .fault(fault), .pc(idis_pc), .inst(idis_fp_inst),
     .valid(fp_trace_valid), .write(fp_trace_bits_write), .dirty(fp_trace_bits_dirty),
     .rd(fp_trace_bits_rd), .data(fp_trace_bits_data), .fcsr(fp_trace_bits_fcsr),
-    .fs(rf.csr.mstatus[14:13])
+    .fs(mstatus[14:13])
 );

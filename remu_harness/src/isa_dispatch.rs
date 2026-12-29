@@ -1,6 +1,6 @@
 //! Classify [`IsaSpec`](remu_isa::isa::IsaSpec) for the **remu** simulator backend (full matrix).
 //!
-//! Dispatch table for the remu backend; nzea uses [`NzeaIsaKind`](remu_simulator_nzea::NzeaIsaKind).
+//! Dispatch table for the remu backend; cosim uses [`CosimIsaKind`](remu_simulator_cosim::CosimIsaKind).
 
 use remu_isa::isa::{ExtensionSpec, IsaBase, IsaSpec};
 

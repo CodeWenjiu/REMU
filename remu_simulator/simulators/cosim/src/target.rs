@@ -3,10 +3,11 @@ use std::str::FromStr;
 
 use crate::runtime::nzea_dir;
 
-/// What an nzea run loads: one of this repository's levels, or an external
+/// What a cosim run loads: one of the generator's levels, or an external
 /// design assembled behind the same boundary (`subjects/<name>`).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum NzeaTarget {
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) enum RtlTarget {
+    #[default]
     Core,
     Tile,
     Subject(Subject),
@@ -21,13 +22,7 @@ pub(crate) struct Subject {
     pub(crate) isa: String,
 }
 
-impl Default for NzeaTarget {
-    fn default() -> Self {
-        Self::Core
-    }
-}
-
-impl NzeaTarget {
+impl RtlTarget {
     pub(crate) fn as_str(&self) -> &str {
         match self {
             Self::Core => "core",
@@ -58,7 +53,7 @@ impl NzeaTarget {
     }
 }
 
-impl FromStr for NzeaTarget {
+impl FromStr for RtlTarget {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -68,7 +63,7 @@ impl FromStr for NzeaTarget {
             "tile" => Ok(Self::Tile),
             other => read_subject(other).map(Self::Subject).ok_or_else(|| {
                 format!(
-                    "invalid nzea target {other:?} (expected core, tile, or a name under \
+                    "invalid cosim target {other:?} (expected core, tile, or a name under \
                      {}/subjects)",
                     nzea_dir().display()
                 )

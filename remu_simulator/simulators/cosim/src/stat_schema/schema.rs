@@ -1,5 +1,5 @@
 //! The stats schema file (`<verilog_dir>/<Design>.stats.toml`), written by
-//! nzea's dump next to `filelist.f`.
+//! the RTL generator next to `filelist.f`.
 //!
 //! It declares the counters (name, width, region), the regions and the derived
 //! entries (expression, region, unit, digits): the design owns the metrics,

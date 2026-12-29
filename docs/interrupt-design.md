@@ -11,7 +11,7 @@
 
 **边界**：
 
-- 只作用于 **remu 后端**。nzea 平台的 CLINT 由 RTL 回答（见 nzea 需求 R7），
+- 只作用于 **remu 后端**。cosim 平台的 CLINT 由 RTL 回答（见 nzea 需求 R7），
   remu 侧的 clint 设备在那条路径上已被 `externally_implemented_devices` 剔除。
 - **不改 `mtime` 的时间源**（决策 D0）：保持 `Instant::now()`，主机时间。
 - 不涉及多 hart、PMP、AIA、虚拟化。
@@ -285,7 +285,7 @@ let pc = *self.state.reg.pc;
 | ID | 决策 | 结论 |
 |---|---|---|
 | F1 🟡 | `stat_irq_taken` / trace 伪指令 | 调试有用，不属功能 |
-| F2 🟡 | nzea 平台范围 | 不改；CLINT 由 RTL 回答 |
+| F2 🟡 | cosim 平台范围 | 不改；CLINT 由 RTL 回答 |
 | F3 🟡 | 测试形态 | CSR 单测 + M 模式固件 + difftest 用例 |
 
 ## 7. 已知风险与待处理项

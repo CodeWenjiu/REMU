@@ -1,4 +1,4 @@
-//! FFI bindings: function pointers loaded from libnzea.so at runtime.
+//! FFI bindings: function pointers loaded from libcosim.so at runtime.
 //! Each (platform, isa) combination loads its own .so.
 
 use std::ffi::{c_char, c_void};
@@ -7,12 +7,12 @@ use dlopen2::wrapper::WrapperApi;
 
 use remu_isa::isa::{RV32I, RV32IM, RV32IMF, RV64I, RV64IM};
 
-use crate::dpi::NzeaDpiOps;
+use crate::dpi::CosimDpiOps;
 
-/// Callback invoked by `nzea_iter_stats` for each stat_* counter: the leaf name
+/// Callback invoked by `cosim_iter_stats` for each stat_* counter: the leaf name
 /// (NUL-terminated), the raw VPI words (`lo` first) and the signal's actual
 /// width in bits. See [`assemble_stat_value`].
-pub(crate) type NzeaStatCallback =
+pub(crate) type CosimStatCallback =
     unsafe extern "C" fn(name: *const c_char, lo: u32, hi: u32, width: u32, userdata: *mut c_void);
 
 /// Assemble a counter value from the raw VPI words: `lo` holds the
@@ -35,37 +35,34 @@ pub(crate) fn assemble_stat_value(lo: u32, hi: u32, width: u32) -> u64 {
 // ---------------------------------------------------------------------------
 
 #[derive(WrapperApi)]
-pub(crate) struct NzeaApi {
-    #[dlopen2_name = "nzea_set_dpi_ops"]
-    set_dpi_ops: unsafe extern "C" fn(ops: *const NzeaDpiOps),
+pub(crate) struct CosimApi {
+    #[dlopen2_name = "cosim_set_dpi_ops"]
+    set_dpi_ops: unsafe extern "C" fn(ops: *const CosimDpiOps),
 
-    #[dlopen2_name = "nzea_create"]
-    create: unsafe extern "C" fn(model: *const i8) -> *mut c_void,
+    #[dlopen2_name = "cosim_create"]
+    create: unsafe extern "C" fn(model: *const c_char) -> *mut c_void,
 
-    #[dlopen2_name = "nzea_destroy"]
-    destroy: unsafe extern "C" fn(sim: *mut c_void, model: *const i8),
+    #[dlopen2_name = "cosim_destroy"]
+    destroy: unsafe extern "C" fn(sim: *mut c_void),
 
-    #[dlopen2_name = "nzea_set_clock"]
-    set_clock: unsafe extern "C" fn(sim: *mut c_void, model: *const i8, val: i32),
+    #[dlopen2_name = "cosim_set_reset"]
+    set_reset: unsafe extern "C" fn(sim: *mut c_void, val: i32),
 
-    #[dlopen2_name = "nzea_set_reset"]
-    set_reset: unsafe extern "C" fn(sim: *mut c_void, model: *const i8, val: i32),
+    #[dlopen2_name = "cosim_eval"]
+    eval: unsafe extern "C" fn(sim: *mut c_void, clock: i32),
 
-    #[dlopen2_name = "nzea_eval"]
-    eval: unsafe extern "C" fn(sim: *mut c_void, model: *const i8),
+    #[dlopen2_name = "cosim_trace_open"]
+    trace_open: unsafe extern "C" fn(sim: *mut c_void, filename: *const c_char),
 
-    #[dlopen2_name = "nzea_trace_open"]
-    trace_open: unsafe extern "C" fn(sim: *mut c_void, model: *const i8, filename: *const i8),
-
-    #[dlopen2_name = "nzea_trace_close"]
+    #[dlopen2_name = "cosim_trace_close"]
     trace_close: unsafe extern "C" fn(sim: *mut c_void),
-    #[dlopen2_name = "nzea_trace_dump"]
+    #[dlopen2_name = "cosim_trace_dump"]
     trace_dump: unsafe extern "C" fn(sim: *mut c_void),
 
-    #[dlopen2_name = "nzea_iter_stats"]
+    #[dlopen2_name = "cosim_iter_stats"]
     iter_stats: unsafe extern "C" fn(
         sim: *mut c_void,
-        cb: Option<NzeaStatCallback>,
+        cb: Option<CosimStatCallback>,
         userdata: *mut c_void,
     ) -> i32,
 }
@@ -74,18 +71,18 @@ pub(crate) struct NzeaApi {
 // ISA string mapping
 // ---------------------------------------------------------------------------
 
-/// Marker for ISAs the nzea backend can instantiate: the RTL DPI channel is
+/// Marker for ISAs the cosim backend can instantiate: the RTL DPI channel is
 /// width-typed, so the type only has to pin XLEN to `u32`/`u64`.
-pub trait NzeaIsa: remu_isa::isa::IsaDef<XLEN: crate::dpi::DpiChannel> {}
+pub trait CosimIsa: remu_isa::isa::IsaDef<XLEN: crate::dpi::DpiChannel> {}
 
-impl NzeaIsa for RV32I {}
+impl CosimIsa for RV32I {}
 
-impl NzeaIsa for RV32IM {}
-impl NzeaIsa for RV32IMF {}
+impl CosimIsa for RV32IM {}
+impl CosimIsa for RV32IMF {}
 
-impl NzeaIsa for RV64I {}
+impl CosimIsa for RV64I {}
 
-impl NzeaIsa for RV64IM {}
+impl CosimIsa for RV64IM {}
 
 #[cfg(test)]
 mod tests {

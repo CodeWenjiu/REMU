@@ -90,7 +90,7 @@ impl Replay {
             || manifest["replayable"] != true
             || manifest["nodes"].as_array().map(Vec::len) != Some(1)
         {
-            return Err("manifest does not describe a replayable single nzea node".into());
+            return Err("manifest does not describe a replayable single cosim node".into());
         }
         if &node["inputs"] != inputs {
             return Err(
@@ -176,7 +176,7 @@ impl RunOptions {
         cpus: &[CpuOption],
         startup: &[String],
     ) -> Result<Recording, DebuggerError> {
-        let reset = matches!(cpus, [cpu] if cpu.platform == Platform::Nzea
+        let reset = matches!(cpus, [cpu] if cpu.platform == Platform::Cosim
             && cpu.state.bus.elf.is_some()
             && matches!(cpu.backend_args().map_err(DebuggerError::CommandParse)?.get("target"), None | Some("core" | "tile")))
             && matches!(
@@ -186,7 +186,7 @@ impl RunOptions {
         let requested = self.replay.is_some() || self.wave_window.is_some();
         if requested && !reset {
             return Err(DebuggerError::CommandParse(
-                "replay and waveform windows require one nzea core/tile ELF and --startup continue"
+                "replay and waveform windows require one cosim core/tile ELF and --startup continue"
                     .into(),
             ));
         }
@@ -195,7 +195,7 @@ impl RunOptions {
             || self.history.is_some()
             || cpus
                 .iter()
-                .any(|c| c.platform == Platform::Nzea && c.difftest.is_some());
+                .any(|c| c.platform == Platform::Cosim && c.difftest.is_some());
         let id = format!(
             "{}-{}",
             std::process::id(),

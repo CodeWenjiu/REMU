@@ -17,8 +17,8 @@ When working with remu as an AI agent, **always** apply these rules:
 1. **Always use `--batch`** — without it, remu enters the interactive TUI and
    will block forever waiting for stdin. Never invoke remu without `--batch`.
 
-2. **Always enable the watchdog** — add `sim-opt=watchdog=5` to the nzea
-   node, e.g. `--node 'elf=app.elf,platform=nzea,sim-opt=watchdog=5'`. Without
+2. **Always enable the watchdog** — add `sim-opt=watchdog=5` to the cosim
+   node, e.g. `--node 'elf=app.elf,platform=cosim,sim-opt=watchdog=5'`. Without
    it, a deadlocked program will hang indefinitely.
    Format: `MxN` where M = consecutive misses (default 3), N = check interval in seconds.
    The watchdog is fed by *commits*: it trips when the core retires no instruction
@@ -34,8 +34,8 @@ When working with remu as an AI agent, **always** apply these rules:
    execution; otherwise the program simply won't run (no error).
 
 5. **Always enable difftest for RTL verification** — put `difftest=remu` in
-   the nzea node's key list (`--node 'elf=app.elf,platform=nzea,difftest=remu'`).
-   The DUT (nzea RTL) is only verified against
+   the cosim node's key list (`--node 'elf=app.elf,platform=cosim,difftest=remu'`).
+   The RTL model is only verified against
    remu's reference model via difftest; without it, a silently wrong DUT can
    produce `GOOD EXIT` and mask real bugs. Omit only when: (a) probing
    non-deterministic behavior impossible to compare, or (b) performance
@@ -44,10 +44,10 @@ When working with remu as an AI agent, **always** apply these rules:
 ### Bounded batch runs
 
 ```nu
-just run-app hello_world target=riscv32im backend=nzea difftest=remu sim-opt=watchdog=3x5 --batch -- --max-commits 100000 --progress-ms 1000 --run-report target/run.json
+just run-app hello_world target=riscv32im backend=cosim difftest=remu sim-opt=watchdog=3x5 --batch -- --max-commits 100000 --progress-ms 1000 --run-report target/run.json
 ```
 
-Use any combination of `--max-commits`, `--max-cycles` (nzea only) and
+Use any combination of `--max-commits`, `--max-cycles` (cosim only) and
 `--max-wall-ms`. Each node accumulates its own budget over startup commands.
 Simulation time excludes setup. Limits and progress are checked between steps,
 so a slow step may cross a cycle or time limit. Keep the watchdog enabled.
@@ -62,12 +62,12 @@ its debugging behavior.
 
 ### Failure artifacts and reset replay
 
-Batch nzea difftest saves failures under `target/runs/<id>/`. Use `--artifacts DIR`
+Batch cosim difftest saves failures under `target/runs/<id>/`. Use `--artifacts DIR`
 for a fresh directory on every outcome and `--history N` to change the default
 64 retirements. The manifest indexes statistics, commit history and the first
 mismatch. A replay of a failure returns failure too. Check `replay_match`.
 
-For a single nzea core or tile with an ELF and `--startup continue` or
+For a single core or tile running under `cosim` with an ELF and `--startup continue` or
 `continue all`, repeat the original command with the same executable, node,
 inputs and model, adding `--replay DIR/manifest.json --artifacts NEW_DIR`.
 Optionally add `--wave-window 100..200` for inclusive cycles after reset.
@@ -108,7 +108,7 @@ just run-app hello_world timer --batch
 just run-app ...[
   microbench
     target=riscv32im
-    backend=nzea
+    backend=cosim
     difftest=remu
     app-args=test
     sim-opt=watchdog=3x5
@@ -128,7 +128,7 @@ just run-app comm_test app-args=mailbox:tx comm_test app-args=mailbox:rx --batch
 # Cross-node I2C (shared register target):
 just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch
 
-# Full difftest (RTL/nzea runs must use app-args=test instead of ref):
+# Full difftest (use app-args=test for cosim):
 just run-app microbench target=riscv32im difftest=remu app-args=ref --batch
 
 # Quick test (debug build, host native):
@@ -154,7 +154,7 @@ Per-CPU keys (`KEY=VALUE`, bound to the nearest preceding `APP`):
 | Key | Value |
 |-----|-------|
 | `target` | Build target/ISA shorthand (default `riscv32i`) |
-| `backend` | `remu`, `spike`, `nzea` (default `remu`) |
+| `backend` | `remu`, `spike`, `cosim` (default `remu`) |
 | `difftest` | `remu`, `spike`, or `none` |
 | `app-args` | Build-time arguments embedded in this app |
 | `sim-opt` | `KEY=VALUE`; repeatable |
@@ -195,7 +195,7 @@ just run-app hello_world target=riscv32im difftest=remu --batch
 
 # Via cargo directly:
 cargo run -p remu_tui --release -- ...[
-  --node 'elf=path/to/app.elf,isa=riscv32im,platform=nzea,difftest=remu,sim-opt=watchdog=5'
+  --node 'elf=path/to/app.elf,isa=riscv32im,platform=cosim,difftest=remu,sim-opt=watchdog=5'
   --batch --startup '{' continue '}'
 ]
 
@@ -222,7 +222,7 @@ Per-node `--node` keys (comma-separated; unset keys keep `CpuOption::default()`)
 |-----|-------|
 | `elf` | Program image path; empty clears it |
 | `isa` | ISA spec for this node |
-| `platform` | `remu`, `spike`, `nzea` |
+| `platform` | `remu`, `spike`, `cosim` |
 | `difftest` | `remu`, `spike`, or `none` to clear |
 | `init-pc` | Reset PC |
 | `firmware`, `app`, `app-args` | Override those bus images/arguments |
@@ -234,22 +234,25 @@ Per-node `--node` keys (comma-separated; unset keys keep `CpuOption::default()`)
 Pass KEY=VALUE pairs inside a node spec. Repeat `sim-opt=` for multiple pairs.
 Scoping is determined by that node's `platform`.
 
-#### nzea
+#### cosim
+
+The backend uses the Rust/CIRCT generator in `../nzea` (or `NZEA_DIR`).
+Verilator models are cached at `target/remu-so/cosim/<target>/<isa>/<slug>/libcosim.so`.
 
 | Key | Values | Example |
 |-----|--------|---------|
 | `target` | `core`, `tile` (default: `core`) | `sim-opt=target=tile` |
 | `watchdog` | `5`, `3x10`, `3x0.5`, `test`, `off` | `sim-opt=watchdog=3x10` |
 
-Other nzea options go to the RTL generator as separate arguments. For example, `sim-opt=lsqDepth=8` and `sim-opt=bpu=bimodal:64:16+ras:8` select a model. The launcher owns ISA, flow and output directory. Set the reset PC with `init-pc` on the node.
+Other cosim options go to the RTL generator as separate arguments. For example, `sim-opt=lsqDepth=8` and `sim-opt=bpu=bimodal:64:16+ras:8` select a model. The launcher owns ISA, flow and output directory. Set the reset PC with `init-pc` on the node.
 
 ```nu
---node 'elf=app.elf,platform=nzea,sim-opt=target=core,sim-opt=watchdog=5'
+--node 'elf=app.elf,platform=cosim,sim-opt=target=core,sim-opt=watchdog=5'
 ```
 
-> **RTL (nzea) runs: benchmark sizing & watchdog**
+> **RTL (cosim) runs: benchmark sizing & watchdog**
 >
-> The nzea backend is ~40-50x slower than the built-in simulators. For
+> The cosim backend is ~40-50x slower than the built-in simulators. For
 > `microbench` (or any sized app) use the smallest tier on RTL —
 > `app-args=test` (~10 s) — and keep `train` / `ref` / `huge` for the
 > software platforms (`remu` / `qemu` / `spike` / `host`): `ref` takes
@@ -266,7 +269,7 @@ Other nzea options go to the RTL generator as separate arguments. For example, `
 ### Automation
 
 ```nu
-let node = 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=5'
+let node = 'elf=app.elf,isa=riscv32im,platform=cosim,sim-opt=watchdog=5'
 # Run to completion (drive program with explicit `continue`):
 remu_tui --node $node --batch --startup '{' continue '}'
 
@@ -279,7 +282,7 @@ remu_tui --node $node --batch --startup ...[
 ]
 
 # Watchdog with custom misses × interval (2 × 0.5s = 1s timeout):
-remu_tui --node 'elf=app.elf,isa=riscv32im,platform=nzea,sim-opt=watchdog=2x0.5' --batch --startup '{' continue '}'
+remu_tui --node 'elf=app.elf,isa=riscv32im,platform=cosim,sim-opt=watchdog=2x0.5' --batch --startup '{' continue '}'
 
 # Two processors: run both, then focus the second node:
 remu_tui --node 'elf=a.elf' --node 'elf=b.elf' --batch --startup '{' continue all '}' and '{' select 1 '}'
@@ -314,7 +317,7 @@ A separator is **required** between blocks. Wrap each command in `{ }` to avoid 
 { state reg pc write 0x80000000 } and { continue }
 ```
 
-Note: `stat` is platform-declared — nzea reads the RTL's stats schema
+Note: `stat` is platform-declared — cosim reads the RTL's stats schema
 (`<Design>.stats.toml`, emitted next to `filelist.f`) for the counters, the
 regions, the derived expressions and their formatting; remu hardcodes nothing.
 An unknown name fails with the available names/regions; a build without a

@@ -1,6 +1,6 @@
 //! A [`Harness`] never leaves the thread that
 //! created it: the simulators it owns hold thread-affine state (the tracer is
-//! `Rc`-based and nzea's DPI callbacks capture the instance address).
+//! `Rc`-based and cosim's DPI callbacks capture the instance address).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
