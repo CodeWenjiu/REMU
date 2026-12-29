@@ -1,0 +1,144 @@
+use nzea::{
+    Circuit, Generator,
+    Type::{Bool, Clock, UInt},
+    interface, when,
+};
+use rtl_common::arith::ceil_log2;
+use rtl_common::fabric::{LiteBus, LiteBusShape};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalRamParameter {
+    pub width: u32,
+    pub user_width: u32,
+    pub id_width: u32,
+    pub bytes: u32,
+}
+
+impl LocalRamParameter {
+    pub fn new(width: u32, user_width: u32, id_width: u32, bytes: u32) -> Self {
+        let parameter = Self {
+            width,
+            user_width,
+            id_width,
+            bytes,
+        };
+        parameter.validate();
+        parameter
+    }
+
+    #[track_caller]
+    pub fn validate(&self) {
+        assert!(
+            self.width == 32 || self.width == 64,
+            "width must be 32 or 64, got {}",
+            self.width
+        );
+        assert!(self.user_width >= 1, "user_width must be >= 1");
+        assert!(self.id_width >= 1, "id_width must be >= 1");
+        assert!(
+            self.bytes >= self.width / 4 && self.bytes.is_power_of_two(),
+            "bytes must be a power of two and at least {}, got {}",
+            self.width / 4,
+            self.bytes
+        );
+    }
+}
+
+interface! {
+    pub struct LocalRamIo(p: LocalRamParameter) {
+        #[clock]
+        clock: Input(Clock),
+        #[reset(active_low)]
+        reset_n: Input(Bool),
+        bus: Input(LiteBus(LiteBusShape::new(p.width, p.user_width, p.id_width, true))),
+    }
+}
+
+pub struct LocalRam(pub LocalRamParameter);
+
+impl LocalRam {
+    pub fn new(width: u32, user_width: u32, id_width: u32, bytes: u32) -> Self {
+        Self(LocalRamParameter::new(width, user_width, id_width, bytes))
+    }
+
+    pub fn module_name(&self) -> String {
+        format!("LocalRam_{}_{}", self.0.width, self.0.bytes)
+    }
+}
+
+impl Generator for LocalRam {
+    const NAME: &'static str = "LocalRam";
+    type Io<'a> = LocalRamIo<'a>;
+
+    fn parameters(&self) -> LocalRamParameter {
+        self.0
+    }
+
+    fn validate_parameters(&self) {
+        self.0.validate();
+    }
+
+    fn definition_name(&self) -> std::borrow::Cow<'static, str> {
+        self.module_name().into()
+    }
+
+    #[nzea::named]
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
+        let p = self.0;
+        let domain = c.current_domain();
+        let width = p.width;
+        let word_bytes = width / 8;
+        let depth = p.bytes / word_bytes;
+        let offset_bits = ceil_log2(word_bytes);
+        let addr_bits = ceil_log2(p.bytes);
+        let word_addr_bits = addr_bits - offset_bits;
+
+        let ram = domain.sync_read_mem("ram", depth, UInt(8).vector(word_bytes));
+        let LiteBus { req, resp } = *io.bus;
+        let valid = domain.reg_init(c.uint(0, 1));
+        let write = domain.reg(Bool);
+        let user = domain.reg(UInt(p.user_width));
+        let id = domain.reg(UInt(p.id_width));
+        let held_address = domain.reg(UInt(word_addr_bits));
+
+        let address = req.bits.addr.bits(addr_bits - 1, offset_bits);
+        let ready = io.reset_n & (!valid | resp.ready);
+        let fire = req.valid & ready;
+        let ram_addr = fire.mux(address, held_address);
+        let read_data = ram.reader.read(ram_addr, c.uint(1, 1));
+
+        let data = c.wire(UInt(8).vector(word_bytes));
+        let mask = c.wire(Bool.vector(word_bytes));
+        let wdata = req.bits.wdata();
+        let wstrb = req.bits.wstrb();
+        for lane in 0..word_bytes {
+            let lo = lane * 8;
+            data.index(lane).connect(wdata.bits(lo + 7, lo));
+            mask.index(lane).connect(wstrb.bit(lane));
+        }
+        ram.writer
+            .write_masked(ram_addr, data, fire & req.bits.wen(), mask);
+
+        when!(ready => valid.connect(req.valid));
+        when!(fire => {
+            held_address.connect(address);
+            write.connect(req.bits.wen());
+            user.connect(req.bits.user);
+            id.connect(req.bits.id);
+        });
+
+        let read_word = (0..word_bytes)
+            .rev()
+            .map(|lane| read_data.index(lane))
+            .reduce(|hi, lo| hi.cat(lo))
+            .expect("at least one byte lane");
+
+        req.ready.connect(ready);
+        resp.valid.connect(valid);
+        resp.bits
+            .data
+            .connect(write.mux(c.uint(0, width), read_word));
+        resp.bits.user.connect(user);
+        resp.bits.id.connect(id);
+    }
+}

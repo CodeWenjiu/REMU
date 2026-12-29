@@ -1,0 +1,3 @@
+-- Bind at Back.int_0. Resolution and recovery are one-shot even if the CQ is full.
+branch = branchResolved
+branch_mispred = redirect_valid

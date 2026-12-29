@@ -1,0 +1,3 @@
+# Yosys synthesis script - DO NOT USE DIRECTLY
+# Use: just sta (its chain calls synth/flow/synth.nu)
+# synth.nu reads build/<target>/<platform>/<isa>/*.sv from filelist.f and runs yosys.tcl

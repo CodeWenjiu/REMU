@@ -1,0 +1,343 @@
+{
+  "schema": "remu-stat/1",
+  "groups": [
+    {
+      "name": "throughput",
+      "doc": "Retire throughput",
+      "entries": [
+        {
+          "kind": "counter",
+          "name": "stat_core_middle_operand_wait",
+          "value": 5715259
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_middle_cycle",
+          "value": 40785280
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_middle_inst_commit",
+          "value": 8000000
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_middle_flush",
+          "value": 315262
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_back_completion_queue_full",
+          "value": 514516
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_back_completion_queue_busy",
+          "value": 15093540
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_back_completion_queue_blocked",
+          "value": 6959308
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_back_slot_busy",
+          "value": 2409112
+        },
+        {
+          "kind": "derived",
+          "name": "ipc",
+          "value": 0.19614919892667157,
+          "unit": "",
+          "digits": 4,
+          "display": "0.1961"
+        }
+      ]
+    },
+    {
+      "name": "bp",
+      "doc": "Branch prediction",
+      "entries": [
+        {
+          "kind": "counter",
+          "name": "stat_core_back_int_bp_branch",
+          "value": 783581
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_back_int_bp_taken",
+          "value": 667157
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_back_int_bp_mispred",
+          "value": 329103
+        },
+        {
+          "kind": "derived",
+          "name": "taken_rate",
+          "value": 85.14205934038728,
+          "unit": "%",
+          "digits": 2,
+          "display": "85.14%"
+        },
+        {
+          "kind": "derived",
+          "name": "accuracy",
+          "value": 58.00013017160958,
+          "unit": "%",
+          "digits": 2,
+          "display": "58.00%"
+        }
+      ]
+    },
+    {
+      "name": "fetch",
+      "doc": "Instruction fetch",
+      "entries": [
+        {
+          "kind": "counter",
+          "name": "stat_core_ibus_req",
+          "value": 9480805
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_ibus_resp",
+          "value": 9480801
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_ibus_stall",
+          "value": 30673950
+        },
+        {
+          "kind": "counter",
+          "name": "stat_core_fetch_fire",
+          "value": 8217323
+        }
+      ]
+    },
+    {
+      "name": "bus",
+      "doc": "Off-chip bus residency",
+      "entries": [
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_steps",
+          "value": 8
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_last",
+          "value": 3989729
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_max",
+          "value": 3990212
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_min",
+          "value": 3989565
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_sum",
+          "value": 31918753
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_00",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_01",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_02",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_03",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_04",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_05",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_06",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_07",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_08",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_09",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_10",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_11",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_12",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_13",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_14",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_15",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_16",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_17",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_18",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_19",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_20",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_21",
+          "value": 8
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_22",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_23",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_24",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_25",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_26",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_27",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_28",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_29",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_30",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_bench_timer_bucket_31",
+          "value": 0
+        },
+        {
+          "kind": "counter",
+          "name": "stat_arm_frames",
+          "value": 95
+        },
+        {
+          "kind": "counter",
+          "name": "stat_arm_busy",
+          "value": 681250
+        },
+        {
+          "kind": "counter",
+          "name": "stat_scan_frames",
+          "value": 647
+        },
+        {
+          "kind": "counter",
+          "name": "stat_scan_busy",
+          "value": 5337750
+        },
+        {
+          "kind": "counter",
+          "name": "stat_motion_frames",
+          "value": 20
+        },
+        {
+          "kind": "counter",
+          "name": "stat_motion_busy",
+          "value": 165000
+        }
+      ]
+    }
+  ]
+}

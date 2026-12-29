@@ -1,0 +1,74 @@
+{
+  "schema": "nzea-bench/1",
+  "object": {
+    "name": "core",
+    "kind": "core",
+    "source": null
+  },
+  "mode": "host-observed",
+  "difftest": "full",
+  "workload": {
+    "name": "robot_arm",
+    "args": "",
+    "elf_sha256": null,
+    "isa": "riscv32i",
+    "build": null
+  },
+  "platform": {
+    "clock_hz": 50000000,
+    "bench_cycle": null,
+    "memory_latency_ns": 0,
+    "memory_bandwidth_bytes_per_ns": null,
+    "model": "ideal"
+  },
+  "measurement": {
+    "steps": 8,
+    "warmup_steps": 1,
+    "cycles_per_step": {
+      "mean": 1025898.125,
+      "median": 786431.5,
+      "p99": 1043332.13,
+      "max": 1026057,
+      "min": 1025617
+    },
+    "jitter": 1.3266662512882559,
+    "deadline": null,
+    "histogram": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      8,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "attribution": null,
+  "bus": null,
+  "notes": ""
+}

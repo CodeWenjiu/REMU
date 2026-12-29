@@ -1,0 +1,11 @@
+-- Bind at Back.mem. A queued load retires through the CQ, not path_done.
+req_fire = dbus_req_valid && dbus_req_ready
+load = req_fire && !dbus_req_bits_wen
+store = req_fire && dbus_req_bits_wen
+mmio = req_fire && path_result_is_mmio
+wait = dbus_req_valid && !dbus_req_ready
+resp = dbus_resp_valid && dbus_resp_ready
+load_resp = resp && queue_resp_valid
+store_ack = resp && !queue_resp_valid
+-- A load response can be stale after a flush. Only the CQ knows if it still has an owner.
+complete = path_done

@@ -1,0 +1,60 @@
+    Finished `dev` profile [optimized + debuginfo] target(s) in 0.12s
+     Running `target/debug/xtask print run-app comm_test 'app-args=mailbox:tx' target=riscv32i comm_test 'app-args=mailbox:rx' target=riscv32im --batch`
+   Compiling remu_hal_embedded v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_app/hal/remu_hal_embedded)
+   Compiling remu_hal v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_app/hal/remu_hal)
+   Compiling remu_app_comm_test v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_app/bins/comm_test)
+    Finished `release` profile [optimized] target(s) in 0.40s
+   Compiling remu_hal_embedded v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_app/hal/remu_hal_embedded)
+   Compiling remu_hal v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_app/hal/remu_hal)
+   Compiling remu_app_comm_test v0.1.0 (/home/wenjiu/project/chip-dev/remu/remu_app/bins/comm_test)
+    Finished `release` profile [optimized] target(s) in 0.41s
+    Finished `release` profile [optimized] target(s) in 0.23s
+     Running `target/release/remu_tui --node elf=/home/wenjiu/project/chip-dev/remu/target/app/riscv32i-unknown-none-elf/release/remu_app_comm_test.node0,isa=riscv32i,dev-addon=/home/wenjiu/project/chip-dev/remu/configs/devices/mailbox.conf,dev-addon=/home/wenjiu/project/chip-dev/remu/configs/devices/i2c.conf --node elf=/home/wenjiu/project/chip-dev/remu/target/app/riscv32im-unknown-none-elf/release/remu_app_comm_test.node1,isa=riscv32im,dev-addon=/home/wenjiu/project/chip-dev/remu/configs/devices/mailbox.conf,dev-addon=/home/wenjiu/project/chip-dev/remu/configs/devices/i2c.conf --batch --startup continue all`
+  [32m INFO[0m  [32m[DUT] new device uart16550 config initialized at 0x10000000[0m
+    [2;3mat[0m remu_state/src/bus/mod.rs:113 [2;3mon[0m ThreadId(6)
+
+  [32m INFO[0m  [32m[DUT] new device sifive_test_finisher config initialized at 0x00100000[0m
+    [2;3mat[0m remu_state/src/bus/mod.rs:113 [2;3mon[0m ThreadId(6)
+
+  [32m INFO[0m  [32m[DUT] new device clint config initialized at 0x02000000[0m
+    [2;3mat[0m remu_state/src/bus/mod.rs:113 [2;3mon[0m ThreadId(6)
+
+  [32m INFO[0m  [32m[DUT] new device mailbox config initialized at 0x10002000[0m
+    [2;3mat[0m remu_state/src/bus/mod.rs:113 [2;3mon[0m ThreadId(6)
+
+  [32m INFO[0m  [32m[DUT] new device i2c config initialized at 0x10003000[0m
+    [2;3mat[0m remu_state/src/bus/mod.rs:113 [2;3mon[0m ThreadId(6)
+
+  [32m INFO[0m  [32m[DUT] new memory ram region initialized at 0x80000000:0x88000000[0m
+    [2;3mat[0m remu_state/src/bus/mod.rs:138 [2;3mon[0m ThreadId(6)
+
+  [32m INFO[0m  [32m[DUT] new device uart16550 config initialized at 0x10000000[0m
+    [2;3mat[0m remu_state/src/bus/mod.rs:113 [2;3mon[0m ThreadId(5)
+
+  [32m INFO[0m  [32m[DUT] new device sifive_test_finisher config initialized at 0x00100000[0m
+    [2;3mat[0m remu_state/src/bus/mod.rs:113 [2;3mon[0m ThreadId(5)
+
+  [32m INFO[0m  [32m[DUT] new device clint config initialized at 0x02000000[0m
+    [2;3mat[0m remu_state/src/bus/mod.rs:113 [2;3mon[0m ThreadId(5)
+
+  [32m INFO[0m  [32m[DUT] new device mailbox config initialized at 0x10002000[0m
+    [2;3mat[0m remu_state/src/bus/mod.rs:113 [2;3mon[0m ThreadId(5)
+
+  [32m INFO[0m  [32m[DUT] new device i2c config initialized at 0x10003000[0m
+    [2;3mat[0m remu_state/src/bus/mod.rs:113 [2;3mon[0m ThreadId(5)
+
+  [32m INFO[0m  [32m[DUT] new memory ram region initialized at 0x80000000:0x88000000[0m
+    [2;3mat[0m remu_state/src/bus/mod.rs:138 [2;3mon[0m ThreadId(5)
+
+  [32m INFO[0m  [32mLoaded ELF into memory region 'ram' at [0x80000000:0x88000000) from /home/wenjiu/project/chip-dev/remu/target/app/riscv32im-unknown-none-elf/release/remu_app_comm_test.node1[0m
+    [2;3mat[0m remu_state/src/bus/memory/elf.rs:124 [2;3mon[0m ThreadId(6)
+
+  [32m INFO[0m  [32mLoaded ELF into memory region 'ram' at [0x80000000:0x88000000) from /home/wenjiu/project/chip-dev/remu/target/app/riscv32i-unknown-none-elf/release/remu_app_comm_test.node0[0m
+    [2;3mat[0m remu_state/src/bus/memory/elf.rs:124 [2;3mon[0m ThreadId(5)
+
+comm_test: mailbox tx PASS
+--- node 1 ---
+comm_test: mailbox word = 0xc0de0001
+comm_test: mailbox word = 0xc0de0002
+comm_test: mailbox word = 0xc0de0003
+comm_test: mailbox rx PASS

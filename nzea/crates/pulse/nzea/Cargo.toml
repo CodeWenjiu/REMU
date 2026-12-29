@@ -1,0 +1,11 @@
+[package]
+name = "pulse_nzea"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+nzea_trace.workspace = true
+pulse_wave.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,8 @@
+warning: Git tree '/home/wenjiu/project/chip-dev/remu' is dirty
+    Finished `dev` profile [optimized + debuginfo] target(s) in 0.12s
+     Running `target/debug/xtask print run-app robot_arm 'app-args=play:1:docs/remu-2026-12-15/r3-evidence/run1.csv:docs/remu-2026-12-15/r4-evidence/delay.csv' --platform host`
+    Finished `release` profile [optimized] target(s) in 0.21s
+     Running `target/release/remu_app_robot_arm 'play:1:docs/remu-2026-12-15/r3-evidence/run1.csv:docs/remu-2026-12-15/r4-evidence/delay.csv'`
+backend=host+MuJoCo scene=/nix/store/zv4mjmjnwg5xyclafmibclh56xmsaqzg-mujoco_menagerie-62ab00f/franka_emika_panda/scene.xml input=docs/remu-2026-12-15/r3-evidence/run1.csv delay_ticks=1 timestep_s=0.002 steps_per_tick=8 tick_ms=16
+initial time_s=0 qpos_rad=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] hold_rad=[0.0, 0.0, 0.0, -1.57079, 0.0, 1.57079, -0.7853] hold_gripper=157.5
+commits=475 time_s=7.6 output=docs/remu-2026-12-15/r4-evidence/delay.csv

@@ -1,0 +1,74 @@
+{
+  "schema": "nzea-bench/1",
+  "object": {
+    "name": "tile-nocache",
+    "kind": "tile",
+    "source": null
+  },
+  "mode": "host-observed",
+  "difftest": "full",
+  "workload": {
+    "name": "robot_arm",
+    "args": "",
+    "elf_sha256": null,
+    "isa": "riscv32i",
+    "build": null
+  },
+  "platform": {
+    "clock_hz": 50000000,
+    "bench_cycle": null,
+    "memory_latency_ns": 230,
+    "memory_bandwidth_bytes_per_ns": null,
+    "model": "c1-ddr-typical"
+  },
+  "measurement": {
+    "steps": 8,
+    "warmup_steps": 1,
+    "cycles_per_step": {
+      "mean": 3989844.125,
+      "median": 3145727.5,
+      "p99": 4173331.49,
+      "max": 3990212,
+      "min": 3989565
+    },
+    "jitter": 1.3266665628221135,
+    "deadline": null,
+    "histogram": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      8,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  },
+  "attribution": null,
+  "bus": null,
+  "notes": ""
+}

@@ -1,0 +1,223 @@
+use crate::ila;
+use nzea::{
+    Circuit, Domain, Generator,
+    Type::{Bool, Clock},
+    Value, interface, when,
+};
+use rtl_common::arith::{add_wrap, sub_wrap};
+use rtl_common::fabric::{LiteBus, LiteBusShape};
+use rtl_device::UartRx;
+
+const STATE_BITS: u32 = 3;
+const S_IDLE: u64 = 0;
+const S_ADDR: u64 = 1;
+const S_SIZE: u64 = 2;
+const S_DATA: u64 = 3;
+const S_WR_REQ: u64 = 4;
+const S_WR_RESP: u64 = 5;
+const S_DONE: u64 = 6;
+const MAGIC: u64 = 0xb007_b007;
+
+const BUS_WIDTH: u32 = 32;
+const BUS_USER_WIDTH: u32 = 6;
+const BUS_ID_WIDTH: u32 = 1;
+
+const BLINK_WIDTH: u32 = 26;
+const PWM_BITS: u32 = 8;
+const PWM_ON_CYCLES: u64 = 25;
+
+interface! {
+    pub struct BootDdrIo() {
+        clock: Input(Clock),
+        reset_n: Input(Bool),
+        rxd: Input(Bool),
+        boot_hold_n: Output(Bool),
+        load: Output(LiteBus(LiteBusShape::dbus(BUS_WIDTH))),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootDdr {
+    pub clock_hz: u32,
+    pub line_hz: u32,
+}
+
+impl BootDdr {
+    pub fn new(clock_hz: u32, line_hz: u32) -> Self {
+        let boot = Self { clock_hz, line_hz };
+        boot.validate();
+        boot
+    }
+
+    #[track_caller]
+    pub fn validate(&self) {
+        let _ = UartRx::new(self.clock_hz, self.line_hz);
+    }
+}
+
+impl Generator for BootDdr {
+    const NAME: &'static str = "BootDdr";
+    type Io<'a> = BootDdrIo<'a>;
+
+    fn parameters(&self) {}
+
+    fn validate_parameters(&self) {
+        self.validate();
+    }
+
+    #[nzea::named]
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
+        let domain = c.domain(io.clock, (!io.reset_n).as_async_reset());
+
+        let rx_io = UartRx::new(self.clock_hz, self.line_hz).instantiate_named(c, "rx");
+        rx_io.clock.connect(io.clock);
+        rx_io.reset_n.connect(io.reset_n);
+        rx_io.rxd.connect(io.rxd);
+
+        let state = domain.reg_init_named("state", c.uint(S_IDLE, STATE_BITS));
+        let shift = domain.reg_init(c.uint(0, 32));
+        let byte = domain.reg_init(c.uint(0, 3));
+        let magic_low = domain.reg_init(c.uint(0, 32));
+        let addr = domain.reg_init(c.uint(0, 32));
+        let words = domain.reg_init(c.uint(0, 32));
+        let words_left = domain.reg_init_named("wordsLeft", c.uint(0, 32));
+        let written = domain.reg_init(c.uint(0, 32));
+        let loaded = domain.reg_init(c.uint(0, 1));
+
+        let rx_data = rx_io.data;
+        let rx_valid = rx_io.valid;
+        let word = rx_data.cat(shift.bits(31, 8));
+        let magic_shift = rx_data.cat(magic_low.bits(31, 8));
+        let at_word = byte.eq_uint(3);
+
+        when!(rx_valid => {
+            shift.connect(word);
+            byte.connect(add_wrap(byte, c.uint(1, 3), 3));
+            magic_low.connect(magic_shift);
+        });
+
+        when!(state.eq_uint(S_IDLE) => {
+            when!(magic_low.eq_uint(MAGIC) => {
+                state.connect(c.uint(S_ADDR, STATE_BITS));
+                byte.connect(c.uint(0, 3));
+            });
+        });
+
+        when!(state.eq_uint(S_ADDR) => {
+            when!(rx_valid & at_word => {
+                addr.connect(word);
+                byte.connect(c.uint(0, 3));
+                state.connect(c.uint(S_SIZE, STATE_BITS));
+            });
+        });
+
+        when!(state.eq_uint(S_SIZE) => {
+            when!(rx_valid & at_word => {
+                words.connect(word);
+                words_left.connect(word);
+                byte.connect(c.uint(0, 3));
+                let next = word
+                    .eq_uint(0)
+                    .mux(c.uint(S_DONE, STATE_BITS), c.uint(S_DATA, STATE_BITS));
+                state.connect(next);
+            });
+        });
+
+        when!(state.eq_uint(S_DATA) => {
+            when!(rx_valid & at_word => {
+                byte.connect(c.uint(0, 3));
+                state.connect(c.uint(S_WR_REQ, STATE_BITS));
+            });
+        });
+
+        let LiteBus { req, resp } = *io.load;
+        let word_bytes = BUS_WIDTH / 8;
+        req.valid.connect(state.eq_uint(S_WR_REQ));
+        req.bits.addr.connect(addr);
+        req.bits.wdata().connect(shift);
+        req.bits
+            .wstrb()
+            .connect(c.uint((1u64 << word_bytes) - 1, word_bytes));
+        req.bits.wen().connect(c.uint(1, 1));
+        req.bits.user.connect(c.uint(0, BUS_USER_WIDTH));
+        req.bits.id.connect(c.uint(0, BUS_ID_WIDTH));
+        resp.ready.connect(c.uint(1, 1));
+
+        when!(state.eq_uint(S_WR_REQ) => {
+            when!(req.ready => state.connect(c.uint(S_WR_RESP, STATE_BITS)));
+        });
+
+        when!(state.eq_uint(S_WR_RESP) => {
+            when!(resp.valid => {
+                written.connect(add_wrap(written, c.uint(1, 32), 32));
+                addr.connect(add_wrap(addr, c.uint(u64::from(word_bytes), 32), 32));
+                words_left.connect(sub_wrap(words_left, c.uint(1, 32), 32));
+                let next = words_left
+                    .eq_uint(1)
+                    .mux(c.uint(S_DONE, STATE_BITS), c.uint(S_DATA, STATE_BITS));
+                state.connect(next);
+            });
+        });
+
+        when!(state.eq_uint(S_DONE) => {
+            magic_low.connect(c.uint(0, 32));
+            loaded.connect(loaded | words.neq_uint(0));
+            state.connect(c.uint(S_IDLE, STATE_BITS));
+        });
+
+        let idle_or_done = state.eq_uint(S_IDLE) | state.eq_uint(S_DONE);
+        io.boot_hold_n.connect(loaded & idle_or_done);
+
+        ila::mark("bootState", state);
+        ila::mark("bootMagic", magic_low);
+        ila::mark("bootAddr", addr);
+        ila::mark("bootWords", words);
+        ila::mark("bootWritten", written);
+        ila::mark("rx_data", rx_data);
+        ila::mark("rx_valid", rx_valid);
+    }
+}
+
+interface! {
+    pub struct BlinkersIo() {
+        clock50: Input(Clock),
+        reset_n50: Input(Bool),
+        clock100: Input(Clock),
+        reset_n100: Input(Bool),
+        finished: Input(Bool),
+        led1: Output(Bool),
+        led2: Output(Bool),
+    }
+}
+
+pub struct Blinkers;
+
+#[nzea::named]
+fn blink<'a>(domain: Domain<'a>, name: &str, steady: Value<'a>) -> Value<'a> {
+    let c = domain.circuit();
+    let _scope = c.name_scope(name);
+    let count = domain.reg_init(c.uint(0, BLINK_WIDTH));
+    count.connect(add_wrap(count, c.uint(1, BLINK_WIDTH), BLINK_WIDTH));
+    let lit = count.bit(BLINK_WIDTH - 1) | steady;
+    let window = domain.reg_init(c.uint(0, PWM_BITS));
+    window.connect(add_wrap(window, c.uint(1, PWM_BITS), PWM_BITS));
+    let on = window.lt_uint(PWM_ON_CYCLES);
+    !(lit & on)
+}
+
+impl Generator for Blinkers {
+    const NAME: &'static str = "Blinkers";
+    type Io<'a> = BlinkersIo<'a>;
+
+    fn parameters(&self) {}
+
+    fn architecture<'a>(&self, c: &'a Circuit, io: Self::Io<'a>) {
+        let domain50 = c.domain(io.clock50, (!io.reset_n50).as_async_reset());
+        let led1 = blink(domain50, "led50", c.uint(0, 1));
+        io.led1.connect(led1);
+
+        let domain100 = c.domain(io.clock100, (!io.reset_n100).as_async_reset());
+        let led2 = blink(domain100, "led100", io.finished);
+        io.led2.connect(led2);
+    }
+}

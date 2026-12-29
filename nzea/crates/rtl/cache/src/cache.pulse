@@ -1,0 +1,25 @@
+-- Bind the matching trace.json from the RTL dump and use the cache instance as the event scope.
+--   pulse eval --trace <rtl>/trace.json --event crates/rtl/cache/src/cache.pulse '*icache' I --eval I.blocked_by_refill
+--   pulse eval --trace <rtl>/trace.json --event crates/rtl/cache/src/cache.pulse '*dcache' D --eval D.blocked_by_store
+-- Internal events require the corresponding registers in the dump. loadValid is kept in simulation builds.
+
+accept = top.req.fire
+blocked = top.req.blocked
+resp = top.resp.fire
+answer_wait = top.resp.blocked
+blocked_by_consumer = blocked && answer_wait
+beat = bottom.req.fire
+refilling = refillState == RefillState.Run
+
+-- Only a read-only cache can infer a pending refill from an unanswered request alone.
+refill_wait = queueStageValid && !top.resp.valid
+blocked_by_refill = blocked && refill_wait
+
+-- A data cache can return a store acknowledgement while a load waits for data.
+store_held = queueStageValid && queueStageReq.wen
+store_pending = store_held && !t1StoreSent
+store_landing = store_held && t1StoreSent && !storeWriteLanded
+load_wait = queueStageValid && !loadValid && !queueStageReq.wen
+blocked_by_store = blocked && store_held
+blocked_by_load_miss = blocked && load_wait
+starved = load_wait && storeAcks != 0

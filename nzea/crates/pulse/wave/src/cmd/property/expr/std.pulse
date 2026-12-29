@@ -1,0 +1,13 @@
+fn rise(x)   = !(x) ->1 (x)
+fn fall(x)   = (x) ->1 !(x)
+fn stable(x) = ((x) ->1 (x)) || (!(x) ->1 !(x))
+fn fire(x, y) = (x) && (y)
+fn blocked(x, y) = (x) && !(y)
+fn unpaired_starts(x, y) = (x) && !starts(y)
+fn unpaired_ends(x, y) = (x) && !ends(y)
+fn prev(x) = delay(x, 1)
+fn when(x) = !!x
+fn running_sum(x) = scan(x, 0, state() + item())
+fn running_count(x) = running_sum(!!x)
+fn hold(enable, value, initial) = scan(value, initial, select(enable, item(), state()))
+fn streak(x) = scan(!!x, 0, select(item(), state() + 1, 0))

@@ -1,0 +1,189 @@
+use crate::WaveError;
+use crate::time_spec::{AtSpec, ns_to_ticks, resolve_tick_range};
+
+impl crate::Pulse {
+    pub fn value(
+        &mut self,
+        args: crate::command::ValueArgs,
+        module: Option<&str>,
+    ) -> Result<(), WaveError> {
+        let scope_path = &args.scope;
+        let signal_names = &args.signals;
+        let changes = args.changes;
+        let mut bindings = crate::cmd::property::event::Bindings::default();
+        bindings.bind(
+            self.wav.hierarchy(),
+            scope_path,
+            self.resolver.as_deref(),
+            module,
+        )?;
+        let radix = crate::radix::Radix::from_str(&args.radix)?;
+        let last_tick = self.wav.time_table().last().copied().unwrap_or(0);
+
+        // Commas split plain ranges; match(EXPR) is never split (its
+        // expression may contain commas).
+        let specs = parse_at_tokens(&args.at)?;
+
+        // match() expressions may reference signals beyond --signals; collect
+        // those names so everything is resolved and loaded together.
+        let mut all_names: Vec<String> = signal_names.to_vec();
+        let mut match_exprs = std::collections::BTreeMap::new();
+        for spec in &specs {
+            if let AtSpec::Match(expr) = spec {
+                let ast = crate::cmd::engine::compile(expr, &bindings, "")?;
+                crate::cmd::property::event::collect_signal_refs(&ast, &mut all_names);
+                match_exprs.insert(expr, ast);
+            }
+        }
+
+        let name_to_sref = bindings.resolve(&mut self.wav, scope_path, all_names)?;
+
+        // Cycle list, once: cycle-domain --at specs and match() evaluation both
+        // consume it (posedges of `clock`, or every tt entry when the scope has
+        // no clock).
+        let all_cycles = if specs
+            .iter()
+            .any(|s| matches!(s, AtSpec::Cycles(_) | AtSpec::Match(_)))
+        {
+            self.time_base(scope_path, "clock", false)?
+        } else {
+            Default::default()
+        };
+
+        let mut engine = crate::cmd::property::expr::eval::Evaluator::bind(
+            0,
+            &all_cycles,
+            &self.wav,
+            &name_to_sref,
+        );
+        let times: Vec<u64> = if changes {
+            // --changes scans the whole trace; --at is rejected by clap.
+            Vec::new()
+        } else {
+            let timescale = self.wav.hierarchy().timescale();
+            let (scale_f, scale_u) = timescale
+                .map(|ts| (ts.factor, ts.unit))
+                .unwrap_or((1, wellen::TimescaleUnit::PicoSeconds));
+            let mut out = Vec::new();
+            for spec in &specs {
+                match spec {
+                    AtSpec::Ticks(r) => out.extend(resolve_tick_range(r, last_tick)),
+                    AtSpec::Cycles(r) => {
+                        // Nth posedge-clock cycle → its tick.
+                        let i = *r.0.start() as usize;
+                        if i >= all_cycles.len() {
+                            return Err(WaveError::Parse(format!(
+                                "--at {i}c: only {} cycles in this dump",
+                                all_cycles.len()
+                            )));
+                        }
+                        out.push(all_cycles[i].1);
+                    }
+                    AtSpec::AbsNs(r) => {
+                        out.push(ns_to_ticks(*r.0.start(), u64::from(scale_f), scale_u))
+                    }
+                    AtSpec::Match(expr) => {
+                        out.extend(
+                            engine
+                                .events(&match_exprs[expr])
+                                .iter()
+                                .map(|(a, _)| all_cycles[a].1),
+                        );
+                    }
+                }
+            }
+            out
+        };
+
+        let signals: Vec<(String, &wellen::Signal)> = signal_names
+            .iter()
+            .map(|name| {
+                // name_to_sref is a BTreeMap (alphabetical); iterate in the
+                // requested order so that values align with signal_names in
+                // the output (JSON keys and text columns).
+                let sr = name_to_sref[name];
+                let sig = self.wav.get_signal(sr).expect("signal not loaded");
+                (name.clone(), sig)
+            })
+            .collect();
+
+        let tt = self.wav.time_table();
+        let samples: Vec<super::output::Sample> = if changes {
+            // One row per tick where ANY requested signal value differs from the
+            // previous tick (the first tick always appears: initial state).
+            // Rows keep all signals aligned so change sets can be diffed
+            // across signals (e.g. two nets with identical toggle history).
+            let mut prev: Vec<Option<super::output::Val>> = vec![None; signals.len()];
+            let mut rows = Vec::new();
+            for (i, &t) in tt.iter().enumerate() {
+                let values: Vec<super::output::Val> = signals
+                    .iter()
+                    .map(|(_, sig)| sig_val(sig, i as u32, radix))
+                    .collect();
+                if prev.iter().zip(&values).any(|(p, v)| p.as_ref() != Some(v)) {
+                    rows.push(super::output::Sample {
+                        time: t,
+                        values: values.clone(),
+                    });
+                }
+                prev = values.into_iter().map(Some).collect();
+            }
+            rows
+        } else {
+            times
+                .iter()
+                .map(|&t| {
+                    let tt_idx: u32 = tt
+                        .binary_search(&t)
+                        .unwrap_or_else(|i| i.saturating_sub(1))
+                        .try_into()
+                        .unwrap_or(0);
+                    let values: Vec<super::output::Val> = signals
+                        .iter()
+                        .map(|(_, sig)| sig_val(sig, tt_idx, radix))
+                        .collect();
+                    super::output::Sample { time: t, values }
+                })
+                .collect()
+        };
+
+        self.emit(&super::output::ValueOut {
+            scope: scope_path.to_string(),
+            signal_names: signal_names.to_vec(),
+            samples,
+        });
+        Ok(())
+    }
+}
+
+/// Bare comma lists expand; `match(...)` never splits (its expression may
+/// contain commas).
+fn parse_at_tokens(tokens: &[String]) -> Result<Vec<AtSpec>, WaveError> {
+    let mut out = Vec::new();
+    for t in tokens {
+        let t = t.trim();
+        if t.starts_with("match(") {
+            out.push(AtSpec::from_str(t).map_err(WaveError::Parse)?);
+        } else {
+            for piece in t.split(',') {
+                let piece = piece.trim();
+                if !piece.is_empty() {
+                    out.push(AtSpec::from_str(piece).map_err(WaveError::Parse)?);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn sig_val(sig: &wellen::Signal, tt_idx: u32, radix: crate::radix::Radix) -> super::output::Val {
+    use crate::read::SignalValue;
+    match crate::read::classify(sig, tt_idx) {
+        SignalValue::Bit(b) => super::output::Val::Bit(b),
+        SignalValue::Vector { value, width } => super::output::Val::Hex(radix.render(width, value)),
+        // X/Z samples keep the raw binary string (legacy readout); missing
+        // data is "?".
+        SignalValue::X(raw) => super::output::Val::Hex(raw),
+        SignalValue::Missing => super::output::Val::Unknown,
+    }
+}

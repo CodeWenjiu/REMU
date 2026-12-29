@@ -1,0 +1,20 @@
+warning: Git tree '/home/wenjiu/project/chip-dev/remu' is dirty
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Finished `dev` profile [optimized + debuginfo] target(s) in 0.17s
+     Running `target/debug/xtask print run-app robot_arm 'app-args=track:docs/remu-2026-12-15/r3-evidence/run2.csv' --platform host`
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on shared package cache
+    Blocking waiting for file lock on build directory
+    Finished `release` profile [optimized] target(s) in 0.37s
+     Running `target/release/remu_app_robot_arm 'track:docs/remu-2026-12-15/r3-evidence/run2.csv'`
+robot_arm: Menagerie Panda (nu=8, nq=9)
+robot_arm: home tip=[0.554 0.000 0.625] r=0.554
+backend=host+MuJoCo scene=/nix/store/zv4mjmjnwg5xyclafmibclh56xmsaqzg-mujoco_menagerie-62ab00f/franka_emika_panda/scene.xml input=waypoints.csv obstacles=none
+joint_names=["joint1", "joint2", "joint3", "joint4", "joint5", "joint6", "joint7"] qpos_indices=[0, 1, 2, 3, 4, 5, 6]
+timestep_s=0.002 steps_per_tick=8 tick_ms=16 ik_iters=16 speed_m_s=0.12 settle_ticks=125 motion_ticks=350
+initial commits=0 time_s=0 qpos_rad=[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+settled commits=125 time_s=2 qpos_rad=[3.1164894e-11, 0.0065817167, -1.7786809e-6, -1.5771029, -0.00033448456, 1.569649, -0.7853]
+recorded 475 samples to docs/remu-2026-12-15/r3-evidence/run2.csv

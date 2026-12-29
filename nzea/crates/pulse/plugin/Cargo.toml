@@ -1,0 +1,16 @@
+[package]
+name = "pulse_plugin"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pulse_wave = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+wasm-minimal-protocol = { workspace = true }
+
+[lints]
+workspace = true

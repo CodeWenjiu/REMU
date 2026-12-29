@@ -1,0 +1,16 @@
+schema = "nzea-subject/1"
+name = "template"
+top = "TemplateSubject"
+isa = "riscv32i"
+filelist = "filelist.f"
+stats = "TemplateSubject.stats.toml"
+clock_hz = 50000000
+memory_latency_ns = 20
+difftest = "none"
+entry = 2147483648
+notes = ""
+
+[source]
+repo = ""
+commit = ""
+checkout = "rtl"

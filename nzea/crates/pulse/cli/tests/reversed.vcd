@@ -1,0 +1,40 @@
+$timescale 1ns $end
+$scope module tb $end
+$var wire 1 ! clock $end
+$var wire 1 a req $end
+$var wire 3 b req_tag [2:0] $end
+$var wire 1 c rsp $end
+$var wire 3 d rsp_tag [2:0] $end
+$upscope $end
+$enddefinitions $end
+#0
+0!
+1a
+b011 b
+0c
+b000 d
+#1
+1!
+#2
+0!
+b100 b
+#3
+1!
+#4
+0!
+0a
+#5
+1!
+#6
+0!
+1c
+b100 d
+#7
+1!
+#8
+0!
+b011 d
+#9
+1!
+#10
+0!
