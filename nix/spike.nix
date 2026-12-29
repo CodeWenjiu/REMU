@@ -1,4 +1,4 @@
-# Keep this source in sync with crates/remu/simulator/simulators/spike/spike.
+# Keep this source in sync with crates/remu/simulator/spike/upstream.
 # Flake source snapshots omit Git submodules.
 { pkgs }:
 

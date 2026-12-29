@@ -10,22 +10,24 @@ description: Add a library, tool, simulator backend or application to remu's sin
 | Role | Directory |
 |---|---|
 | Simulator, debugger or shared remu library | `crates/remu/<name>/` |
-| Simulator backend | `crates/remu/simulator/simulators/<name>/` |
+| Simulator backend | `crates/remu/simulator/<name>/` |
 | Hardware language or generation support | `crates/nzea/<name>/` |
 | Hardware design or RTL tool | `crates/rtl/<name>/` |
 | Waveform, board or benchmark tool | `crates/{pulse,probe,bench}/<name>/` |
-| Shared declarative macros | `crates/macro/` |
-| Shared procedural macros | `crates/proc_macro/` |
-| Runnable application | `remu_app/bins/<name>/` |
-| Shared platform facility | `remu_app/hal/<crate>/` |
-| Reusable application library | `remu_app/libs/<crate>/` |
+| Shared declarative macros | `crates/remu/macro/` |
+| Shared procedural macros | `crates/remu/proc_macro/` |
+| Runnable application | `crates/app/bins/<name>/` |
+| Shared HAL and platform implementations | `crates/app/hal/` and `crates/app/hal/<name>/` |
+| App build tool and Cargo runner | `crates/app/xtask/` |
+| rCore kernel and firmware | `crates/app/rcore/{kernel,firmware}/` |
+| Reusable application library | `crates/app/libs/<crate>/` |
 | Private helper or code generator | Inside the owning app |
 
-Use the package family's prefix in the package name and omit it from the directory under `crates/`. For example, `crates/remu/example` has package name `remu_example`. Product-independent application libraries use their own names.
+Use the package family's prefix in the package name and omit it from the directory under `crates/`. For example, `crates/remu/example` has package name `remu_example`, and `crates/app/bins/microbench` has package name `app_microbench`. The HAL package is `app_hal`, with implementations such as `app_hal_embedded` in `crates/app/hal/embedded`. Product-independent application libraries use their own names.
 
 ## Add the manifest
 
-Use the root `Cargo.toml` and `Cargo.lock`. Check the existing workspace member globs before adding an explicit entry. Containers such as `remu_app/bins/nes` belong in `exclude`. Register their member crates and nested private helpers explicitly.
+Use the root `Cargo.toml` and `Cargo.lock`. Check the existing workspace member globs before adding an explicit entry. The `app_nes` package lives directly in `crates/app/bins/nes`. Register nested crates such as `crates/app/bins/nes/runes_core` and `crates/app/bins/mnist/generator` explicitly. Run the `app_mnist_generator` package with `just run-app mnist_generator --platform host`.
 
 ```toml
 [package]

@@ -32,7 +32,7 @@ fn so_dir() -> PathBuf {
 
 ### 2. Source hash for incremental builds
 
-Fingerprint the sources, tool versions, options and environment that affect the model. Keep unrelated apps, UI code and build outputs outside the generator inputs. In cosim, the fingerprint selects a directory under `target/remu-so/cosim/<target>/<isa>/`. The stamp covers the generated RTL, file list, metadata and compiled library. Verify both digests before loading a cached library and rebuild when either differs.
+Fingerprint the sources, tool versions, options and environment that affect each stage. Keep unrelated apps, UI code and build outputs outside the generator inputs. Cosim stores generated files under `target/remu-so/cosim/<target>/<isa>/rtl/<input-id>/`. The digest of those files, the native build settings and the ABI select the library under `native/<build-id>/`. Each stage verifies its own output against its stamp. Regenerating identical RTL and metadata can reuse the native build.
 
 ### 3. Build function
 
@@ -96,5 +96,5 @@ fast on a missing required symbol.
 
 ## Reference implementations
 
-- `crates/remu/simulator/simulators/spike/src/runtime.rs` — single target
-- `crates/remu/simulator/simulators/cosim/src/runtime.rs` — per target, ISA and build fingerprint
+- `crates/remu/simulator/spike/src/runtime.rs` — single target
+- `crates/remu/simulator/cosim/src/runtime.rs` — per target, ISA and build fingerprint

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -11,9 +12,9 @@ use crate::{Debugger, DebuggerError};
 
 #[derive(clap::Parser, Debug, Clone)]
 pub struct DebuggerOption {
-    /// One processor per occurrence: comma-separated `KEY=VALUE` overrides
-    /// (e.g. `--node elf=app.elf,isa=riscv32im`). A bare `--node` starts a CPU
-    /// with no image.
+    /// Each --node starts a processor, optionally with comma-separated KEY=VALUE fields.
+    /// Commas within a list are allowed. Use a JSON string for a value containing
+    /// another assignment, e.g. --node 'app-args="x=1,y=2",isa=riscv32im'.
     #[arg(
         long = "node",
         value_name = "KEY=VALUE",
@@ -187,21 +188,44 @@ impl NodeSpec {
     }
 }
 
-fn parse_node_spec(s: &str) -> Result<NodeSpec, String> {
-    if s.trim().is_empty() {
-        return Ok(NodeSpec::default());
+fn node_value(raw: &str) -> Result<(Cow<'_, str>, &str), String> {
+    if raw.starts_with('"') {
+        let mut strings = serde_json::Deserializer::from_str(raw).into_iter::<String>();
+        let value = strings
+            .next()
+            .ok_or("missing quoted --node value")?
+            .map_err(|e| format!("invalid quoted --node value: {e}"))?;
+        let rest = raw[strings.byte_offset()..].trim_start();
+        if !rest.is_empty() && !rest.starts_with(',') {
+            return Err("expected a comma after quoted --node value".into());
+        }
+        return Ok((Cow::Owned(value), rest));
     }
 
+    for (pos, _) in raw.match_indices(',') {
+        let next = raw[pos + 1..].split(',').next().unwrap_or_default();
+        if next.trim().is_empty() || next.contains('=') {
+            return Ok((Cow::Borrowed(raw[..pos].trim_end()), &raw[pos..]));
+        }
+    }
+    Ok((Cow::Borrowed(raw.trim_end()), ""))
+}
+
+fn parse_node_spec(mut s: &str) -> Result<NodeSpec, String> {
     let mut spec = NodeSpec::default();
     let mut elf_seen = false;
-    for part in s.split(',') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
+    loop {
+        s = s.trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+        if s.is_empty() {
+            break;
         }
-        let (key, value) = part
+        let (key, raw) = s
             .split_once('=')
-            .ok_or_else(|| format!("invalid --node entry {part:?}: expected KEY=VALUE"))?;
+            .filter(|(key, _)| !key.contains(','))
+            .ok_or_else(|| format!("invalid --node entry {s:?}: expected KEY=VALUE"))?;
+        let (value, rest) = node_value(raw)?;
+        let value = value.as_ref();
+        s = rest;
 
         match key {
             "elf" => {
@@ -374,6 +398,57 @@ mod tests {
         assert_eq!(cpu.difftest, Some(DifftestRef::Spike));
         assert_eq!(cpu.state.reg.init_pc, 0x8000_1000);
         assert_eq!(cpu.state.bus.elf, Some(PathBuf::from(B)));
+    }
+
+    #[test]
+    fn node_lists_stop_at_the_next_assignment() {
+        let bpu = "tage:64:8:3:2:8/4/5,8/8/6";
+        for option in [format!("bpu={bpu}"), format!("\"bpu={bpu}\"")] {
+            let node = format!(
+                "platform=cosim,sim-opt={option},sim-opt=watchdog=3x5, isa=riscv32im,difftest=remu"
+            );
+            let parsed = DebuggerOption::try_parse_from(["remu", "--node", &node]).unwrap();
+            let cpus = parsed.prepare().unwrap().unwrap();
+            let args = cpus[0].backend_args().unwrap();
+            assert_eq!(args.get("bpu"), Some(bpu));
+            assert_eq!(args.get("watchdog"), Some("3x5"));
+            assert_eq!(cpus[0].isa, "riscv32im".parse().unwrap());
+            assert_eq!(cpus[0].difftest, Some(DifftestRef::Remu));
+        }
+    }
+
+    #[test]
+    fn quoted_node_values_preserve_embedded_assignments_and_escapes() {
+        let spec = parse_node_spec(
+            r#"app-args="x=1,platform=spike,\"路径\"\\data ",dev-addon="a,b=c",platform=cosim"#,
+        )
+        .unwrap();
+        assert_eq!(
+            spec.app_args.as_deref(),
+            Some("x=1,platform=spike,\"路径\"\\data ")
+        );
+        assert_eq!(spec.dev_addon, [PathBuf::from("a,b=c")]);
+        assert_eq!(spec.platform, Some(Platform::Cosim));
+        let spec = parse_node_spec(r#"app-args=a,b,c,dev-base=C:\path\file,,"#).unwrap();
+        assert_eq!(spec.app_args.as_deref(), Some("a,b,c"));
+        assert_eq!(spec.dev_base, Some(PathBuf::from(r"C:\path\file")));
+    }
+
+    #[test]
+    fn arbitrary_list_values_do_not_hide_duplicate_or_invalid_fields() {
+        for raw in [
+            r#"app-args="x,y"#,
+            r#"app-args="x,y"isa=riscv32im"#,
+            r#"app-args="x,y",unknown=value"#,
+            "app-args=x,y,unknown=value",
+            "elf=,app-args=x,y,elf=",
+            "bare,app-args=x,y",
+        ] {
+            assert!(parse_node_spec(raw).is_err(), "{raw}");
+        }
+        let node = r#"platform=cosim,sim-opt="bpu=off,more",sim-opt=bpu=off"#;
+        let parsed = DebuggerOption::try_parse_from(["remu", "--node", node]).unwrap();
+        assert!(parsed.prepare().unwrap_err().contains("duplicate"));
     }
 
     #[test]

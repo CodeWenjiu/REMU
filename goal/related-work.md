@@ -64,7 +64,7 @@ Status: **初版（2026-11-05）** — 检索在 Crossref 上按三组关键词�
 | 延迟分两层：**应答距离**（一次访问多久回来，不压吞吐）/ **帧驻留**（端口被占多久，压吞吐） | `goal/latency-calibration.md` §1 |
 | 自校验：`frames × 帧长 = busy`，误差 0% | `goal/latency-calibration.md` §2 |
 | 延迟归属：协议状态机是 RTL；只有模拟器独有的硬件才声明标量 `Delay` | `HasBridgeDelay`、`I2cMaster.scala`、`RamFabricSlave.scala` |
-| 负载：`robot_arm`，16 ms 节拍，外设是三条 400 kbit/s 的 I2C 线 | `../remu/remu_app/bins/robot_arm`、`PlatformDevices.scala` |
+| 负载：`robot_arm`，16 ms 节拍，外设是三条 400 kbit/s 的 I2C 线 | `crates/app/bins/robot_arm`、`PlatformDevices.scala` |
 
 - **P1 归属**：模型与真板的差异只存在于"板上本来就不存在的硬件"，因此可以逐项指认，而不是整体调参凑 IPC。
 - **P2 语义**：line 与 frame 不可相加；帧驻留压吞吐，line 不压。

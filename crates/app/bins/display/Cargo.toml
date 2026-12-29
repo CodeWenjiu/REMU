@@ -1,0 +1,13 @@
+[package]
+name = "app_display"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+app_hal.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.remu]
+dev-addons = ["configs/devices/display.conf"]

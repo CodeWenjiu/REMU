@@ -23,9 +23,6 @@ const DCACHE_BASELINE: CacheConfig = CacheConfig {
 };
 
 impl Cache {
-    pub(super) const ICACHE: Self = Self(Some(ICACHE_BASELINE));
-    pub(super) const DCACHE: Self = Self(Some(DCACHE_BASELINE));
-
     pub(super) fn parse_icache(s: &str) -> Result<Self, String> {
         Self::parse(s, ICACHE_BASELINE)
     }
@@ -43,7 +40,7 @@ impl Cache {
                 access: parse_access(baseline.access, &token)?,
                 ..baseline
             },
-            _ => parse_scala(&token, baseline.access)?,
+            _ => parse_geometry(&token, baseline.access)?,
         };
         Ok(Self(Some(config)))
     }
@@ -76,7 +73,7 @@ fn parse_access(access: CacheAccess, token: &str) -> Result<CacheAccess, String>
     }
 }
 
-fn parse_scala(token: &str, access: CacheAccess) -> Result<CacheConfig, String> {
+fn parse_geometry(token: &str, access: CacheAccess) -> Result<CacheConfig, String> {
     let parts: Vec<_> = token.split(':').collect();
     let (geometry, replacement, storage, access) = match parts.as_slice() {
         [geometry, replacement, storage] => (*geometry, *replacement, *storage, access),
@@ -186,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn scala_grammar_preserves_access_for_each_port() {
+    fn geometry_preserves_access_for_each_port() {
         for suffix in ["", ":wt", ":write-through"] {
             let token = format!("2x2x8:random:registers{suffix}");
             let icache = resolve(Cache::parse_icache(&token), 32).unwrap();

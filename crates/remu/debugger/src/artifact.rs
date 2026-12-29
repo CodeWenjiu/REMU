@@ -367,47 +367,13 @@ impl Recording {
                     snapshot.stats_error.as_deref().unwrap_or("not started")
                 ));
             }
-            let mut wave = Value::Null;
-            if let Some((first, end)) = options.wave_window {
-                let last = end.min(snapshot.cycles.unwrap_or(0));
-                let path = root.join("window.fst");
-                if last >= first {
-                    match digest(&path) {
-                        Ok(hash) => {
-                            files.insert(
-                                "window.fst".into(),
-                                json!({"sha256":hash,"bytes":path.metadata().ok().map(|m|m.len())}),
-                            );
-                        }
-                        Err(e) => missing.push(format!("window.fst: {e}")),
-                    }
-                    let top = if snapshot
-                        .model_id
-                        .as_deref()
-                        .is_some_and(|v| v.starts_with("tile:"))
-                    {
-                        "NzeaTile"
-                    } else {
-                        "NzeaCore"
-                    };
-                    let tick = 2 * (last - first);
-                    let query = if top == "NzeaCore" {
-                        format!(
-                            "pulse_cli value --wave window.fst --scope TOP.NzeaCore.debugger --signals trace_valid,trace_bits_rd_index,trace_bits_rd_value,trace_bits_next_pc --at {tick}t --json"
-                        )
-                    } else {
-                        format!(
-                            "pulse_cli value --wave window.fst --scope TOP --signals clock --at {}t --json",
-                            tick + 1
-                        )
-                    };
-                    wave = json!({"path":"window.fst","first_cycle":first,"last_cycle":last,"clock":"TOP.clock","edge":"rising","tick_unit":"1ps","sample_origin":0,"top":format!("TOP.{top}"),"first_rising_tick":1,"first_pre_edge_tick":0,"ticks_per_cycle":2,
-                        "columns":["commit","cycle","sample"],"samples":snapshot.samples,
-                        "pulse":query});
-                } else {
-                    missing.push("window.fst: run stopped before first cycle".into());
-                }
-            }
+            let wave = save_wave(
+                root,
+                options.wave_window,
+                &snapshot,
+                &mut files,
+                &mut missing,
+            );
             nodes.push(json!({
                 "wave":wave,"digests":snapshot.digests,"digest_interval":256,
                 "node":node,"directory":prefix,"inputs":self.inputs[node],"model_id":snapshot.model_id,
@@ -468,6 +434,55 @@ impl Recording {
         }
         Ok(())
     }
+}
+
+fn save_wave(
+    root: &Path,
+    window: Option<(u64, u64)>,
+    snapshot: &remu_harness::RunSnapshot,
+    files: &mut serde_json::Map<String, Value>,
+    missing: &mut Vec<String>,
+) -> Option<Value> {
+    let (first, end) = window?;
+    let last = end.min(snapshot.cycles.unwrap_or(0));
+    if last < first {
+        missing.push("window.fst: run stopped before first cycle".into());
+        return None;
+    }
+
+    let Some(metadata) = &snapshot.capture.wave else {
+        missing.push("window.fst: no waveform metadata from simulator".into());
+        return None;
+    };
+    let trace = metadata.trace.as_ref().and_then(|source| {
+        match fs::copy(source, root.join("trace.json")) {
+            Ok(_) => Some("trace.json"),
+            Err(e) => {
+                missing.push(format!("trace.json: {e}"));
+                None
+            }
+        }
+    });
+    for name in std::iter::once("window.fst").chain(trace) {
+        let path = root.join(name);
+        match digest(&path) {
+            Ok(hash) => {
+                files.insert(
+                    name.into(),
+                    json!({"sha256":hash,"bytes":path.metadata().ok().map(|m|m.len())}),
+                );
+            }
+            Err(e) => missing.push(format!("{name}: {e}")),
+        }
+    }
+    Some(json!({
+        "path":"window.fst", "trace":trace, "top":metadata.top,
+        "first_cycle":first, "last_cycle":last, "clock":metadata.clock, "edge":"rising",
+        "tick_unit":metadata.tick_unit, "sample_origin":0,
+        "first_rising_tick":metadata.first_rising_tick,
+        "first_pre_edge_tick":metadata.first_pre_edge_tick, "ticks_per_cycle":metadata.ticks_per_cycle,
+        "columns":["commit","cycle","sample"], "samples":snapshot.samples,
+    }))
 }
 
 fn create_new(root: &Path) -> io::Result<()> {

@@ -61,7 +61,7 @@ impl DeviceAccess for Uart16550 {
     }
 
     fn size(&self) -> usize {
-        8
+        remu_platform::UART_SIZE as usize
     }
 
     fn read_8(&mut self, offset: usize) -> Result<u8, BusError> {

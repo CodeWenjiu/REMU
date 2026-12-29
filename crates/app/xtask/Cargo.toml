@@ -1,0 +1,26 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "xtask"
+path = "src/lib.rs"
+
+[[bin]]
+name = "xtask"
+path = "src/main.rs"
+
+[dependencies]
+remu_isa.workspace = true
+remu_macro.workspace = true
+
+clap = { workspace = true, features = ["derive", "std"] }
+serde_json.workspace = true
+strum.workspace = true
+winnow.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

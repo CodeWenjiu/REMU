@@ -5,7 +5,7 @@
 /// u32 discriminant.
 ///
 /// The discriminant **is the unicode code point Slint's `Key` enum expects**
-/// (see `slint::platform::Key`), and must stay in sync with `remu_hal::KeyKind`
+/// (see `slint::platform::Key`), and must stay in sync with `app_hal::KeyKind`
 /// (the app-side HAL decodes the register with the same mapping): None=0,
 /// Enter=`\n`(0x0a), Escape=0x1b, Up=0xF700, Down=0xF701, Left=0xF702,
 /// Right=0xF703, Tab=0x09, Backspace=0x08, Space=0x20, Shift=0x10,

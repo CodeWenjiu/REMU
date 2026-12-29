@@ -1,16 +1,9 @@
-use super::{ALU_STYLES, DIV_STYLES, MUL_STYLES, PC_STEPS, PolicyArgs, Resolution, bpu::bpu_name};
+use super::{PcStep, PolicyArgs, Resolution, bpu::bpu_name};
 use rtl_core::{CorePolicy, InstructionBuffer, Isa};
 use serde_json::{Value, json};
 
-fn style_name<T: Copy + PartialEq, const N: usize>(
-    options: [(&'static str, T); N],
-    style: T,
-) -> &'static str {
-    options
-        .into_iter()
-        .find(|(_, value)| *value == style)
-        .expect("parsed style")
-        .0
+fn token(value: impl clap::ValueEnum) -> String {
+    value.to_possible_value().unwrap().get_name().to_owned()
 }
 
 fn front_name(buffer: InstructionBuffer) -> String {
@@ -21,23 +14,21 @@ fn front_name(buffer: InstructionBuffer) -> String {
     }
 }
 
-impl PolicyArgs {
-    fn overrides(&self) -> Value {
-        let mut overrides = json!({
-            "pcStep": self.integer.pc_step.map(|v| style_name(PC_STEPS, v)),
-            "alu": self.integer.alu.map(|v| style_name(ALU_STYLES, v)),
-            "mul": self.integer.mul.map(|v| style_name(MUL_STYLES, v)),
-            "div": self.integer.div.map(|v| style_name(DIV_STYLES, v)),
-            "bypass": self.bypass, "cqDepth": self.cq_depth, "power": self.power,
-            "csrPath": self.csr_path, "mem": self.mem, "fpu": self.fpu,
-            "issue": self.issue, "front": self.front, "bpu": self.bpu,
-        });
-        overrides
-            .as_object_mut()
-            .unwrap()
-            .retain(|_, v| !v.is_null());
-        overrides
-    }
+fn overrides(args: &PolicyArgs) -> Value {
+    let mut overrides = json!({
+        "pcStep": args.integer.pc_step.map(token),
+        "alu": args.integer.alu.map(token),
+        "mul": args.integer.mul.map(token),
+        "div": args.integer.div.map(token),
+        "bypass": args.bypass.map(token), "cqDepth": args.cq_depth, "power": args.power,
+        "csrPath": args.csr_path, "mem": args.mem, "fpu": args.fpu,
+        "issue": args.issue, "front": args.front, "bpu": args.bpu,
+    });
+    overrides
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, v| !v.is_null());
+    overrides
 }
 
 impl Resolution {
@@ -93,7 +84,7 @@ impl Resolution {
             "serial"
         };
         let mut effective = json!({
-            "pcStep": style_name(PC_STEPS, implementation.pc_step),
+            "pcStep": match implementation.pc_step { PcStep::Native => "native", PcStep::Prefix => "prefix" },
             "alu": format!("{:?}", implementation.alu),
             "mul": isa.has_m.then(|| format!("{:?}", implementation.mul)),
             "div": isa.has_m.then(|| format!("{:?}", implementation.div)),
@@ -125,7 +116,7 @@ impl Resolution {
             effective["mem"] = json!("sb0:lsu");
         }
         resolved["requested"] =
-            json!({"profile": args.profile_name(), "overrides": args.overrides()});
+            json!({"profile": args.profile_name(), "overrides": overrides(args)});
         resolved["effective"] = effective;
         resolved["adjustments"] = self.adjustments(args, isa);
     }

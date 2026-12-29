@@ -1,229 +1,90 @@
 remu_macro::mod_prv!(bpu, report);
 
-use crate::{Isa, invalid, require_unset, target::DesignTarget};
+use crate::{Isa, invalid, target::DesignTarget};
 use bpu::parse_bpu;
-use clap::builder::{PossibleValuesParser, TypedValueParser};
 use remu_macro::require;
+use rtl_config::cli::{IntegerArgs, PolicyArgs, Profile};
 use rtl_core::{
     BypassLevel, CorePolicy, Implementation, InstructionBuffer, MemoryConfig, PcStep,
     back::int::{AluStyle, DivStyle, MulStyle},
 };
 use std::io;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Profile {
-    Baseline,
-    Area,
-    Ppa,
-    Freq,
-    Ipc,
+pub(super) fn validate_integer(
+    args: &IntegerArgs,
+    has_alu: bool,
+    path: Option<Isa>,
+) -> io::Result<()> {
+    require!(
+        path.is_some() || args.pc_step.is_none(),
+        invalid("--pc-step requires an integer path")
+    );
+    require!(
+        has_alu || args.alu.is_none(),
+        invalid("--alu requires a target containing an ALU")
+    );
+    require!(
+        path.is_some_and(|isa| isa.has_m) || (args.mul.is_none() && args.div.is_none()),
+        invalid("--mul and --div require an M-enabled integer path")
+    );
+    Ok(())
 }
 
-impl Profile {
-    fn parse(token: &str) -> io::Result<Self> {
-        match token.trim().to_ascii_lowercase().as_str() {
-            "baseline" => Ok(Self::Baseline),
-            "area" => Ok(Self::Area),
-            "ppa" => Ok(Self::Ppa),
-            "freq" => Ok(Self::Freq),
-            "ipc" => Ok(Self::Ipc),
-            _ => Err(invalid(format!(
-                "unknown profile '{token}'; known: baseline, area, ppa, freq, ipc"
-            ))),
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Baseline => "baseline",
-            Self::Area => "area",
-            Self::Ppa => "ppa",
-            Self::Freq => "freq",
-            Self::Ipc => "ipc",
-        }
-    }
+pub(super) fn apply_integer(args: &IntegerArgs, policy: &mut Implementation) {
+    policy.pc_step = args.pc_step.unwrap_or(policy.pc_step);
+    policy.alu = args.alu.unwrap_or(policy.alu);
+    policy.mul = args.mul.unwrap_or(policy.mul);
+    policy.div = args.div.unwrap_or(policy.div);
 }
 
-const PC_STEPS: [(&str, PcStep); 2] = [("native", PcStep::Native), ("prefix", PcStep::Prefix)];
-const ALU_STYLES: [(&str, AluStyle); 3] = [
-    ("compact", AluStyle::Compact),
-    ("carry", AluStyle::Carry),
-    ("fast", AluStyle::Fast),
-];
-const MUL_STYLES: [(&str, MulStyle); 4] = [
-    ("balanced", MulStyle::Balanced),
-    ("deep-pipe", MulStyle::DeepPipe),
-    ("dsp", MulStyle::Dsp),
-    ("iterative", MulStyle::Iterative),
-];
-const DIV_STYLES: [(&str, DivStyle); 3] = [
-    ("restoring1b", DivStyle::Restoring1b),
-    ("early-out", DivStyle::EarlyOut),
-    ("radix4", DivStyle::Radix4),
-];
-
-fn styles<T: Copy + Send + Sync + 'static, const N: usize>(
-    options: [(&'static str, T); N],
-) -> impl TypedValueParser<Value = T> {
-    PossibleValuesParser::new(options.map(|(name, _)| name))
-        .map(move |name| options.iter().find(|(key, _)| *key == name).unwrap().1)
-}
-
-#[derive(clap::Args)]
-pub(super) struct IntegerArgs {
-    #[arg(long, value_parser = styles(PC_STEPS))]
-    pc_step: Option<PcStep>,
-    #[arg(long, value_parser = styles(ALU_STYLES))]
-    pub(super) alu: Option<AluStyle>,
-    #[arg(long, value_parser = styles(MUL_STYLES))]
-    mul: Option<MulStyle>,
-    #[arg(long, value_parser = styles(DIV_STYLES))]
-    div: Option<DivStyle>,
-}
-
-impl IntegerArgs {
-    pub(super) fn validate(&self, has_alu: bool, path: Option<Isa>) -> io::Result<()> {
-        require!(
-            path.is_some() || self.pc_step.is_none(),
-            invalid("--pc-step requires an integer path")
-        );
-        require!(
-            has_alu || self.alu.is_none(),
-            invalid("--alu requires a target containing an ALU")
-        );
-        require!(
-            path.is_some_and(|isa| isa.has_m) || (self.mul.is_none() && self.div.is_none()),
-            invalid("--mul and --div require an M-enabled integer path")
-        );
-        Ok(())
+pub(super) fn resolve(args: &PolicyArgs, target: DesignTarget, isa: Isa) -> io::Result<Resolution> {
+    validate_integer(&args.integer, true, Some(isa))?;
+    let mut policy = profile_preset(args.profile.unwrap_or(Profile::Baseline), isa)?;
+    apply_integer(&args.integer, &mut policy.implementation);
+    policy.backend.bypass = args.bypass.unwrap_or(policy.backend.bypass);
+    if let Some(depth) = args.cq_depth {
+        policy.backend.cq_depth = depth;
     }
-
-    pub(super) fn apply(&self, policy: &mut Implementation) {
-        policy.pc_step = self.pc_step.unwrap_or(policy.pc_step);
-        policy.alu = self.alu.unwrap_or(policy.alu);
-        policy.mul = self.mul.unwrap_or(policy.mul);
-        policy.div = self.div.unwrap_or(policy.div);
+    if let Some(front) = &args.front {
+        policy.frontend.buffer = parse_front(front)?;
     }
-}
-
-#[derive(clap::Args)]
-pub(super) struct PolicyArgs {
-    #[arg(long, value_name = "baseline|area|ppa|freq|ipc", value_parser = Profile::parse)]
-    profile: Option<Profile>,
-    #[command(flatten)]
-    integer: IntegerArgs,
-    #[arg(long, value_parser = ["execute", "commit", "none"])]
-    bypass: Option<String>,
-    #[arg(
-        long,
-        visible_alias = "lsq-depth",
-        alias = "lsqDepth",
-        value_name = "0|2|4|8"
-    )]
-    cq_depth: Option<u32>,
-    #[arg(long, value_name = "none|isolate")]
-    power: Option<String>,
-    #[arg(
-        long = "csrPath",
-        alias = "csr-path",
-        value_name = "per-entry|sideband"
-    )]
-    csr_path: Option<String>,
-    #[arg(long, value_name = "sb<0|2|4>:<lsu|cq>")]
-    mem: Option<String>,
-    #[arg(long, value_name = "serial|pipelined")]
-    fpu: Option<String>,
-    #[arg(long, value_name = "coupled|ibuf<N>|flow<N>")]
-    front: Option<String>,
-    #[arg(long, value_name = "single")]
-    issue: Option<String>,
-    #[arg(long, value_name = "off|bimodal|gshare|tage[+option:value]*")]
-    bpu: Option<String>,
-}
-
-impl PolicyArgs {
-    pub(super) fn profile_name(&self) -> &str {
-        self.profile.unwrap_or(Profile::Baseline).name()
+    if let Some(value) = args.bpu.as_deref().map(str::trim) {
+        policy.frontend.bpu = if value.eq_ignore_ascii_case("off") {
+            None
+        } else {
+            Some(parse_bpu(value, isa)?)
+        };
     }
-
-    pub(super) fn integer_only(&self) -> io::Result<&IntegerArgs> {
-        require_unset(
-            &[
-                (
-                    "--profile",
-                    self.profile.is_some_and(|p| p != Profile::Baseline),
-                ),
-                ("--front", self.front.is_some()),
-                ("--bypass", self.bypass.is_some()),
-                ("--cq-depth", self.cq_depth.is_some()),
-                ("--bpu", self.bpu.is_some()),
-                ("--power", self.power.is_some()),
-                ("--csrPath", self.csr_path.is_some()),
-                ("--mem", self.mem.is_some()),
-                ("--fpu", self.fpu.is_some()),
-                ("--issue", self.issue.is_some()),
-            ],
-            "a processor target",
-        )?;
-        Ok(&self.integer)
+    if let Some(power) = args.power.as_deref() {
+        policy.implementation.operand_isolation = parse_power(power)?;
     }
-
-    pub(super) fn resolve(&self, target: DesignTarget, isa: Isa) -> io::Result<Resolution> {
-        self.integer.validate(true, Some(isa))?;
-        let mut policy = profile_preset(self.profile.unwrap_or(Profile::Baseline), isa)?;
-        self.integer.apply(&mut policy.implementation);
-        if let Some(bypass) = self.bypass.as_deref() {
-            policy.backend.bypass = match bypass {
-                "none" => BypassLevel::None,
-                "commit" => BypassLevel::Commit,
-                "execute" => BypassLevel::Execute,
-                _ => return Err(invalid("unknown bypass level")),
-            };
-        }
-        if let Some(depth) = self.cq_depth {
-            policy.backend.cq_depth = depth;
-        }
-        if let Some(front) = &self.front {
-            policy.frontend.buffer = parse_front(front)?;
-        }
-        if let Some(value) = self.bpu.as_deref().map(str::trim) {
-            policy.frontend.bpu = if value.eq_ignore_ascii_case("off") {
-                None
-            } else {
-                Some(parse_bpu(value, isa)?)
-            };
-        }
-        if let Some(power) = self.power.as_deref() {
-            policy.implementation.operand_isolation = parse_power(power)?;
-        }
-        if let Some(csr) = self.csr_path.as_deref() {
-            policy.backend.per_entry_csr = parse_csr_path(csr)?;
-        }
-        if let Some(mem) = self.mem.as_deref() {
-            policy.memory = parse_mem(mem)?;
-        }
-        if let Some(fpu) = self.fpu.as_deref() {
-            policy.implementation.pipelined_fpu = parse_fpu(fpu)?;
-        }
-        if let Some(issue) = self.issue.as_deref() {
-            parse_issue(issue)?;
-        }
-        let requested = policy;
-        if isa.has_c && self.bpu.is_none() {
-            policy.frontend.bpu = None;
-        }
-        if target == DesignTarget::Fpga {
-            policy = policy.for_fpga();
-            if let Some(step) = self.integer.pc_step {
-                policy.implementation.pc_step = step;
-            }
-        }
-        policy.validate(isa).map_err(invalid)?;
-        Ok(Resolution {
-            requested,
-            effective: policy,
-        })
+    if let Some(csr) = args.csr_path.as_deref() {
+        policy.backend.per_entry_csr = parse_csr_path(csr)?;
     }
+    if let Some(mem) = args.mem.as_deref() {
+        policy.memory = parse_mem(mem)?;
+    }
+    if let Some(fpu) = args.fpu.as_deref() {
+        policy.implementation.pipelined_fpu = parse_fpu(fpu)?;
+    }
+    if let Some(issue) = args.issue.as_deref() {
+        parse_issue(issue)?;
+    }
+    let requested = policy;
+    if isa.has_c && args.bpu.is_none() {
+        policy.frontend.bpu = None;
+    }
+    if target == DesignTarget::Fpga {
+        policy = policy.for_fpga();
+        if let Some(step) = args.integer.pc_step {
+            policy.implementation.pc_step = step;
+        }
+    }
+    policy.validate(isa).map_err(invalid)?;
+    Ok(Resolution {
+        requested,
+        effective: policy,
+    })
 }
 
 pub(super) struct Resolution {
@@ -372,22 +233,8 @@ mod tests {
 
     fn args(bpu: Option<&str>) -> PolicyArgs {
         PolicyArgs {
-            profile: None,
-            integer: IntegerArgs {
-                pc_step: None,
-                alu: None,
-                mul: None,
-                div: None,
-            },
-            bypass: None,
-            cq_depth: None,
-            power: None,
-            csr_path: None,
-            mem: None,
-            fpu: None,
-            front: None,
-            issue: None,
             bpu: bpu.map(str::to_owned),
+            ..Default::default()
         }
     }
 
@@ -405,7 +252,7 @@ mod tests {
         ] {
             args.front = Some(policy.to_owned());
             assert_eq!(
-                args.resolve(DesignTarget::Core, "riscv32i".parse().unwrap())
+                resolve(&args, DesignTarget::Core, "riscv32i".parse().unwrap())
                     .unwrap()
                     .effective
                     .frontend
@@ -414,7 +261,7 @@ mod tests {
                 depth
             );
             assert_eq!(
-                args.resolve(DesignTarget::Tile, "riscv32imc".parse().unwrap())
+                resolve(&args, DesignTarget::Tile, "riscv32imc".parse().unwrap())
                     .unwrap()
                     .effective
                     .frontend
@@ -425,53 +272,65 @@ mod tests {
             assert!(args.integer_only().is_err());
         }
         args.front = Some("ibuf3".to_owned());
-        assert!(
-            args.resolve(DesignTarget::Core, "riscv32i".parse().unwrap())
-                .is_err()
-        );
+        assert!(resolve(&args, DesignTarget::Core, "riscv32i".parse().unwrap()).is_err());
     }
 
     #[test]
     fn resolve_keeps_off_and_compressed_policy() {
         assert!(
-            args(Some("off"))
-                .resolve(DesignTarget::Core, "riscv32i".parse().unwrap())
-                .unwrap()
-                .effective
-                .frontend
-                .bpu
-                .is_none()
+            resolve(
+                &args(Some("off")),
+                DesignTarget::Core,
+                "riscv32i".parse().unwrap()
+            )
+            .unwrap()
+            .effective
+            .frontend
+            .bpu
+            .is_none()
         );
         assert!(
-            args(Some("off"))
-                .resolve(DesignTarget::Core, "riscv32ic".parse().unwrap())
-                .unwrap()
-                .effective
-                .frontend
-                .bpu
-                .is_none()
+            resolve(
+                &args(Some("off")),
+                DesignTarget::Core,
+                "riscv32ic".parse().unwrap()
+            )
+            .unwrap()
+            .effective
+            .frontend
+            .bpu
+            .is_none()
         );
         assert!(
-            args(None)
-                .resolve(DesignTarget::Core, "riscv32ic".parse().unwrap())
-                .unwrap()
-                .effective
-                .frontend
-                .bpu
-                .is_none()
+            resolve(
+                &args(None),
+                DesignTarget::Core,
+                "riscv32ic".parse().unwrap()
+            )
+            .unwrap()
+            .effective
+            .frontend
+            .bpu
+            .is_none()
         );
         assert!(
-            args(Some("bimodal:32:8"))
-                .resolve(DesignTarget::Core, "riscv32ic".parse().unwrap())
-                .unwrap()
-                .effective
-                .frontend
-                .bpu
-                .is_some()
+            resolve(
+                &args(Some("bimodal:32:8")),
+                DesignTarget::Core,
+                "riscv32ic".parse().unwrap()
+            )
+            .unwrap()
+            .effective
+            .frontend
+            .bpu
+            .is_some()
         );
-        let resolved = args(Some("gshare:32:8:6+ras:4+predecode:jal"))
-            .resolve(DesignTarget::Core, "riscv32i".parse().unwrap())
-            .unwrap();
+        let resolved = resolve(
+            &args(Some("gshare:32:8:6+ras:4+predecode:jal")),
+            DesignTarget::Core,
+            "riscv32i".parse().unwrap(),
+        )
+        .unwrap();
         let bpu = resolved.effective.frontend.bpu.unwrap();
         assert_eq!(bpu.ras_depth, Some(4));
         assert_eq!(bpu.predecode, Predecode::Jal);

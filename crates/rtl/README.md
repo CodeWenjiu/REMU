@@ -78,7 +78,7 @@ Model dependent options together when the type can rule out invalid combinations
 
 Use `remu_macro::require!` for a precondition in a function returning `Result`. State the condition that must hold. The macro evaluates it once and returns the first error. It constructs the error only on failure.
 
-Put reusable checks in [`remu_macro/src/require.rs`](../macro/src/require.rs) when multiple modules share the same rule and diagnostic. Keep field names, limits and combinations of checks with the owning module. For example, `require_power_of_two!` accepts a positive power of two at or above the supplied minimum. The cache and the lab shifter select their own minima.
+Put reusable checks in [`remu_macro/src/require.rs`](../remu/macro/src/require.rs) when multiple modules share the same rule and diagnostic. Keep field names, limits and combinations of checks with the owning module. For example, `require_power_of_two!` accepts a positive power of two at or above the supplied minimum. The cache and the lab shifter select their own minima.
 
 ```rust
 use remu_macro::{require, require_power_of_two};

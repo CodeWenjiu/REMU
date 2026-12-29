@@ -22,8 +22,20 @@ pub struct WaveWindow {
     pub last: u64,
 }
 
+#[derive(Clone, Debug)]
+pub struct WaveMetadata {
+    pub top: String,
+    pub trace: Option<PathBuf>,
+    pub clock: &'static str,
+    pub tick_unit: &'static str,
+    pub first_pre_edge_tick: u64,
+    pub first_rising_tick: u64,
+    pub ticks_per_cycle: u64,
+}
+
 #[derive(Default, Clone)]
 pub struct Capture {
+    pub wave: Option<WaveMetadata>,
     pub events: Vec<Event>,
     pub error: Option<String>,
     pub truncated: bool,

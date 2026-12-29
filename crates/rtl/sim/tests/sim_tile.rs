@@ -254,6 +254,7 @@ fn program() -> Program {
         u_type(0x8a000, 17, 0x37),
         sw(9, 17, 0),
         lw(19, 17, 0),
+        lw(20, 17, 0x68),
         u_type(0x2000, 3, 0x37),
         u_type(0x100, 8, 0x37),
     ]);
@@ -346,6 +347,7 @@ static uint32_t uart_value = 0;
 static bool saw_i2c_write = false;
 static bool saw_i2c_read = false;
 static bool saw_i2c_load = false;
+static bool saw_last_joint = false;
 static unsigned i2c_reads = 0;
 
 static inline uint64_t uword(Word value) {
@@ -378,6 +380,11 @@ extern "C" void bus_read(Word addr_w, Word* rdata) {
         saw_i2c_read = true;
         ++i2c_reads;
         *rdata = static_cast<Word>(0x5a5a5a5aU);
+        return;
+    }
+    if (addr == 0x8a000068ULL) {
+        ++i2c_reads;
+        *rdata = static_cast<Word>(0x3f800000U);
         return;
     }
     if (!ram_address(addr))
@@ -445,6 +452,10 @@ extern "C" void commit_trace(Word next_pc, unsigned char csr_valid, int csr_addr
         if (!is_mmio) fail("I2C load not marked mmio");
         saw_i2c_load = true;
     }
+    if (gpr_addr == 20 && uword(gpr_data) == 0x3f800000ULL) {
+        if (!is_mmio) fail("last joint not marked mmio");
+        saw_last_joint = true;
+    }
 }
 
 extern "C" void irq_lines(int bits) {
@@ -509,7 +520,8 @@ int main(int argc, char** argv) {
     if (uart_value != 0x41) fail("wrong UART byte");
     if (!saw_i2c_write) fail("no I2C DPI write");
     if (!saw_i2c_read) fail("no I2C DPI read");
-    if (i2c_reads != 1) fail("I2C DPI read must be issued exactly once");
+    if (!saw_last_joint) fail("no load from the final arm register");
+    if (i2c_reads != 2) fail("each I2C DPI read must be issued exactly once");
     if (!saw_i2c_load) fail("no I2C load commit");
     if (commits == 0) fail("no commits");
     std::printf("BEHAVIOR_PASS sim_tile commits=%u\n", commits);

@@ -1,14 +1,14 @@
 remu_macro::mod_prv!(cache, design, emit, module, policy, target);
 
-use cache::Cache;
 use clap::{Parser, ValueEnum};
 use emit::OutputArgs;
 use remu_macro::require;
+use rtl_config::cli::{DesignOptions, require_unset};
 use rtl_core::Isa;
 use std::io;
 use target::{DesignTarget, Target};
 
-const DEFAULT_PC: u64 = 0x8000_0000;
+const DEFAULT_PC: u64 = rtl_platform::RAM_BASE;
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Flow {
@@ -28,8 +28,8 @@ fn address(s: &str) -> Result<u64, std::num::ParseIntError> {
 struct Args {
     #[arg(long, value_enum, default_value = "core")]
     target: Target,
-    #[arg(long, value_parser = ["yosys", "fpga"])]
-    platform: Option<String>,
+    #[command(flatten)]
+    design: DesignOptions,
     #[arg(
         long,
         default_value = "riscv32i",
@@ -53,31 +53,18 @@ struct Args {
         help = format!("Processor reset PC (default: {DEFAULT_PC:#x})")
     )]
     default_pc: Option<u64>,
-    #[arg(long, alias = "clockHz", conflicts_with = "clock_mhz")]
-    clock_hz: Option<u32>,
-    #[arg(long, alias = "clockMHz", help = "lxb_artix7 core frequency in MHz")]
+    #[arg(
+        long,
+        alias = "clockMHz",
+        conflicts_with = "clock_hz",
+        help = "lxb_artix7 core frequency in MHz"
+    )]
     clock_mhz: Option<f64>,
     #[arg(
         long,
         help = "Generate an FPGA simulation dump with 64 core cycles per boot UART bit"
     )]
     fast_boot: bool,
-    #[command(flatten)]
-    policy: policy::PolicyArgs,
-    #[arg(
-        long,
-        value_parser = Cache::parse_icache,
-        value_name = "none|baseline|SxWxB:replacement:registers"
-    )]
-    icache: Option<Cache>,
-    #[arg(
-        long,
-        value_parser = Cache::parse_dcache,
-        value_name = "none|baseline|write-back|SxWxB:replacement:registers[:wt|wb]"
-    )]
-    dcache: Option<Cache>,
-    #[arg(long, action=clap::ArgAction::Set)]
-    tcm: Option<bool>,
     #[arg(
         long,
         help = "Expose the 512 MiB RAM window instead of instantiating 128 KiB of local RAM"
@@ -91,15 +78,12 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message.into())
 }
 
-fn require_unset(options: &[(&str, bool)], requirement: &str) -> io::Result<()> {
-    for &(flag, supplied) in options {
-        require!(!supplied, invalid(format!("{flag} requires {requirement}")));
-    }
-    Ok(())
-}
-
 impl Args {
     fn validate_target(&self) -> io::Result<()> {
+        self.design.validate_target(match self.target {
+            Target::Design(target) => Some(target),
+            Target::Module(_) => None,
+        })?;
         if self.target != Target::Design(DesignTarget::Fpga) {
             require_unset(
                 &[
@@ -112,15 +96,10 @@ impl Args {
             )?;
         }
         if self.target != Target::Design(DesignTarget::Tile) {
-            require_unset(
-                &[
-                    ("--icache", self.icache.is_some()),
-                    ("--dcache", self.dcache.is_some()),
-                    ("--external-ram", self.external_ram),
-                    ("--tcm", self.tcm.is_some()),
-                ],
-                "--target tile",
-            )?;
+            require!(
+                !self.external_ram,
+                invalid("--external-ram requires --target tile")
+            );
         }
         if let Target::Module(_) = self.target {
             require!(
@@ -129,8 +108,8 @@ impl Args {
             );
             require_unset(
                 &[
-                    ("--clock-hz", self.clock_hz.is_some()),
-                    ("--platform", self.platform.is_some()),
+                    ("--clock-hz", self.design.clock_hz.is_some()),
+                    ("--platform", self.design.platform.is_some()),
                 ],
                 "a design target",
             )?;
@@ -148,8 +127,6 @@ fn main() -> io::Result<()> {
     args.validate_target()?;
     match args.target {
         Target::Design(target) => design::generate(target, args),
-        Target::Module(target) => {
-            module::generate(target, args.isa, args.policy.integer_only()?, &args.output)
-        }
+        Target::Module(target) => module::generate(target, args.isa, &args.design, &args.output),
     }
 }

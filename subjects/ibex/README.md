@@ -20,4 +20,4 @@ git -C subjects/ibex/ibex checkout 3d524f19ee8e464b3fb0e29c77dc9ff45934815a
 just run-app hello_world target=riscv32i backend=cosim sim-opt=target=ibex --batch
 ```
 
-在根目录执行 `nu --no-config-file crates/remu/simulator/simulators/cosim/tests/ibex.nu` 可检查启动结果，包括复位后首次访问机器态 CSR 时是否发生非法指令异常。
+在根目录执行 `nu --no-config-file crates/remu/simulator/cosim/tests/ibex.nu` 可检查启动结果，包括复位后首次访问机器态 CSR 时是否发生非法指令异常。

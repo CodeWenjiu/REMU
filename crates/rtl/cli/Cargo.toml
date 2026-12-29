@@ -13,6 +13,7 @@ rtl_core.workspace = true
 rtl_fpga.workspace = true
 rtl_platform.workspace = true
 rtl_common.workspace = true
+rtl_config = { workspace = true, features = ["cli"] }
 rtl_sim.workspace = true
 rtl_tile.workspace = true
 serde_json.workspace = true

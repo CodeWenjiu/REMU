@@ -26,9 +26,9 @@ clean-all: clean
     @cargo clean
 
 [script]
-build-app APP target="riscv32i":
-    def main [app: string, target: string] {
-        let script = (^cargo run -p xtask -- print build-app $app $target)
+build-app APP target="riscv32i" *args:
+    def --wrapped main [app: string, target: string, ...args] {
+        let script = (^cargo run -p xtask -- print build-app $app $target ...$args)
         exec nu --no-config-file --commands $script
     }
 
@@ -38,7 +38,7 @@ clean-app:
 # APP [key=value]...; keys: target backend difftest app-args sim-opt; flags: --platform --dev --batch
 [script]
 run-app *args:
-    source "{{justfile_directory()}}/remu_app/hal/xtask/src/commands/run_app_cache/bootstrap.nu"
+    source "{{justfile_directory()}}/crates/app/xtask/src/commands/run_app_cache/bootstrap.nu"
 
 # 准备工作区依赖并检查 RTL 生成器。
 [group('build')]
@@ -137,7 +137,7 @@ test-tile: test-tcm test-arm-io test-fp-retire
 test module='':
     def main [module: string] {
         let packages = if $module == '' {
-            [nzea nzea_circt nzea_test rtl_common rtl_platform rtl_device rtl_cache rtl_core rtl_tile rtl_sim rtl_fpga rtl_lab rtl_cli]
+            [nzea nzea_circt nzea_test remu_platform remu_stat rtl_config rtl_common rtl_platform rtl_device rtl_cache rtl_core rtl_tile rtl_sim rtl_fpga rtl_lab rtl_cli]
         } else { [$module] }
         let flags = $packages | each {|pkg| [-p $pkg] } | flatten
         exec cargo test --locked -j 2 ...$flags -- --test-threads=2
@@ -206,3 +206,9 @@ pulse *args:
     def --wrapped main [...args] {
         exec cargo run --locked --profile pulse-release --quiet -p pulse_cli -- ...$args
     }
+
+# 按运行目录或 manifest.json 和退休序号查询波形。
+[group('utility')]
+[script]
+pulse-run *args:
+    source "{{justfile_directory()}}/crates/remu/debugger/pulse-run.nu"

@@ -3,7 +3,7 @@
 //!
 //! `ArmView` only owns the GL stack and the view. The winit window, its events,
 //! and redraw scheduling stay with the caller — the simulator's window host
-//! (remu_state) or the host backend (remu_hal_host); [`ArmWindow`](crate::ArmWindow)
+//! (remu_state) or the host backend (app_hal_host); [`ArmWindow`](crate::ArmWindow)
 //! wraps this view with that event glue. Drop order matters: this type must be
 //! dropped before the window it was created for.
 

@@ -7,13 +7,7 @@ pub(super) enum Target {
     Module(ModuleTarget),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(super) enum DesignTarget {
-    Core,
-    Tile,
-    Subject,
-    Fpga,
-}
+pub(super) use rtl_config::cli::DesignTarget;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(super) enum ModuleTarget {

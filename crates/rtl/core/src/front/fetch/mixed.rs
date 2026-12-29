@@ -26,11 +26,12 @@ pub(super) fn align<'a>(cfg: CoreConfig, io: FetchIo<'a>, word: Word<'a>) -> Ste
     let compressed = low.bits(1, 0).neq_uint(3);
     let buffered = pending & compressed;
     let partial = !pending & pc.bit(1) & !compressed;
-    let fall = cfg
-        .policy
-        .implementation
-        .pc_step
-        .advance("sequential", pc, Some(compressed));
+    let fall = crate::pc::advance(
+        cfg.policy.implementation.pc_step,
+        "sequential",
+        pc,
+        Some(compressed),
+    );
     let available = (buffered | (word.valid & !partial)) & !io.redirect.valid;
     let next = c.wire(pc.ty());
     let steer = predict(cfg, io, low, next, fall, available);

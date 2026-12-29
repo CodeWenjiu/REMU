@@ -22,7 +22,7 @@ impl DeviceAccess for SifiveTestFinisher {
     }
 
     fn size(&self) -> usize {
-        4
+        remu_platform::FINISHER_SIZE as usize
     }
 
     fn read_32(&mut self, offset: usize) -> Result<u32, BusError> {

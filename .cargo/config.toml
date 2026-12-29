@@ -14,10 +14,10 @@ codegen-backend = "cranelift"
 [target.'cfg(all(any(target_arch = "riscv32", target_arch = "riscv64"), target_os = "none"))']
 linker = "rust-lld"
 rustflags = ["-C", "link-arg=-Tlink.x"]
-runner = "remu_app/hal/remu_hal/scripts/remu-cargo-runner.nu"
+runner = "crates/app/xtask/runner.nu"
 
 # rcore user programs (custom rcore64.json target, target_os = "rcore"):
-# same link.x mechanism as the bare-metal targets — remu_hal_rcore's build.rs
+# same link.x mechanism as the bare-metal targets — app_hal_rcore's build.rs
 # publishes the user linker script as link.x. build scripts are host-target
 # and do not see these flags.
 [target.'cfg(all(any(target_arch = "riscv32", target_arch = "riscv64"), target_os = "rcore"))']

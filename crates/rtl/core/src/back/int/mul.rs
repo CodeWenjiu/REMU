@@ -2,26 +2,7 @@ use super::long::{LongInput, LongUnitIo};
 use crate::Xlen;
 use nzea::{Circuit, Domain, Generator, Type::UInt, Value, mux_1h, mux_tree, prefix_add, when};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MulStyle {
-    Balanced,
-    DeepPipe,
-    Dsp,
-    Iterative,
-}
-
-impl MulStyle {
-    pub const fn stages(self) -> u32 {
-        match self {
-            Self::Balanced | Self::DeepPipe | Self::Dsp => 3,
-            Self::Iterative => 0,
-        }
-    }
-
-    pub const fn pipelined(self) -> bool {
-        self.stages() != 0
-    }
-}
+use rtl_config::MulStyle;
 
 pub struct Mul(pub Xlen, pub MulStyle);
 

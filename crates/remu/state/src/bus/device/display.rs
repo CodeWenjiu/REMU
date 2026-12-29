@@ -20,16 +20,13 @@
 
 use std::sync::Arc;
 
+use remu_platform::{FB_HEIGHT, FB_WIDTH};
+
 use crate::bus::BusError;
 use crate::bus::memory::MemRegionSpec;
 
 use super::{DeviceContext, DisplayState, WindowHost};
 
-/// Framebuffer capacity (fixed, generous). The window may be any size up to
-/// this; only the active display region (see `disp_w`/`disp_h`) is blitted.
-/// 2048×2048 ≈ 16 MiB of 0RGB pixels.
-pub(super) const FB_WIDTH: usize = 2048;
-pub(super) const FB_HEIGHT: usize = 2048;
 /// Bytes per pixel: 4 (0RGB as a `u32`).
 pub(super) const FB_BYTES_PER_PIXEL: usize = 4;
 /// Raw pixel data size; rounded up to a page multiple below.
@@ -40,7 +37,7 @@ pub(super) const FB_PAGE: usize = 4096;
 pub(super) const FB_SIZE: usize = (FB_RAW_SIZE + FB_PAGE - 1) / FB_PAGE * FB_PAGE;
 
 /// Base address of the framebuffer memory region (declared via `extra_mem_regions`).
-pub(super) const FB_BASE: usize = 0x8900_0000;
+pub(super) const FB_BASE: usize = remu_platform::FB_BASE as usize;
 
 /// MMIO register offsets for the display device.
 pub(super) const REG_STATUS: usize = 0; // read: 1 = framebuffer ready

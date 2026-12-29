@@ -6,7 +6,7 @@ pub struct RegOption {
 impl Default for RegOption {
     fn default() -> Self {
         Self {
-            init_pc: 0x8000_0000,
+            init_pc: remu_platform::RAM_BASE as u32,
         }
     }
 }

@@ -3,11 +3,12 @@
 ## Project Structure & Module Organization
 remu is one Rust workspace (Edition 2024, nightly). Keep crate versions and paths in the root `[workspace.dependencies]`, including build and dev dependencies. Members inherit them with `workspace = true`. Use the single root Cargo.lock, flake and justfile.
 
-- `crates/remu/{tui,debugger,harness,simulator}` contains the UI, commands, differential harness and simulator traits. The simulator backends live in `crates/remu/simulator/simulators/{remu,spike,cosim}`. Spike is a pinned Git submodule.
-- `crates/remu/{isa,state,types,fmt,logger}` contains ISA types, state, shared types, formatting and logging. `crates/macro` holds declarative macros. `crates/proc_macro` provides the app entry point and the feature-gated nzea syntax.
+- `crates/remu/{tui,debugger,harness,simulator}` contains the UI, commands, differential harness and simulator traits. The simulator backends live in `crates/remu/simulator/{remu,spike,cosim}`. The pinned Spike submodule lives in `crates/remu/simulator/spike/upstream`.
+- `crates/remu/{isa,state,types,fmt,logger}` contains ISA types, state, shared types, formatting and logging. `crates/remu/macro` holds declarative macros. `crates/remu/proc_macro` provides the app entry point and the feature-gated nzea syntax.
 - `crates/nzea` implements the hardware description language, CIRCT bindings, syntax, trace metadata and test helpers. `crates/rtl` contains hardware designs, the generator CLI and lab tools.
+- `crates/remu/platform` holds the default physical map and timing constants. `crates/remu/stat` owns the versioned statistics schema and expressions. `crates/rtl/config` holds policy types and an optional CLI shared by cosim and the generator. Keep these interfaces independent of hardware elaboration and simulator execution.
 - `crates/{bench,probe,pulse}` contains benchmark, board and waveform tools. Use one package per directory under its family and keep package prefixes. For example, `crates/probe/cli` is `probe_cli`.
-- `remu_app/hal` contains HALs and xtask, `remu_app/bins` contains applications and their private helpers, and `remu_app/libs` contains reusable app libraries. Move a private helper to libs when it gains a second consumer.
+- `crates/app/hal` contains `app_hal` and its platform implementations. `crates/app/xtask` owns app builds and the Cargo runner. `crates/app/rcore` contains the kernel and firmware. Keep applications and private helpers in `crates/app/bins` and move reusable libraries to `crates/app/libs` when they gain a second consumer.
 - `subjects/` describes external designs, `synth/` holds synthesis flows and `report/` preserves experiment records. Generated designs belong under `build/` and runtime artifacts under `target/`.
 
 ### Hardware and verification
@@ -165,7 +166,7 @@ Direct Cargo examples: `cargo test --workspace`, `cargo run -p remu_tui --releas
 
 ## Testing Guidelines
 - Primary test command: `cargo test --workspace`.
-- Unit tests are in-module (`#[test]`), e.g. in `remu_app/hal/xtask` and parser-related crates.
+- Unit tests are in-module (`#[test]`), e.g. in `crates/app/xtask` and parser-related crates.
 - Add tests with each behavior change, especially ISA parsing/target resolution and simulator correctness paths.
 - No repository-wide coverage threshold is currently enforced; prioritize meaningful execution-path coverage.
 

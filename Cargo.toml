@@ -2,27 +2,29 @@
 resolver = "2"
 default-members = ["crates/remu/tui"]
 members = [
-    "crates/macro",
-    "crates/proc_macro",
+    "crates/app/bins/*",
+    "crates/app/bins/mnist/generator",
+    "crates/app/bins/nes/runes_core",
+    "crates/app/bins/robot_arm/mjcf",
+    "crates/app/hal",
+    "crates/app/hal/embedded",
+    "crates/app/hal/host",
+    "crates/app/hal/rcore",
+    "crates/app/hal/slint",
+    "crates/app/libs/*",
+    "crates/app/rcore/*",
+    "crates/app/xtask",
     "crates/bench/*",
     "crates/nzea/*",
     "crates/probe/*",
     "crates/pulse/*",
-    "crates/rtl/*",
     "crates/remu/*",
-    "crates/remu/simulator/simulators/*",
+    "crates/remu/simulator/cosim",
+    "crates/remu/simulator/remu",
+    "crates/remu/simulator/spike",
     "crates/remu/state/mujoco",
-    "remu_app/hal/*",
-    "remu_app/libs/*",
-    "remu_app/bins/*",
-    "remu_app/bins/nes/nes",
-    "remu_app/bins/nes/runes_core",
-    "remu_app/bins/rcore/kernel",
-    "remu_app/bins/rcore/firmware",
-    "remu_app/bins/mnist/mnist_generator",
-    "remu_app/bins/robot_arm/mjcf",
+    "crates/rtl/*",
 ]
-exclude = ["remu_app/bins/nes", "remu_app/bins/rcore"]
 
 [workspace.lints.rust]
 unreachable_pub = "warn"
@@ -47,9 +49,14 @@ debug = 1
 strip = "none"
 
 [workspace.dependencies]
+app_hal = { path = "crates/app/hal" }
+app_hal_embedded = { path = "crates/app/hal/embedded" }
+app_hal_host = { path = "crates/app/hal/host" }
+app_hal_rcore = { path = "crates/app/hal/rcore" }
+app_hal_slint = { path = "crates/app/hal/slint" }
 asm2hex = { path = "crates/probe/asm2hex" }
-kinematics = { path = "remu_app/libs/kinematics" }
-mjcf = { path = "remu_app/bins/robot_arm/mjcf" }
+kinematics = { path = "crates/app/libs/kinematics" }
+mjcf = { path = "crates/app/bins/robot_arm/mjcf" }
 nzea = { path = "crates/nzea/dsl" }
 nzea_circt = { path = "crates/nzea/circt" }
 nzea_test = { path = "crates/nzea/test" }
@@ -58,33 +65,31 @@ pulse_nzea = { path = "crates/pulse/nzea" }
 pulse_wave = { path = "crates/pulse/wave" }
 remu_debugger = { path = "crates/remu/debugger" }
 remu_fmt = { path = "crates/remu/fmt" }
-remu_hal = { path = "remu_app/hal/remu_hal" }
-remu_hal_embedded = { path = "remu_app/hal/remu_hal_embedded" }
-remu_hal_host = { path = "remu_app/hal/remu_hal_host" }
-remu_hal_rcore = { path = "remu_app/hal/remu_hal_rcore" }
-remu_hal_slint = { path = "remu_app/hal/remu_hal_slint" }
 remu_harness = { path = "crates/remu/harness" }
 remu_isa = { path = "crates/remu/isa" }
 remu_logger = { path = "crates/remu/logger" }
-remu_macro = { path = "crates/macro" }
-remu_proc_macro = { path = "crates/proc_macro" }
+remu_macro = { path = "crates/remu/macro" }
+remu_platform = { path = "crates/remu/platform" }
+remu_proc_macro = { path = "crates/remu/proc_macro" }
 remu_simulator = { path = "crates/remu/simulator" }
-remu_simulator_cosim = { path = "crates/remu/simulator/simulators/cosim" }
-remu_simulator_remu = { path = "crates/remu/simulator/simulators/remu" }
-remu_simulator_spike = { path = "crates/remu/simulator/simulators/spike" }
+remu_simulator_cosim = { path = "crates/remu/simulator/cosim" }
+remu_simulator_remu = { path = "crates/remu/simulator/remu" }
+remu_simulator_spike = { path = "crates/remu/simulator/spike" }
+remu_stat = { path = "crates/remu/stat" }
 remu_state = { path = "crates/remu/state" }
 remu_state_mujoco = { path = "crates/remu/state/mujoco" }
 remu_types = { path = "crates/remu/types" }
 rtl_cache = { path = "crates/rtl/cache" }
 rtl_common = { path = "crates/rtl/common" }
+rtl_config = { path = "crates/rtl/config" }
 rtl_core = { path = "crates/rtl/core" }
 rtl_device = { path = "crates/rtl/device" }
 rtl_fpga = { path = "crates/rtl/fpga" }
 rtl_platform = { path = "crates/rtl/platform" }
 rtl_sim = { path = "crates/rtl/sim" }
 rtl_tile = { path = "crates/rtl/tile" }
-runes_core = { path = "remu_app/bins/nes/runes_core" }
-xtask = { path = "remu_app/hal/xtask" }
+runes_core = { path = "crates/app/bins/nes/runes_core" }
+xtask = { path = "crates/app/xtask" }
 
 ansi-to-tui = "9.0.0"
 anyhow = "1.0.105"

@@ -398,7 +398,7 @@ impl<I: IsaDef, O: BusObserver> Drop for Bus<I, O> {
 
 /// Fixed address of the boot-info block for a loaded firmware (`--firmware`).
 /// The firmware reads it via `a1` at reset (RISC-V boot convention) and must
-/// use the *same* layout — see `remu_firmware`'s `boot_info` module.
+/// use the *same* layout — see `rcore_firmware`'s `boot_info` module.
 pub(crate) const BOOT_INFO_BASE: usize = 0x87FF_E000;
 
 /// Magic for [`BootInfo`]: ASCII "REMU".

@@ -4,12 +4,7 @@ use nzea::{
     prefix_lt,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AluStyle {
-    Compact,
-    Carry,
-    Fast,
-}
+use rtl_config::AluStyle;
 
 bundle! {
     pub struct AluInput(width: u32, op_width: u32) {

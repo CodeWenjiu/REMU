@@ -20,7 +20,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn subject(output: &OutputArgs, clock_hz: u32) -> io::Result<()> {
+fn subject(output: &OutputArgs, clock_hz: u32, keep_ports: bool) -> io::Result<()> {
     let dir = output
         .out_dir
         .as_deref()
@@ -29,7 +29,7 @@ fn subject(output: &OutputArgs, clock_hz: u32) -> io::Result<()> {
     let mut files = String::new();
     let mut trace: Option<nzea_trace::Trace> = None;
     for (name, design) in modules {
-        output.emit_rtl(name, &design)?;
+        output.emit_rtl(name, &design, keep_ports)?;
         match &mut trace {
             Some(all) => all.merge(design.trace())?,
             None => trace = Some(design.trace()),
@@ -66,11 +66,11 @@ fn append_hardfloat(dir: &Path) -> io::Result<()> {
 
 fn clock_hz(args: &Args, board: bool) -> io::Result<u32> {
     if !board {
-        return Ok(args.clock_hz.unwrap_or(50_000_000));
+        return Ok(args.design.clock_hz.unwrap_or(50_000_000));
     }
     let mhz = args
         .clock_mhz
-        .unwrap_or_else(|| f64::from(args.clock_hz.unwrap_or(100_000_000)) / 1e6);
+        .unwrap_or_else(|| f64::from(args.design.clock_hz.unwrap_or(100_000_000)) / 1e6);
     require!(
         (10.0..=800.0).contains(&mhz) && (mhz * 1000.0 - (mhz * 1000.0).round()).abs() <= 1e-6,
         invalid("invalid board frequency; use a whole number of kHz")
@@ -104,7 +104,7 @@ pub(super) fn generate(target: DesignTarget, args: Args) -> io::Result<()> {
     let platform = if board {
         board_name
     } else {
-        args.platform.as_deref().unwrap_or("yosys")
+        args.design.platform.as_deref().unwrap_or("yosys")
     };
     let mut output = args.output;
     if output.out_dir.is_none() && !output.stdout && !output.bytecode {
@@ -119,15 +119,15 @@ pub(super) fn generate(target: DesignTarget, args: Args) -> io::Result<()> {
         });
     }
     if target == DesignTarget::Subject {
-        args.policy.integer_only()?.validate(false, None)?;
+        crate::policy::validate_integer(args.design.policy.integer_only()?, false, None)?;
         require!(
             args.isa == Isa::i(Xlen::Rv32) && args.flow != Some(Flow::Yosys),
             invalid("subject is a split RV32I Verilator boundary")
         );
-        return subject(&output, clock_hz);
+        return subject(&output, clock_hz, args.design.keep_ports);
     }
 
-    let resolution = args.policy.resolve(target, args.isa)?;
+    let resolution = crate::policy::resolve(&args.design.policy, target, args.isa)?;
     let core = CoreConfig {
         isa: args.isa,
         policy: resolution.effective,
@@ -147,19 +147,21 @@ pub(super) fn generate(target: DesignTarget, args: Args) -> io::Result<()> {
         );
     }
     let (icache, dcache) = if target == DesignTarget::Tile {
-        let resolve = |flag: &str, cache: Cache| {
+        let resolve = |flag: &str, cache: Result<Cache, String>| {
             cache
-                .resolve(core.width())
+                .and_then(|cache| cache.resolve(core.width()))
                 .map_err(|error| invalid(format!("{flag}: {error}")))
         };
+        let icache = args.design.icache.as_deref().unwrap_or("baseline");
+        let dcache = args.design.dcache.as_deref().unwrap_or("baseline");
         (
-            resolve("--icache", args.icache.unwrap_or(Cache::ICACHE))?,
-            resolve("--dcache", args.dcache.unwrap_or(Cache::DCACHE))?,
+            resolve("--icache", Cache::parse_icache(icache))?,
+            resolve("--dcache", Cache::parse_dcache(dcache))?,
         )
     } else {
         (None, None)
     };
-    let tcm = args.tcm.unwrap_or(false);
+    let tcm = args.design.tcm.unwrap_or(false);
     let boot_baud = if args.fast_boot {
         clock_hz / 64
     } else {
@@ -206,7 +208,7 @@ pub(super) fn generate(target: DesignTarget, args: Args) -> io::Result<()> {
     } else {
         (elaborate(), rtl_common::stat::StatTable::default())
     };
-    output.emit(target_name, &design)?;
+    output.emit(target_name, &design, args.design.keep_ports)?;
     if output.bytecode {
         return Ok(());
     }
@@ -271,10 +273,10 @@ pub(super) fn generate(target: DesignTarget, args: Args) -> io::Result<()> {
             "generator": "nzea-rust", "target": target_name,
             "isa": name, "defaultPc": core.reset_pc,
             "clockHz": clock_hz, "flow": if sim { "verilator" } else { "yosys" },
-            "keepPorts": output.keep_ports,
+            "keepPorts": args.design.keep_ports,
             "platform": platform,
         });
-        resolution.report(&args.policy, args.isa, &mut resolved);
+        resolution.report(&args.design.policy, args.isa, &mut resolved);
         if target == DesignTarget::Tile || board {
             resolved["icache"] = json!(icache.map(cache));
             resolved["dcache"] = json!(dcache.map(cache));

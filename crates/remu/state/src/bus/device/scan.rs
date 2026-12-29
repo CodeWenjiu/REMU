@@ -11,7 +11,7 @@
 //! Rays hit everything in the model, including the arm itself (a real scanner
 //! also sees its robot; dropping self returns is the sensing layer's job).
 //!
-//! Register layout matches the embedded HAL (`remu_hal_embedded/src/scan.rs`).
+//! Register layout matches the embedded HAL (`crates/app/hal/embedded/src/scan.rs`).
 
 use std::sync::Arc;
 

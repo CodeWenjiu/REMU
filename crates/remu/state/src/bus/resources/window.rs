@@ -24,15 +24,12 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use remu_platform::{FB_HEIGHT, FB_WIDTH};
 use winit::event::MouseScrollDelta;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
 use super::input::{KeyboardState, MouseState};
-
-/// Framebuffer capacity (matches the display device).
-pub(super) const FB_WIDTH: usize = 2048;
-pub(super) const FB_HEIGHT: usize = 2048;
 
 /// Shared active display resolution, written by the render thread on resize and
 /// read by the display device via MMIO.
@@ -585,7 +582,7 @@ fn render_loop(host: &Arc<WindowHost>) -> Result<(), Box<dyn std::error::Error>>
                     };
                     // Model non-printable keys with a UI-agnostic `KeyKind`;
                     // printable keys keep their character in `text`. The
-                    // app-side adapter (remu_hal) decodes the register with the
+                    // app-side adapter (app_hal) decodes the register with the
                     // matching `KeyKind` mapping.
                     let key_kind = KeyKind::from(logical_key);
                     let mut kb = self.host.keyboard.lock().unwrap();

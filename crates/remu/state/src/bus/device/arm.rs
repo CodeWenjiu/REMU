@@ -24,25 +24,10 @@ use crate::bus::BusError;
 
 use super::{AuxRequest, DeviceContext, WindowHost, WorldHost};
 
-/// Register-map capacity of the target block; a model may use fewer channels
-/// (the `NU` register reports the truth).
-const MAX_TARGETS: usize = 8;
-/// Register-map capacity of the position block.
-const MAX_QPOS: usize = 11;
-
-// Register offsets (32-bit registers; f32 values travel as their bit pattern).
-const REG_NU: usize = 0x00; // r: actuator targets (ctrl channels)
-const REG_NQ: usize = 0x04; // r: joint positions
-const REG_TARGET: usize = 0x08; // r/w: actuator targets, stride 4
-const REG_COMMIT: usize = 0x28; // w: apply targets + advance + publish
-const REG_STEPS: usize = 0x2C; // r/w: microsteps per commit (default 16)
-const REG_QPOS: usize = 0x30; // r: qpos[0..10], stride 4
-const REG_TIME: usize = 0x58; // r: simulated time (seconds)
-const REG_COMMITS: usize = 0x5C; // r: completed commits (wrapping u32)
-const REG_STATUS: usize = 0x60; // r: bit 0 = armview monitor window alive
-const REG_TIMESTEP: usize = 0x64; // r: model timestep (seconds)
-const REG_QPOS_10: usize = 0x68; // r: qpos[10], after the existing registers
-const ARM_REG_SIZE: usize = REG_QPOS_10 + 4;
+use remu_platform::arm::{
+    MAX_QPOS, MAX_TARGETS, REG_COMMIT, REG_COMMITS, REG_NQ, REG_NU, REG_QPOS, REG_QPOS_10,
+    REG_STATUS, REG_STEPS, REG_TARGET, REG_TIME, REG_TIMESTEP,
+};
 
 fn qpos_index(offset: usize, nq: usize) -> Option<usize> {
     let joint = match offset {
@@ -75,7 +60,7 @@ impl crate::bus::device::DeviceAccess for Arm {
     }
 
     fn size(&self) -> usize {
-        ARM_REG_SIZE
+        remu_platform::ARM_SIZE as usize
     }
 
     fn attach_context(&mut self, ctx: &DeviceContext) {

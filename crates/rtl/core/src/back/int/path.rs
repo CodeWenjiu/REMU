@@ -114,10 +114,7 @@ fn architecture<'a>(c: &'a Circuit, io: PathIo<'a>, shape: PathShape) {
     let is_sysu = tag.eq_uint(if shape.has_m { 4 } else { 2 });
     let resolved = (issue_valid & issue_first & is_bru).node("branchResolved");
     let step = crate::pc::stride(pc, slot.is_rvc);
-    let fall = shape
-        .implementation
-        .pc_step
-        .advance("fall", pc, slot.is_rvc);
+    let fall = crate::pc::advance(shape.implementation.pc_step, "fall", pc, slot.is_rvc);
     let early = shape.xlen == Xlen::Rv32 && shape.implementation.alu == AluStyle::Carry;
     let alu = Alu(shape.xlen)
         .with_style(shape.implementation.alu)

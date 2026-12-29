@@ -1,6 +1,7 @@
-use crate::{DEFAULT_PC, Isa, emit::OutputArgs, policy::IntegerArgs, target::ModuleTarget};
+use crate::{DEFAULT_PC, Isa, emit::OutputArgs, policy, target::ModuleTarget};
 use clap::ValueEnum;
 use nzea::Generator;
+use rtl_config::cli::DesignOptions;
 use rtl_core::{
     CoreConfig, CorePolicy,
     back::int::{Alu, AluStyle, Bru, IntPath, Sysu},
@@ -10,10 +11,12 @@ use std::io;
 pub(super) fn generate(
     target: ModuleTarget,
     isa: Isa,
-    integer: &IntegerArgs,
+    options: &DesignOptions,
     output: &OutputArgs,
 ) -> io::Result<()> {
-    integer.validate(
+    let integer = options.policy.integer_only()?;
+    policy::validate_integer(
+        integer,
         matches!(target, ModuleTarget::Alu | ModuleTarget::IntPath),
         (target == ModuleTarget::IntPath).then_some(isa),
     )?;
@@ -28,7 +31,7 @@ pub(super) fn generate(
             let mut policy = CorePolicy::BASELINE;
             policy.implementation.pc_step = rtl_core::PcStep::Native;
             policy.implementation.alu = AluStyle::Carry;
-            integer.apply(&mut policy.implementation);
+            policy::apply_integer(integer, &mut policy.implementation);
             IntPath::for_config(CoreConfig {
                 isa,
                 policy,
@@ -37,5 +40,9 @@ pub(super) fn generate(
             .elaborate()
         }
     };
-    output.emit(target.to_possible_value().unwrap().get_name(), &design)
+    output.emit(
+        target.to_possible_value().unwrap().get_name(),
+        &design,
+        options.keep_ports,
+    )
 }

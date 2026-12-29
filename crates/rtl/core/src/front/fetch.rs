@@ -61,12 +61,12 @@ impl Generator for Fetch {
                 restart := io.redirect.valid | steer.redirect.valid;
             }
             let aligned = pc.bits(pc.width() - 1, 2).cat(c.uint(0, 2));
-            let next_word = self
-                .0
-                .policy
-                .implementation
-                .pc_step
-                .advance("nextWord", aligned, None);
+            let next_word = crate::pc::advance(
+                self.0.policy.implementation.pc_step,
+                "nextWord",
+                aligned,
+                None,
+            );
             steer
                 .redirect
                 .valid
@@ -94,7 +94,7 @@ impl Fetch {
         let word = requests.word;
         let available = word.valid & !io.redirect.valid;
         let step = self.0.policy.implementation.pc_step;
-        let fall_through = step.advance("nextWord", pc, None);
+        let fall_through = crate::pc::advance(step, "nextWord", pc, None);
         link! {
             io.ibus.resp.ready := io.out.ready;
             io.out.bits.pc := word.pc;
@@ -107,7 +107,7 @@ impl Fetch {
                 io.ibus.req.valid := requests.space;
                 restart := io.redirect.valid;
                 io.out.valid := available;
-                io.out.bits.next_pc := step.advance("sequential", word.pc, None);
+                io.out.bits.next_pc := crate::pc::advance(step, "sequential", word.pc, None);
                 io.out.bits.pht_count := c.uint(0, 2);
             }
             return requests.advance.mux(fall_through, pc);

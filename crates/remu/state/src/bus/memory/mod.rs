@@ -398,8 +398,7 @@ impl Memory {
 /// region - 4 KiB: `0x87FF_F000`). Shared by the DUT bus and reference
 /// simulators so both sides observe the same arguments. No-op when `None`.
 pub fn write_app_args_to_entries(memory: &mut [MemoryEntry], app_args: &Option<String>) {
-    const APP_ARGS_BASE: usize = 0x87FF_F000;
-    const APP_ARGS_MAX: usize = 4096;
+    use remu_platform::{APP_ARGS_BASE, APP_ARGS_MAX};
     let Some(args) = app_args else {
         return;
     };

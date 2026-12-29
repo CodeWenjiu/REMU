@@ -1,12 +1,7 @@
 remu_macro::mod_pub!(execute, int, mem);
 remu_macro::mod_prv!(mmio);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BypassLevel {
-    None,
-    Commit,
-    Execute,
-}
+pub use rtl_config::BypassLevel;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BackendConfig {

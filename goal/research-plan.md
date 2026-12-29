@@ -85,7 +85,7 @@ CLINT/finisher 无延迟；DDR3 的 230 ns 已上板实测。
 | 可复现 RTL 仿真闭环（difftest + stat + 波形） | `.agents/skills/remu/SKILL.md`、`.agents/skills/pulse/SKILL.md` |
 | 设备/线的 RTL（UART 发送器、I2C 帧状态机，桥接流接 DPI） | `nzea_device/src/devices/Uart.scala`、`I2cMaster.scala` |
 | 模拟器独有硬件的延迟 + 自校验计数器（`frames × 帧长 = busy`） | `nzea_rtl/src/bus/LiteBusDelay.scala`、`nzea_device/src/devices/RamFabricSlave.scala` |
-| 机械臂工作负载（16 ms 节拍，IK 16 迭代，64 射线） | `../remu/remu_app/bins/robot_arm/src/main.rs:51,64` |
+| 机械臂工作负载（16 ms 节拍，IK 16 迭代，64 射线） | `crates/app/bins/robot_arm/src/main.rs:51,64` |
 | 板级流程（Vivado/ILA 抓取） | `.agents/skills/fpga-flow/SKILL.md` |
 | 真实器件参照资料 | `doc/`（TI C2000 数据手册 + CLA/CLB 应用笔记，未入库） |
 

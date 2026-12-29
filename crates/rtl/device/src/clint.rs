@@ -4,6 +4,7 @@ use nzea::{
     Type::{Bool, Clock},
     bundle, interface, mux_lookup, when,
 };
+use remu_platform::{MTIME_OFF, MTIMECMP_OFF};
 use rtl_common::arith::{add_wrap, ceil_log2, const_uint, sub_wrap};
 use rtl_common::fabric::{LiteBus, LiteBusShape};
 
@@ -182,10 +183,10 @@ impl Generator for Clint {
         resp.bits.id.connect(resp_id);
 
         let addr = req.bits.addr;
-        let cmp_lo_addr = const_uint(c, p.base.wrapping_add(0x4000), width);
-        let cmp_hi_addr = const_uint(c, p.base.wrapping_add(0x4004), width);
-        let mtime_lo_addr = const_uint(c, p.base.wrapping_add(0xbff8), width);
-        let mtime_hi_addr = const_uint(c, p.base.wrapping_add(0xbffc), width);
+        let cmp_lo_addr = const_uint(c, p.base.wrapping_add(MTIMECMP_OFF as u64), width);
+        let cmp_hi_addr = const_uint(c, p.base.wrapping_add(MTIMECMP_OFF as u64 + 4), width);
+        let mtime_lo_addr = const_uint(c, p.base.wrapping_add(MTIME_OFF as u64), width);
+        let mtime_hi_addr = const_uint(c, p.base.wrapping_add(MTIME_OFF as u64 + 4), width);
         let req_fire = req.valid & ready;
         let write = req_fire & req.bits.wen();
         let write_lo = write & addr.eq(cmp_lo_addr);

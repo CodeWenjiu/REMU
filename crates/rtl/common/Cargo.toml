@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 remu_macro.workspace = true
+remu_stat.workspace = true
 nzea.workspace = true
 
 [dev-dependencies]

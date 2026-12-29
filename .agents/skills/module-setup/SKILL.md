@@ -5,7 +5,7 @@ description: Create or reorganize Rust modules using the workspace's remu_macro 
 
 # Module declarations
 
-Use the macros from `crates/macro` for every file-backed module in the workspace, including integration-test helpers. The owning package declares `remu_macro.workspace = true`. A package that uses the macros only in tests can use a dev-dependency.
+Use the macros from `crates/remu/macro` for every file-backed module in the workspace, including integration-test helpers. The owning package declares `remu_macro.workspace = true`. A package that uses the macros only in tests can use a dev-dependency.
 
 Choose the declaration by visibility. It works for both `src/name.rs` and `src/name/mod.rs`.
 
@@ -29,6 +29,6 @@ pub use error::ParseError;
 pub use parser::parse;
 ```
 
-Inline modules such as `mod tests { ... }` keep their normal Rust syntax. The bootstrap in `crates/macro/src/lib.rs` uses direct declarations to define the macros themselves. Keep `#[macro_export]` definitions with their local uses. Downstream crates may import them by name.
+Inline modules such as `mod tests { ... }` keep their normal Rust syntax. The bootstrap in `crates/remu/macro/src/lib.rs` uses direct declarations to define the macros themselves. Keep `#[macro_export]` definitions with their local uses. Downstream crates may import them by name.
 
-`remu_macro` also provides `require!` and `require_power_of_two!` for validation. Hardware interfaces, bundles and links belong to the nzea DSL in `crates/nzea/dsl` and its procedural macros in `crates/proc_macro/src/nzea`.
+`remu_macro` also provides `require!` and `require_power_of_two!` for validation. Hardware interfaces, bundles and links belong to the nzea DSL in `crates/nzea/dsl` and its procedural macros in `crates/remu/proc_macro/src/nzea`.

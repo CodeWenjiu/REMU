@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+remu_platform.workspace = true
 remu_macro.workspace = true
 nzea.workspace = true
 rtl_common.workspace = true

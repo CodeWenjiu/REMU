@@ -61,7 +61,7 @@ Example: `RV64IM_zve32x_zvl128b`.
    - add the `spawn_remu!` arm in `crates/remu/debugger/src/boot.rs`
    - import the alias in `crates/remu/debugger/src/boot.rs`
 
-   **cosim** (`crates/remu/simulator/simulators/cosim/src/supported_isa.rs`):
+   **cosim** (`crates/remu/simulator/cosim/src/supported_isa.rs`):
    - add a `CosimIsaKind` variant and a `try_from_isa_spec` match arm
    - add `impl CosimIsa for <Alias> {}` in `ffi.rs` if the DPI channel
      supports its XLEN
@@ -76,7 +76,7 @@ Example: `RV64IM_zve32x_zvl128b`.
 
    - `crates/remu/isa/src/isa/isa.rs`: extend `attributes_follow_the_parameters`
    - `crates/remu/isa/src/isa/mod.rs`: parsing tests for the new spelling
-   - decode tests in `crates/remu/simulator/simulators/remu` when the new variant
+   - decode tests in `crates/remu/simulator/remu` when the new variant
      changes which instructions are legal (see `decode_w_m_requires_the_m_bit`)
 
 ## Adding a new extension axis

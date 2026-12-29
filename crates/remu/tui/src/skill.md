@@ -68,8 +68,18 @@ For a single core or tile running under `cosim` with an ELF and `--startup conti
 `continue all`, repeat the original command with the same executable, node,
 inputs and model, adding `--replay DIR/manifest.json --artifacts NEW_DIR`.
 Optionally add `--wave-window 100..200` for inclusive cycles after reset.
-Use `just pulse --wave NEW_DIR/window.fst info` at the workspace root. For the manifest's relative Pulse query, run the binary built by `cargo build --locked --profile pulse-release -p pulse_cli` from NEW_DIR with its absolute path. For sample i the RTL retirement
-signals are stable at tick 2*i, immediately before rising tick 2*i+1.
+Use `just pulse-run NEW_DIR 114` to sample the clock immediately before the rising
+edge of retirement 114. The number is the one-based commit sequence in the run.
+Choose one from `nodes[0].wave.samples` in `manifest.json`, whose columns are
+commit, cycle and sample. The command also accepts the manifest path.
+
+```nu
+just pulse-run NEW_DIR 114 --scope '*debugger' --signals trace.valid,trace.bits.rd_index,trace.bits.rd_value --json
+```
+
+The run includes `window.fst` and, when available, the model's `trace.json` for
+logical signal names. Use `just pulse --wave NEW_DIR/window.fst signal --scope '*debugger'`
+to list physical names. These work even without trace metadata.
 
 Replay supplies DPI device read data and verifies RTL interrupt transitions,
 retirement digests every 256 commits and the stop boundary. Check `replayable`.
@@ -93,7 +103,8 @@ remu supports multiple execution platforms for embedded apps:
 #### `run-app APP…`
 
 Build and run one CPU per bare `APP` token. Following `KEY=VALUE` tokens
-configure that CPU, so each setting can live on its own line.
+configure that CPU, so each setting can live on its own line. For example,
+`microbench` selects the `app_microbench` package in `crates/app/bins/microbench`.
 
 ```nu
 # One CPU with defaults:
@@ -235,7 +246,7 @@ Scoping is determined by that node's `platform`.
 #### cosim
 
 The cosim backend uses this workspace's `rtl_cli` in `crates/rtl/cli`, which elaborates RTL written with the nzea DSL in `crates/nzea/dsl`. Verilator compiles the generated RTL and the backend loads the model on demand.
-Verilator models are cached at `target/remu-so/cosim/<target>/<isa>/<slug>/libcosim.so`.
+Under `target/remu-so/cosim/<target>/<isa>/`, generated files live in `rtl/<input-id>/verilog/` and libraries in `native/<build-id>/libcosim.so`. The log reports `generation=hit` for the generator and `cache=hit` for the library.
 
 | Key | Values | Example |
 |-----|--------|---------|
@@ -243,7 +254,7 @@ Verilator models are cached at `target/remu-so/cosim/<target>/<isa>/<slug>/libco
 | `watchdog` | `5`, `3x10`, `3x0.5`, `test`, `off` | `sim-opt=watchdog=3x10` |
 | `action` | `run` (default) or `flash` to deploy one ELF to a connected board with `probe` | `sim-opt=action=run` |
 
-Use at most one cosim processor per process. For core and tile, other generation options go to `rtl_cli` as separate arguments. For example, `sim-opt=cq-depth=2` and `sim-opt=bpu=off` select a model. External subjects use `just subject <name>` and can lack a retirement stream. The launcher owns ISA, flow and output directory. Set the reset PC with `init-pc` on the node.
+Use at most one cosim processor per process. Core and tile share their design options with `rtl_cli`. For example, `sim-opt=cq-depth=2` and `sim-opt=bpu=off` select a model. Comma-separated lists can be passed directly. Quote a value as a JSON string when it embeds another assignment, as in `--node 'app-args="x=1,y=2",isa=riscv32im'`. The launcher owns ISA, flow and output directory. Set the reset PC with `init-pc` on the node. A loaded firmware ELF takes precedence. External subjects require their declared entry address and may lack a retirement stream.
 
 ```nu
 --node 'elf=app.elf,platform=cosim,sim-opt=target=core,sim-opt=watchdog=5'

@@ -1,0 +1,14 @@
+[package]
+name = "rtl_config"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+cli = ["dep:clap"]
+
+[dependencies]
+clap = { workspace = true, optional = true }
+remu_macro.workspace = true
+
+[lints]
+workspace = true

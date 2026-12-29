@@ -301,7 +301,7 @@ just probe reset                                         # reset-only frame: res
 ```
 
 `load` takes either form, told apart by the file's own bytes. An ELF is what remu builds (`--platform remu`'s
-`remu_app_*`): its `PT_LOAD` segments' **file bytes** are sent as one contiguous run (gaps zero-filled, refused past
+`app_*`): its `PT_LOAD` segments' **file bytes** are sent as one contiguous run (gaps zero-filled, refused past
 256 KiB of padding), so the core is held for the whole load and starts once, on a complete image; `--addr` does not
 apply to it. A segment's `memsz` tail (`.bss`, heap, stack — 128 MiB of it in remu's apps) is *not* written: an ELF's
 own startup is what clears what it needs, exactly as under remu's loader.

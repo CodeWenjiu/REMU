@@ -10,7 +10,7 @@ pub use front::{
     BpuConfig, Direction, FrontendConfig, InstructionBuffer, Predecode, TaggedTable, TargetPolicy,
 };
 pub use isa::{Isa, Xlen};
-pub use pc::PcStep;
+pub use rtl_config::PcStep;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Implementation {

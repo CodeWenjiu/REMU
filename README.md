@@ -18,7 +18,7 @@ This project is **inspired by and draws on ideas from [NEMU](https://github.com/
 
 The interpreter core is optimized for steady-state execution: decode/dispatch is a single flattened jump table, the instruction cache aliases decoded state directly, the PC lives in registers across batch runs, and hot-path memory access is a software-TLB (addend) with no error construction on hit.
 
-The built-in benchmark is `remu_app/bins/microbench` (ported from the [AM microbench](https://github.com/NJU-ProjectN/am-kernels) suite), scored relative to a reference CPU. On the author's laptop (Core Ultra 5 125H):
+The built-in benchmark is `crates/app/bins/microbench` (ported from the [AM microbench](https://github.com/NJU-ProjectN/am-kernels) suite), scored relative to a reference CPU. On the author's laptop (Core Ultra 5 125H):
 
 | Simulator   | microbench `ref` score | guest wall time |
 |-------------|-----------------------:|-----------------:|
@@ -62,7 +62,7 @@ This layout keeps the UI and debugging workflow stable while you swap or combine
 | `rv32i_zve32x_zvl128b` | | ✓ |
 | `rv32im_zve32x_zvl128b` | ✓ | ✓ |
 
-Full matrix details and target-string handling live in [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md).
+Full matrix details and target-string handling live in [`crates/app/hal/README-targets.md`](crates/app/hal/README-targets.md).
 
 ---
 
@@ -73,13 +73,13 @@ Full matrix details and target-string handling live in [`remu_app/hal/remu_hal/R
 | [`crates/nzea`](crates/nzea/dsl/README.md) | Hardware description language, CIRCT bindings and trace metadata |
 | [`crates/rtl`](crates/rtl/core/README.md) | Core, tile, FPGA designs and the `rtl_cli` generator |
 | `crates/{bench,probe,pulse}` | Benchmark, board and waveform tools |
-| `crates/macro` | Shared `remu_macro` package |
+| `crates/remu/macro` | Shared `remu_macro` package |
 | `crates/remu/tui` | Interactive panes and batch scripts; selects CPUs, coordinates `continue all` and `stop`, and wires shared devices |
 | `crates/remu/debugger` | One `Debugger` per CPU, with its own worker thread, commands and stop flag |
 | `crates/remu/harness` | One `Harness` per debugger, running the DUT and optional difftest reference on that thread |
-| `crates/remu/simulator` | Simulator abstraction and concrete backends: `simulators/remu`, `simulators/spike`, `simulators/cosim` |
+| `crates/remu/simulator` | Simulator abstraction and concrete backends: `remu/`, `spike/`, `cosim/` |
 | `crates/remu/{state,types,isa}` | Architectural state, buses/devices, ISA typing |
-| `remu_app/{hal,libs,bins}` | Embedded HAL (`riscv-rt`, `embedded-hal`, `embedded-io`, …) and runnable `no_std` apps: `hello_world`, `collection`, `display`/`shader`, `microbench`, `mnist`, `nes`, `slint` — **[remu_app/hal/remu_hal/README.md](remu_app/hal/remu_hal/README.md)** · [中文](remu_app/hal/remu_hal/README_zh.md) |
+| `crates/app/{hal,libs,bins,rcore,xtask}` | Embedded HAL (`riscv-rt`, `embedded-hal`, `embedded-io`, …), rCore, `xtask` and runnable `no_std` apps: `hello_world`, `collection`, `display`/`shader`, `microbench`, `mnist`, `nes`, `slint` — **[crates/app/hal/README.md](crates/app/hal/README.md)** · [中文](crates/app/hal/README_zh.md) |
 
 The `remu_state` bus models memory regions and devices (UART 16550, SiFive test finisher, CLINT, plus interactive `display`/`mouse`/`keyboard` backed by a winit window, a cross-node `mailbox` FIFO whose RX-ready line is a machine external interrupt, and a byte-level I2C bus with a built-in register target). Device/memory configs can come from files via `--dev-base` / `--mem-base`.
 
@@ -117,8 +117,8 @@ Day-to-day commands go through **[just](https://github.com/casey/just)** using t
 | `just build` | Debug build: `cargo build -p remu_tui` |
 | `just run -- ARGS…` | **Release** `remu_tui` with `RUST_BACKTRACE=1` |
 | `just dev -- ARGS…` | **Debug** `remu_tui` with `RUST_BACKTRACE=1` |
-| `just build-app APP [TARGET]` | Build embedded crate `remu_app_{APP}` via **xtask** (default target `riscv32i`) |
-| `just run-app APP…` | Build one app per CPU and run them under remu; per-CPU keys: `target`, `backend`, `difftest`, `sim-opt` (see [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md) for target shorthands e.g. `riscv32im_zve32x_zvl128b`) |
+| `just build-app APP [TARGET]` | Build embedded crate `app_{APP}` via **xtask** (default target `riscv32i`) |
+| `just run-app APP…` | Build one app per CPU and run them under remu; per-CPU keys: `target`, `backend`, `difftest`, `sim-opt` (see [`crates/app/hal/README-targets.md`](crates/app/hal/README-targets.md) for target shorthands e.g. `riscv32im_zve32x_zvl128b`) |
 | `just clean-app` | Remove `target/app` and `target/app_zve32x` |
 | `just clean-all` | `cargo clean` |
 
@@ -148,13 +148,17 @@ just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # cr
 
 | Flag | Effect |
 |------|--------|
-| `--dev` | Run the host `remu_tui` in debug mode; the embedded `remu_app_*` stays `--release` |
+| `--dev` | Run the host `remu_tui` in debug mode; the embedded `app_*` stays `--release` |
 | `--batch` | Non-interactive: adds `--batch --startup continue all` |
 | `-- REMU_ARGS…` | Forward extra flags to `remu_tui` (e.g. `--startup`, another `--node`) |
 
 On `remu`, repeating a run automatically reuses the host binary and per-node ELFs when build inputs match. Missing or stale artifacts go back through Cargo.
 
-Use `backend=cosim` with `just run-app` or `platform=cosim` in a `--node` argument. The default design is the core. Select `sim-opt=target=tile` or an [external subject](subjects/README.md) to change the design. Cosim invokes the workspace's `rtl_cli` on demand and builds a Verilator library. The generated RTL, configuration and library share a cache under `target/remu-so/cosim/<target>/<isa>/<slug>/`. Look for `cache=hit` on repeated runs. Read a waveform with `just pulse --wave <file> info`. The recipe uses the `pulse-release` profile for error recovery.
+Use `backend=cosim` with `just run-app` or `platform=cosim` in a `--node` argument. The default design is the core. Select `sim-opt=target=tile` or an [external subject](subjects/README.md) to change the design. Cosim invokes the workspace's `rtl_cli` on demand and builds a Verilator library.
+
+Cosim verifies the generated design and the Verilator library separately under `target/remu-so/cosim/<target>/<isa>/`. Look for `generation=hit` and `cache=hit` in the log. Regenerating identical RTL and metadata can reuse the compiled library. Core and tile start at the loaded firmware entry or the node's initial PC.
+
+Read a waveform with `just pulse --wave <file> info`. For a replay with a captured wave window, `just pulse-run <run-dir> <commit>` samples the wave just before that instruction retires and loads the recorded trace metadata when available.
 
 Each `APP` is one self-contained CPU; following `KEY=VALUE` tokens configure it: `target`, `backend`, `difftest`, `app-args`, `sim-opt`. There are no shared runtime defaults.
 

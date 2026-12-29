@@ -1,6 +1,6 @@
 # robot_arm：Lois v1 模型与验证
 
-`robot_arm` 默认使用 `remu_app/bins/robot_arm/lois_arm/arm.xml` 和同目录的 49 个 STL 网格。模型来自 `lois_arm_urdf_mujoco_v1.zip`，场景采用原演示的相机取景，并在 `z=0` 保留棋盘格地面，供碰撞和鼠标选点使用；运行时不需要压缩包、Python 或 URDF 转换。
+`robot_arm` 默认使用 `crates/app/bins/robot_arm/lois_arm/arm.xml` 和同目录的 49 个 STL 网格。模型来自 `lois_arm_urdf_mujoco_v1.zip`，场景采用原演示的相机取景，并在 `z=0` 保留棋盘格地面，供碰撞和鼠标选点使用；运行时不需要压缩包、Python 或 URDF 转换。
 
 在仓库根目录的 Nix 开发环境中运行：
 
@@ -17,11 +17,11 @@ just run-app robot_arm app-args=replay --platform host # 无窗口回放内置�
 
 | 文件 | 用途 |
 |---|---|
-| [arm.xml](../remu_app/bins/robot_arm/lois_arm/arm.xml) | remu 使用的 MuJoCo 闭环模型，7 个位置执行器、11 个活动坐标。 |
-| [arm_fixed_grip.urdf](../remu_app/bins/robot_arm/lois_arm/arm_fixed_grip.urdf) | 六轴模型，夹爪固定在 CAD 开口，适合首次导入 Isaac Sim 和核对 `tool0`。 |
-| [arm.urdf](../remu_app/bins/robot_arm/lois_arm/arm.urdf) | 夹爪可动的树形模型，未施加闭环约束。 |
-| [joints.csv](../remu_app/bins/robot_arm/lois_arm/joints.csv) | 11 个关节的父子关系、零位轴心、局部偏移、轴向和示例限制。 |
-| [parts.csv](../remu_app/bins/robot_arm/lois_arm/parts.csv) | 121 个零件实例或简化件的来源、刚体归属、外观、面数、假定密度和估算质量。 |
+| [arm.xml](../crates/app/bins/robot_arm/lois_arm/arm.xml) | remu 使用的 MuJoCo 闭环模型，7 个位置执行器、11 个活动坐标。 |
+| [arm_fixed_grip.urdf](../crates/app/bins/robot_arm/lois_arm/arm_fixed_grip.urdf) | 六轴模型，夹爪固定在 CAD 开口，适合首次导入 Isaac Sim 和核对 `tool0`。 |
+| [arm.urdf](../crates/app/bins/robot_arm/lois_arm/arm.urdf) | 夹爪可动的树形模型，未施加闭环约束。 |
+| [joints.csv](../crates/app/bins/robot_arm/lois_arm/joints.csv) | 11 个关节的父子关系、零位轴心、局部偏移、轴向和示例限制。 |
+| [parts.csv](../crates/app/bins/robot_arm/lois_arm/parts.csv) | 121 个零件实例或简化件的来源、刚体归属、外观、面数、假定密度和估算质量。 |
 
 - 基座固定，原点在底板下表面中心。+X 沿 J2 到 J3 的水平投影，+Z 向上。模型长度用米、角度用弧度。CAD 折叠零位尚未与实机编码器对齐。
 - J2 反装，输出端属于 U 形件，电机壳随大臂转动。J2 到 J3 轴距 264 mm，J3 到 J4 轴距约 235.33 mm。J6 与 J7 同轴。`tool0` 位于两块触觉面中心的中点，局部 +Z 指向夹指前端。
@@ -30,7 +30,7 @@ just run-app robot_arm app-args=replay --platform host # 无窗口回放内置�
 
 ## 夹爪几何与 URDF
 
-[gripper.rs](../remu_app/bins/robot_arm/src/gripper.rs) 移植了交付包的平面连杆公式。`geometry(j7_rad)` 接受 `0..=1.28349200494` rad，越界或非有限输入返回 `None`。`gap_mm` 为触觉面之间的理想净距，未计入软垫压缩、机械止挡和零点偏差；每指行程约 33.57 mm。
+[gripper.rs](../crates/app/bins/robot_arm/src/gripper.rs) 移植了交付包的平面连杆公式。`geometry(j7_rad)` 接受 `0..=1.28349200494` rad，越界或非有限输入返回 `None`。`gap_mm` 为触觉面之间的理想净距，未计入软垫压缩、机械止挡和零点偏差；每指行程约 33.57 mm。
 
 | J7（rad） | 每侧连杆角 `bar_rad`（rad） | 每侧滑块位移 `slide_m`（m） | 理想净距（mm） |
 |---:|---:|---:|---:|
@@ -60,8 +60,8 @@ just run-app robot_arm app-args=play:1:target/lois.csv:target/lois-1.csv --platf
 ## 原始演示与独立正向运动学校验
 
 ```nu
-with-env { REMU_ARM_MODEL: (pwd | path join remu_app/bins/robot_arm/lois_arm/arm.xml) } {
-    cargo test -p remu_app_robot_arm tool0_matches_mujoco -- --ignored --nocapture
+with-env { REMU_ARM_MODEL: (pwd | path join crates/app/bins/robot_arm/lois_arm/arm.xml) } {
+    cargo test -p app_robot_arm tool0_matches_mujoco -- --ignored --nocapture
 }
 ```
 

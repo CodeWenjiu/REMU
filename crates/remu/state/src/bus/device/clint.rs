@@ -12,24 +12,17 @@
 use std::time::Instant;
 
 use remu_isa::isa::reg::irq;
+use remu_platform::{MTIME_OFF, MTIMECMP_OFF, TIME_HZ};
 
 use crate::bus::{BusError, device::DeviceAccess};
 
-/// CLINT size per RISC-V platform spec (e.g. SiFive).
-const CLINT_SIZE: usize = 0xC000;
-
-/// mtime register offset (64-bit); high 32 bits at +4.
-const MTIME_OFF: usize = 0xBFF8;
 const MTIME_HIGH_OFF: usize = MTIME_OFF + 4;
-/// mtimecmp register offset for hart 0 (64-bit); high 32 bits at +4.
-const MTIMECMP_OFF: usize = 0x4000;
 const MTIMECMP_HIGH_OFF: usize = MTIMECMP_OFF + 4;
 /// msip register offset for hart 0 (32-bit).
 const MSIP_OFF: usize = 0x0000;
 
 fn mtime_ticks_from_elapsed_nanos(nanos: u128) -> u64 {
-    // 10 MHz => 10^7 ticks per second; 1 ns => 10^7/10^9 = 1/100 tick => ticks = nanos / 100
-    (nanos / 100) as u64
+    (nanos * u128::from(TIME_HZ) / 1_000_000_000) as u64
 }
 
 pub(super) struct Clint {
@@ -66,7 +59,7 @@ impl DeviceAccess for Clint {
     }
 
     fn size(&self) -> usize {
-        CLINT_SIZE
+        remu_platform::CLINT_SIZE as usize
     }
 
     fn access_width(&self) -> usize {
@@ -128,6 +121,16 @@ impl DeviceAccess for Clint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mtime_tracks_the_platform_timebase() {
+        assert_eq!(
+            mtime_ticks_from_elapsed_nanos(1_000_000_000),
+            u64::from(TIME_HZ)
+        );
+        assert_eq!(mtime_ticks_from_elapsed_nanos(99), 0);
+        assert_eq!(mtime_ticks_from_elapsed_nanos(100), 1);
+    }
 
     #[test]
     fn no_timer_interrupt_at_reset() {

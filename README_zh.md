@@ -18,7 +18,7 @@
 
 解释器核心针对 **稳态执行** 做了深度优化：译码分发是**单一扁平跳转表**；指令缓存让执行直接引用缓存行（省去栈物化）；PC 在批量运行中全程驻留寄存器；热路径访存走软件 TLB（addend 形式），命中路径不构造任何错误。
 
-内置基准是 **`remu_app/bins/microbench`**（移植自 [AM microbench](https://github.com/NJU-ProjectN/am-kernels) 套件），以参考 CPU 的分数为基准。在作者的笔记本（Core Ultra 5 125H）上：
+内置基准是 **`crates/app/bins/microbench`**（移植自 [AM microbench](https://github.com/NJU-ProjectN/am-kernels) 套件），以参考 CPU 的分数为基准。在作者的笔记本（Core Ultra 5 125H）上：
 
 | 模拟器   | microbench `ref` 分数 | guest 墙钟 |
 |---------|----------------------:|-----------:|
@@ -62,7 +62,7 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 | `rv32i_zve32x_zvl128b` | | ✓ |
 | `rv32im_zve32x_zvl128b` | ✓ | ✓ |
 
-完整矩阵与 target 字符串处理见 [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md)。
+完整矩阵与 target 字符串处理见 [`crates/app/hal/README-targets.md`](crates/app/hal/README-targets.md)。
 
 ---
 
@@ -73,13 +73,13 @@ remu 将 **调试器 / CLI（前端）与执行引擎（后端）分离**：
 | [`crates/nzea`](crates/nzea/dsl/README.md) | 硬件描述语言、CIRCT 绑定和波形元数据 |
 | [`crates/rtl`](crates/rtl/core/README.md) | Core、Tile、FPGA 设计与 `rtl_cli` 生成器 |
 | `crates/{bench,probe,pulse}` | 性能数据、板级调试和波形分析 |
-| `crates/macro` | 软件与硬件共用的 `remu_macro` |
+| `crates/remu/macro` | 软件与硬件共用的 `remu_macro` |
 | `crates/remu/tui` | 交互面板与批处理脚本，负责选择 CPU、协调 `continue all` 和 `stop`、接入共享设备 |
 | `crates/remu/debugger` | 每个 CPU 对应一个 `Debugger`，拥有独立的工作线程、调试命令和停止标志 |
 | `crates/remu/harness` | 每个调试器对应一个 `Harness`，在该线程中执行 DUT 和可选的 difftest 参考模型 |
-| `crates/remu/simulator` | 模拟器抽象与具体后端：`simulators/remu`、`simulators/spike`、`simulators/cosim` |
+| `crates/remu/simulator` | 模拟器抽象与具体后端：`remu/`、`spike/`、`cosim/` |
 | `crates/remu/{state,types,isa}` | 体系结构状态、总线/设备、ISA 类型 |
-| `remu_app/{hal,libs,bins}` | 嵌入式 HAL（`riscv-rt`、`embedded-hal`、`embedded-io` 等）与可运行的 `no_std` 应用：`hello_world`、`collection`、`display`/`shader`、`microbench`、`mnist`、`nes`、`slint` — [English](remu_app/hal/remu_hal/README.md) · **[remu_app/hal/remu_hal/README_zh.md](remu_app/hal/remu_hal/README_zh.md)** |
+| `crates/app/{hal,libs,bins,rcore,xtask}` | 嵌入式 HAL（`riscv-rt`、`embedded-hal`、`embedded-io` 等）、rCore、`xtask` 与可运行的 `no_std` 应用：`hello_world`、`collection`、`display`/`shader`、`microbench`、`mnist`、`nes`、`slint` — [English](crates/app/hal/README.md) · **[crates/app/hal/README_zh.md](crates/app/hal/README_zh.md)** |
 
 `remu_state` 的总线模型包含内存区域与设备（UART 16550、SiFive test finisher、CLINT，基于 winit 窗口的交互式 `display` / `mouse` / `keyboard`，跨 node 的 `mailbox` FIFO（RX-ready 线为机器外部中断），以及带内置寄存器 target 的字节级 I2C 总线）。设备与内存配置可通过 `--dev-base` / `--mem-base` 从文件加载。
 
@@ -117,8 +117,8 @@ just run-app microbench target=riscv32im backend=cosim difftest=remu app-args=te
 | `just build` | 调试构建：`cargo build -p remu_tui` |
 | `just run -- 参数…` | **release** 运行 `remu_tui`，带 `RUST_BACKTRACE=1` |
 | `just dev -- 参数…` | **debug** 运行 `remu_tui`，带 `RUST_BACKTRACE=1` |
-| `just build-app APP [TARGET]` | 通过 **xtask** 构建嵌入式包 `remu_app_{APP}`（默认目标 `riscv32i`） |
-| `just run-app APP…` | 每个 CPU 构建一个应用并在 remu 下运行；per-CPU 键：`target`、`backend`、`difftest`、`sim-opt`（`TARGET` 见 [`remu_app/hal/remu_hal/README-targets.md`](remu_app/hal/remu_hal/README-targets.md)，如 `riscv32im_zve32x_zvl128b`） |
+| `just build-app APP [TARGET]` | 通过 **xtask** 构建嵌入式包 `app_{APP}`（默认目标 `riscv32i`） |
+| `just run-app APP…` | 每个 CPU 构建一个应用并在 remu 下运行；per-CPU 键：`target`、`backend`、`difftest`、`sim-opt`（`TARGET` 见 [`crates/app/hal/README-targets.md`](crates/app/hal/README-targets.md)，如 `riscv32im_zve32x_zvl128b`） |
 | `just clean-app` | 删除 `target/app` 与 `target/app_zve32x` |
 | `just clean-all` | `cargo clean` |
 
@@ -148,7 +148,7 @@ just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # �
 
 | 参数 | 作用 |
 |------|------|
-| `--dev` | 宿主 `remu_tui` 用 **debug** 版；嵌入式 `remu_app_*` 仍为 `--release` |
+| `--dev` | 宿主 `remu_tui` 用 **debug** 版；嵌入式 `app_*` 仍为 `--release` |
 | `--batch` | 非交互：加上 `--batch --startup continue all` |
 | `-- REMU_ARGS…` | 额外参数透传给 `remu_tui`（如 `--startup`、另一个 `--node`） |
 
@@ -156,7 +156,11 @@ just run-app comm_test app-args=i2c:tx comm_test app-args=i2c:rx --batch    # �
 
 在 `remu` 平台重复运行时，构建输入未变就自动复用宿主程序和各节点 ELF；产物缺失或输入变化时自动交给 Cargo 检查。只切换 `--batch`、`difftest` 或 `sim-opt` 不需要重新构建。
 
-使用 `just run-app` 时指定 `backend=cosim`，直接传入 `--node` 时指定 `platform=cosim`。默认运行 core，可用 `sim-opt=target=tile` 或 [外部核](subjects/README.md) 切换设计。cosim 按需调用本工作区的 `rtl_cli`，用 Verilator 构建动态库。生成的 RTL、配置和库一起缓存在 `target/remu-so/cosim/<target>/<isa>/<slug>/`。运行日志中的 `cache=hit` 表示已复用模型。使用 `just pulse --wave <文件> info` 读取波形，`just pulse` 使用支持错误恢复的 `pulse-release` 构建配置。
+使用 `just run-app` 时指定 `backend=cosim`，直接传入 `--node` 时指定 `platform=cosim`。默认运行 core，可用 `sim-opt=target=tile` 或 [外部核](subjects/README.md) 切换设计。cosim 按需调用本工作区的 `rtl_cli`，用 Verilator 构建动态库。
+
+cosim 在 `target/remu-so/cosim/<target>/<isa>/` 下分别校验生成的设计和 Verilator 动态库。日志中的 `generation=hit` 和 `cache=hit` 分别表示复用了生成结果和动态库。重新生成的 RTL 和元数据相同时，可以直接复用动态库。core 和 tile 从固件 ELF 的入口开始执行，未加载固件时使用节点的初始 PC。
+
+用 `just pulse --wave <文件> info` 查看波形信息。回放时若录制了波形，可用 `just pulse-run <运行目录> <指令退休序号>` 查看对应时钟上升沿前的信号值。运行目录里有信号元数据时会自动加载。
 
 示例：在 **remu** 上以 `ref` 规模非交互跑 **microbench**：
 

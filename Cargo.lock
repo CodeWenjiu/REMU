@@ -169,6 +169,176 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "app_collection"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+]
+
+[[package]]
+name = "app_comm_test"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+]
+
+[[package]]
+name = "app_display"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+]
+
+[[package]]
+name = "app_hal"
+version = "0.1.0"
+dependencies = [
+ "app_hal_embedded",
+ "app_hal_host",
+ "app_hal_rcore",
+ "remu_macro",
+ "remu_proc_macro",
+]
+
+[[package]]
+name = "app_hal_embedded"
+version = "0.1.0"
+dependencies = [
+ "embedded-alloc",
+ "embedded-io",
+ "panic-halt",
+ "remu_macro",
+ "remu_platform",
+ "riscv",
+ "riscv-rt",
+ "xtask",
+]
+
+[[package]]
+name = "app_hal_host"
+version = "0.1.0"
+dependencies = [
+ "remu_macro",
+ "remu_state_mujoco",
+ "softbuffer",
+ "winit",
+]
+
+[[package]]
+name = "app_hal_rcore"
+version = "0.1.0"
+dependencies = [
+ "remu_macro",
+]
+
+[[package]]
+name = "app_hal_slint"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+ "remu_macro",
+ "slint",
+]
+
+[[package]]
+name = "app_hello_world"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+]
+
+[[package]]
+name = "app_microbench"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+ "miniz_oxide 0.9.1",
+ "remu_macro",
+]
+
+[[package]]
+name = "app_mnist"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+ "remu_macro",
+]
+
+[[package]]
+name = "app_mnist_generator"
+version = "0.1.0"
+dependencies = [
+ "env_logger",
+ "slint",
+ "slint-build",
+]
+
+[[package]]
+name = "app_nes"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+ "app_hal_slint",
+ "remu_macro",
+ "runes_core",
+ "slint",
+ "slint-build",
+]
+
+[[package]]
+name = "app_riscv_only"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+]
+
+[[package]]
+name = "app_robot_arm"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+ "kinematics",
+ "libm",
+ "mjcf",
+ "remu_macro",
+]
+
+[[package]]
+name = "app_robot_ik"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+ "kinematics",
+ "libm",
+ "mjcf",
+ "remu_macro",
+]
+
+[[package]]
+name = "app_shader"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+]
+
+[[package]]
+name = "app_slint"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+ "app_hal_slint",
+ "slint",
+ "slint-build",
+]
+
+[[package]]
+name = "app_timer"
+version = "0.1.0"
+dependencies = [
+ "app_hal",
+]
+
+[[package]]
 name = "approx"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4714,6 +4884,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rcore_firmware"
+version = "0.1.0"
+dependencies = [
+ "remu_macro",
+]
+
+[[package]]
 name = "rcore_kernel"
 version = "0.1.0"
 dependencies = [
@@ -4803,125 +4980,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
-name = "remu_app_collection"
-version = "0.1.0"
-dependencies = [
- "remu_hal",
-]
-
-[[package]]
-name = "remu_app_comm_test"
-version = "0.1.0"
-dependencies = [
- "remu_hal",
-]
-
-[[package]]
-name = "remu_app_display"
-version = "0.1.0"
-dependencies = [
- "remu_hal",
-]
-
-[[package]]
-name = "remu_app_hello_world"
-version = "0.1.0"
-dependencies = [
- "remu_hal",
-]
-
-[[package]]
-name = "remu_app_microbench"
-version = "0.1.0"
-dependencies = [
- "miniz_oxide 0.9.1",
- "remu_hal",
- "remu_macro",
-]
-
-[[package]]
-name = "remu_app_mnist"
-version = "0.1.0"
-dependencies = [
- "remu_hal",
- "remu_macro",
-]
-
-[[package]]
-name = "remu_app_mnist_generator"
-version = "0.1.0"
-dependencies = [
- "env_logger",
- "slint",
- "slint-build",
-]
-
-[[package]]
-name = "remu_app_nes"
-version = "0.1.0"
-dependencies = [
- "remu_hal",
- "remu_hal_slint",
- "remu_macro",
- "runes_core",
- "slint",
- "slint-build",
-]
-
-[[package]]
-name = "remu_app_riscv_only"
-version = "0.1.0"
-dependencies = [
- "remu_hal",
-]
-
-[[package]]
-name = "remu_app_robot_arm"
-version = "0.1.0"
-dependencies = [
- "kinematics",
- "libm",
- "mjcf",
- "remu_hal",
- "remu_macro",
-]
-
-[[package]]
-name = "remu_app_robot_ik"
-version = "0.1.0"
-dependencies = [
- "kinematics",
- "libm",
- "mjcf",
- "remu_hal",
- "remu_macro",
-]
-
-[[package]]
-name = "remu_app_shader"
-version = "0.1.0"
-dependencies = [
- "remu_hal",
-]
-
-[[package]]
-name = "remu_app_slint"
-version = "0.1.0"
-dependencies = [
- "remu_hal",
- "remu_hal_slint",
- "slint",
- "slint-build",
-]
-
-[[package]]
-name = "remu_app_timer"
-version = "0.1.0"
-dependencies = [
- "remu_hal",
-]
-
-[[package]]
 name = "remu_debugger"
 version = "0.1.0"
 dependencies = [
@@ -4941,13 +4999,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "remu_firmware"
-version = "0.1.0"
-dependencies = [
- "remu_macro",
-]
-
-[[package]]
 name = "remu_fmt"
 version = "0.1.0"
 dependencies = [
@@ -4956,56 +5007,6 @@ dependencies = [
  "remu_macro",
  "thiserror 2.0.27",
  "winnow",
-]
-
-[[package]]
-name = "remu_hal"
-version = "0.1.0"
-dependencies = [
- "remu_hal_embedded",
- "remu_hal_host",
- "remu_hal_rcore",
- "remu_macro",
- "remu_proc_macro",
-]
-
-[[package]]
-name = "remu_hal_embedded"
-version = "0.1.0"
-dependencies = [
- "embedded-alloc",
- "embedded-io",
- "panic-halt",
- "remu_macro",
- "riscv",
- "riscv-rt",
- "xtask",
-]
-
-[[package]]
-name = "remu_hal_host"
-version = "0.1.0"
-dependencies = [
- "remu_macro",
- "remu_state_mujoco",
- "softbuffer",
- "winit",
-]
-
-[[package]]
-name = "remu_hal_rcore"
-version = "0.1.0"
-dependencies = [
- "remu_macro",
-]
-
-[[package]]
-name = "remu_hal_slint"
-version = "0.1.0"
-dependencies = [
- "remu_hal",
- "remu_macro",
- "slint",
 ]
 
 [[package]]
@@ -5048,6 +5049,10 @@ name = "remu_macro"
 version = "0.1.0"
 
 [[package]]
+name = "remu_platform"
+version = "0.1.0"
+
+[[package]]
 name = "remu_proc_macro"
 version = "0.1.0"
 dependencies = [
@@ -5076,11 +5081,14 @@ version = "0.1.0"
 dependencies = [
  "dlopen2",
  "nanospinner",
+ "nzea_trace",
  "remu_isa",
  "remu_macro",
  "remu_simulator",
+ "remu_stat",
  "remu_state",
  "remu_types",
+ "rtl_config",
  "sha2 0.11.3",
  "toml",
  "winnow",
@@ -5113,6 +5121,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "remu_stat"
+version = "0.1.0"
+dependencies = [
+ "remu_macro",
+ "toml",
+ "winnow",
+]
+
+[[package]]
 name = "remu_state"
 version = "0.1.0"
 dependencies = [
@@ -5121,6 +5138,7 @@ dependencies = [
  "remu_fmt",
  "remu_isa",
  "remu_macro",
+ "remu_platform",
  "remu_state_mujoco",
  "remu_types",
  "softbuffer",
@@ -5312,6 +5330,7 @@ dependencies = [
  "remu_macro",
  "rtl_cache",
  "rtl_common",
+ "rtl_config",
  "rtl_core",
  "rtl_fpga",
  "rtl_platform",
@@ -5327,6 +5346,15 @@ dependencies = [
  "nzea",
  "nzea_test",
  "remu_macro",
+ "remu_stat",
+]
+
+[[package]]
+name = "rtl_config"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "remu_macro",
 ]
 
 [[package]]
@@ -5337,6 +5365,7 @@ dependencies = [
  "nzea_test",
  "remu_macro",
  "rtl_common",
+ "rtl_config",
  "rtl_platform",
 ]
 
@@ -5347,6 +5376,7 @@ dependencies = [
  "nzea",
  "nzea_test",
  "remu_macro",
+ "remu_platform",
  "rtl_common",
 ]
 
@@ -5377,6 +5407,7 @@ dependencies = [
 name = "rtl_platform"
 version = "0.1.0"
 dependencies = [
+ "remu_platform",
  "rtl_common",
 ]
 
@@ -7834,6 +7865,7 @@ dependencies = [
  "clap",
  "remu_isa",
  "remu_macro",
+ "serde_json",
  "strum",
  "toml",
  "winnow",

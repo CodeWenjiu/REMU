@@ -1,6 +1,6 @@
 //! MuJoCo runtime for the arm: engine access, the shared simulation core, the
 //! engine renderer, and the winit/Slint monitor. Consumed by the bus arm device
-//! (remu_state) and the native host arm backend (remu_hal_host).
+//! (remu_state) and the native host arm backend (app_hal_host).
 
 // The engine/render surface is intentionally wider than what the consumers
 // use today (kept whole so the FFI transcription stays reviewable).

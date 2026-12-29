@@ -255,7 +255,7 @@ FOC 保留原平方根迭代，计时排除输入生成和校验和。机器人�
 | 关闭 | ITCM / DTCM | 0–2 | 10–13 | 17–20 | 10–13 |
 | 关闭 | ITCM / ITCM | 0–3 | 10–14 | 17–21 | 10–13 |
 
-**原七轴负载的通信已测，8 个路点时超期**　现有设备链路包含运动命令、扫描和机械臂三个 I²C 主控。remu 的 `remu_app/bins/robot_arm/src/main.rs` 定义 `TICK_MS = 16`，50 MHz 下每帧预算为 800,000 周期。`just test-arm-io` 在无缓存 RV32I Tile 上运行[设备访问程序](../crates/rtl/core/tests/asm/arm_io.S)，使用 400 kHz I²C 主控、CLINT 和 DTCM。[测试环境](../crates/rtl/tile/tests/arm_io.cpp)在 DPI 边界提供固定输入，核查寄存器访问顺序和数据。程序读取 64 个距离值，每隔 8 个取一个作为测试输出，写入 7 个关节目标和 1 个夹爪目标，再发送 `ARM COMMIT`。
+**原七轴负载的通信已测，8 个路点时超期**　现有设备链路包含运动命令、扫描和机械臂三个 I²C 主控。remu 的 `crates/app/bins/robot_arm/src/main.rs` 定义 `TICK_MS = 16`，50 MHz 下每帧预算为 800,000 周期。`just test-arm-io` 在无缓存 RV32I Tile 上运行[设备访问程序](../crates/rtl/core/tests/asm/arm_io.S)，使用 400 kHz I²C 主控、CLINT 和 DTCM。[测试环境](../crates/rtl/tile/tests/arm_io.cpp)在 DPI 边界提供固定输入，核查寄存器访问顺序和数据。程序读取 64 个距离值，每隔 8 个取一个作为测试输出，写入 7 个关节目标和 1 个夹爪目标，再发送 `ARM COMMIT`。
 
 **2026 年 12 月 17 日校准。** remu 在 `41dac3b` 切换到六轴 Lois 加夹爪，控制周期仍为 16 ms。现有 `arm_io.cpp` 断言每帧写入 8 个目标。下表保留原七轴负载的测量值，Lois 的 7 个目标通道须另测，当前无法据此判定 Lois 是否超期。差分与重放的覆盖范围见 [remu 需求](remu-requirements.md)。
 

@@ -6,12 +6,7 @@ use nzea::{
 };
 use rtl_common::arith::prefix_increment;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DivStyle {
-    Restoring1b,
-    EarlyOut,
-    Radix4,
-}
+use rtl_config::DivStyle;
 
 pub struct Div(pub Xlen, pub DivStyle);
 

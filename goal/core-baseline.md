@@ -573,7 +573,7 @@ All 48 events returned. These are observations, with no WCET guarantee.
 | 0 | 608236 | 588034 | 67559 | +191764 | 0/1 |
 | 8 | 813364 | 588034 | 67559 | −13364 | 1/1 |
 
-The application defines `TICK_MS = 16` in `remu_app/bins/robot_arm/src/main.rs`. At 50 MHz that allows 800,000 cycles per frame. The controller reads 64 ranges from the default scan model and publishes seven joint targets plus a gripper target followed by ARM COMMIT. The model refreshes the scan on demand after a commit. No motor PWM latch is exposed by this device contract.
+The application defines `TICK_MS = 16` in `crates/app/bins/robot_arm/src/main.rs`. At 50 MHz that allows 800,000 cycles per frame. The controller reads 64 ranges from the default scan model and publishes seven joint targets plus a gripper target followed by ARM COMMIT. The model refreshes the scan on demand after a commit. No motor PWM latch is exposed by this device contract.
 
 Sample is the scan DPI read at the I2C turnaround. The first range load retired 4,630 cycles after sampling. Its first DTCM reload for output retired at +525,146 cycles after collecting the full scan. Output is the ARM COMMIT write at the far end. The measured interval starts at the first accepted motion SEQ request. A timer event during that read took 7,774 cycles to trap and 7,795 to first handler retirement in both cases. An irrevocable transfer defers the interrupt. The 8-point case already exceeds the period by 267.28 µs. The 0-point headroom excludes control computation. External response stalls, clock-domain delays, interrupts at other phases and application execution still have no proven bound.
 

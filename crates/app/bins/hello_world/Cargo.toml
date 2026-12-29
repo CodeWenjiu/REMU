@@ -1,0 +1,10 @@
+[package]
+name = "app_hello_world"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+app_hal.workspace = true
+
+[lints]
+workspace = true

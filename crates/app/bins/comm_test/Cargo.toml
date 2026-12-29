@@ -1,0 +1,16 @@
+[package]
+name = "app_comm_test"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+app_hal.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.remu]
+dev-addons = [
+    "configs/devices/mailbox.conf",
+    "configs/devices/i2c.conf",
+]

@@ -7,7 +7,7 @@
 ## 0. 目标与边界
 
 **目标**：给 remu 后端加中断投递（MSIP / MTIP 起步），支撑
-`remu_app/bins/rcore/README.md:149` 的 ch3「timer-driven preemption」。
+`crates/app/rcore/README.md:149` 的 ch3「timer-driven preemption」。
 
 **边界**：
 
@@ -108,7 +108,7 @@
 ### 4.2 ref 侧没有 CLINT
 
 `spike_difftest_step` 直接调裸 `processor_t::step(1)`
-（`remu_simulator/simulators/spike/src/wrapper.cc:216`），没有 `sim_t`、没有设备，
+（`crates/remu/simulator/spike/src/wrapper.cc:216`），没有 `sim_t`、没有设备，
 所以 ref 的 `mip` 永远是 0；`sync_regs_to_spike` 也只写 `pc` / `gpr`
 （`wrapper.cc:78`），不写 CSR。
 
@@ -382,12 +382,12 @@ P1 只服务 M 模式。rcore ch3 需要 D3。
 - `remu_state/src/bus/device/mod.rs` —— `DeviceAccess` / `DeviceKind`
 - `remu_state/src/bus/mod.rs:60` —— `Bus`（`device: Box<[(DeviceConfig, Box<dyn DeviceAccess>)]>`）
 - `remu_state/src/reg/riscv/csr.rs` —— CSR 读写、`mstatus` 位操作、trap 进出
-- `remu_simulator/simulators/remu/src/riscv/opcode/UNKNOWN.rs` —— `trap` / `trap_s`
-- `remu_simulator/simulators/remu/src/riscv/opcode/SYSTEM.rs` —— `ecall` / `mret` / `sret` / CSR 指令
-- `remu_simulator/simulators/remu/src/simulator_trait.rs:187,199` —— `step_once` / `run_batch`
+- `crates/remu/simulator/remu/src/riscv/opcode/UNKNOWN.rs` —— `trap` / `trap_s`
+- `crates/remu/simulator/remu/src/riscv/opcode/SYSTEM.rs` —— `ecall` / `mret` / `sret` / CSR 指令
+- `crates/remu/simulator/remu/src/simulator.rs:289,323` —— `step_once` / `run_batch`
 - `remu_harness/src/lib.rs:150,165` —— 批大小与 difftest 步进
-- `remu_simulator/simulators/spike/src/wrapper.cc:78,216` —— ref 侧寄存器同步与 `step(1)`
-- spike 源码：`remu_simulator/simulators/spike/spike/riscv/{clint.cc,processor.cc,execute.cc,sim.cc,cfg.cc}`
+- `crates/remu/simulator/spike/src/wrapper.cc:78,216` —— ref 侧寄存器同步与 `step(1)`
+- spike 源码：`crates/remu/simulator/spike/upstream/riscv/{clint.cc,processor.cc,execute.cc,sim.cc,cfg.cc}`
 
 ## 10. 实施记录（P1）
 
@@ -398,10 +398,10 @@ P1 只服务 M 模式。rcore ch3 需要 D3。
 | `remu_state/src/reg/riscv/csr.rs` | `device_irq` 字段；`mip` 读时合并、写仅 SSIP |
 | `remu_state/src/bus/device/{mod,clint}.rs` | `DeviceKind::irq_lines` + `DeviceAccess::irq_pending`；CLINT 按需计算、`mtimecmp` 复位 `u64::MAX`、`msip` 仅 bit0、RV32 分段写比较器 |
 | `remu_state/src/bus/mod.rs` | `Bus::irq_pending`（只问声明了中断线的设备） |
-| `remu_simulator/src/simulator_trait.rs` | `SimulatorCore::sync_irq`（默认空） |
-| `remu_simulator/simulators/remu/src/simulator_trait.rs` | `poll_irq`；`step_once` / `run_batch` 调用点；`sync_irq` 实现 |
+| `crates/remu/simulator/src/simulator_trait.rs` | `SimulatorCore::sync_irq`（默认空） |
+| `crates/remu/simulator/remu/src/simulator.rs` | `poll_irq`；`step_once` / `run_batch` 调用点；`sync_irq` 实现 |
 | `remu_harness/src/lib.rs` | `BATCH = 1024`；ref 步进前注入 |
-| `remu_simulator/simulators/spike/src/{wrapper.cc,difftest_abi.h,ffi.rs,simulator.rs}` | `spike_difftest_set_mip` + `sync_irq` 实现 |
+| `crates/remu/simulator/spike/src/{wrapper.cc,difftest_abi.h,ffi.rs,simulator.rs}` | `spike_difftest_set_mip` + `sync_irq` 实现 |
 
 验证：
 

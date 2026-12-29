@@ -1,6 +1,6 @@
 //! Monitor-window glue over [`ArmView`]: event handling and per-frame
 //! rendering from the published snapshot. Shared by the simulator's window
-//! host (remu_state) and the native host backend (remu_hal_host); the winit
+//! host (remu_state) and the native host backend (app_hal_host); the winit
 //! window itself stays owned by the caller.
 
 use std::cell::RefCell;
